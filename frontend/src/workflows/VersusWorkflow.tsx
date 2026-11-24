@@ -333,6 +333,17 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
                 DraftStatusUpdateSchema
             );
             if (!data) return;
+            // The server sends this to the whole room once, when the last pick
+            // locks; count it only on that transition, once per client (role
+            // tells captains from spectators).
+            const before = versusContext().versusDraft?.Drafts?.find(
+                (d) => d.id === data.draftId
+            );
+            if (data.completed && before && !before.completed) {
+                track("versus_draft_completed", {
+                    role: versusContext().myParticipant?.role ?? "none"
+                });
+            }
             setVersusContext((prev) => {
                 if (!prev.versusDraft?.Drafts) return prev;
                 return {
@@ -753,6 +764,8 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
                             }
                         };
                     });
+                } else if (response?.success) {
+                    track("versus_winner_reported");
                 }
             }
         );
