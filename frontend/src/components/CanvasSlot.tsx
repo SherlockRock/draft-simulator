@@ -1,4 +1,18 @@
-import { Component, Show, createMemo } from "solid-js";
+import {
+    Component,
+    For,
+    Show,
+    createEffect,
+    createMemo,
+    createSignal,
+    on,
+    onCleanup
+} from "solid-js";
+import { Portal } from "solid-js/web";
+import { LANES, type Lane } from "@draft-sim/shared-types";
+import { RoleIcon } from "./RoleIcon";
+import { laneRole } from "../utils/draftLanes";
+import { ROLE_LABELS } from "../utils/championRoles";
 import { X } from "lucide-solid";
 import { getSplashUrl, resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
@@ -17,6 +31,9 @@ type CanvasSlotProps = {
     isPickerTarget: boolean;
     /** Search match highlight; picks and bans styled distinctly. */
     searchHighlight?: SlotPhase | null;
+    lane?: Lane | null;
+    canEditLane?: boolean;
+    onLaneChange?: (lane: Lane | null) => void;
     onOpen: () => void;
     onClear: () => void;
 };
@@ -41,6 +58,66 @@ const SlotTint: Component<{
 export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
     const isCompact = createMemo(() => props.displayMode === "compact");
     const isWideArt = createMemo(() => props.displayMode === "wide-art");
+
+    const [laneMenuOpen, setLaneMenuOpen] = createSignal(false);
+    const [laneMenuPosition, setLaneMenuPosition] = createSignal({ left: 0, top: 0 });
+    let laneButton: HTMLButtonElement | undefined;
+    let laneMenu: HTMLDivElement | undefined;
+
+    const closeLaneMenu = () => setLaneMenuOpen(false);
+    createEffect(on([() => props.pick, () => props.canEditLane], closeLaneMenu));
+    createEffect(() => {
+        if (!laneMenuOpen()) return;
+        const outside = (event: PointerEvent) => {
+            if (
+                event.target instanceof Node &&
+                !laneButton?.contains(event.target) &&
+                !laneMenu?.contains(event.target)
+            ) {
+                closeLaneMenu();
+            }
+        };
+        const escape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeLaneMenu();
+            laneButton?.focus();
+        };
+        document.addEventListener("pointerdown", outside, true);
+        document.addEventListener("keydown", escape, true);
+        window.addEventListener("resize", closeLaneMenu);
+        window.addEventListener("scroll", closeLaneMenu, true);
+        queueMicrotask(() => laneMenu?.querySelector("button")?.focus());
+        onCleanup(() => {
+            document.removeEventListener("pointerdown", outside, true);
+            document.removeEventListener("keydown", escape, true);
+            window.removeEventListener("resize", closeLaneMenu);
+            window.removeEventListener("scroll", closeLaneMenu, true);
+        });
+    });
+    const toggleLaneMenu = (event: MouseEvent) => {
+        event.stopPropagation();
+        if (!props.canEditLane) return;
+        const rect =
+            event.currentTarget instanceof HTMLElement
+                ? event.currentTarget.getBoundingClientRect()
+                : null;
+        if (!rect) return;
+        setLaneMenuPosition({
+            left: Math.max(8, Math.min(rect.left, window.innerWidth - 184)),
+            top:
+                rect.bottom + 224 < window.innerHeight
+                    ? rect.bottom + 4
+                    : Math.max(8, rect.top - 224)
+        });
+        setLaneMenuOpen((open) => !open);
+    };
+    const chooseLane = (lane: Lane | null) => {
+        props.onLaneChange?.(lane);
+        closeLaneMenu();
+        laneButton?.focus();
+    };
 
     const selectedChampion = createMemo(() =>
         props.pick !== "" ? (resolveChampion(props.pick) ?? null) : null
@@ -74,7 +151,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
     return (
         <div
             data-canvas-slot-root="true"
-            class="relative flex min-h-0 w-full min-w-0"
+            class="group/lane-slot relative flex min-h-0 w-full min-w-0"
             classList={{
                 "h-full flex-1": !isCompact(),
                 "cursor-not-allowed": props.disabled
@@ -300,6 +377,135 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                         </button>
                     </Show>
                 </div>
+            </Show>
+            <Show when={props.pick !== "" && (props.lane || props.canEditLane)}>
+                <div class="absolute bottom-0.5 left-0.5 z-[5]">
+                    <Show
+                        when={props.canEditLane}
+                        fallback={
+                            <span class="flex rounded bg-slate-900/90 p-0.5">
+                                <Show when={props.lane}>
+                                    {(lane) => (
+                                        <RoleIcon
+                                            role={laneRole(lane())}
+                                            active
+                                            class={
+                                                isCompact()
+                                                    ? "h-2.5 w-2.5"
+                                                    : "h-3.5 w-3.5"
+                                            }
+                                        />
+                                    )}
+                                </Show>
+                            </span>
+                        }
+                    >
+                        <button
+                            ref={laneButton}
+                            type="button"
+                            aria-label={`Edit lane for ${selectedChampion()?.name ?? props.pick}`}
+                            aria-haspopup="menu"
+                            aria-expanded={laneMenuOpen()}
+                            title={
+                                props.lane
+                                    ? ROLE_LABELS[laneRole(props.lane)]
+                                    : "Set lane"
+                            }
+                            class="flex items-center justify-center rounded border bg-slate-900/95 p-0.5 text-slate-200 hover:border-purple-400 focus-visible:opacity-100 focus-visible:outline-purple-400"
+                            classList={{
+                                "border-slate-600": !!props.lane,
+                                "border-dashed border-slate-500 opacity-0 group-hover/lane-slot:opacity-60":
+                                    !props.lane
+                            }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onMouseDown={stopMouseDown}
+                            onClick={toggleLaneMenu}
+                        >
+                            <Show
+                                when={props.lane}
+                                fallback={
+                                    <span
+                                        class={
+                                            isCompact()
+                                                ? "h-2.5 w-2.5 text-[9px] leading-none"
+                                                : "h-3.5 w-3.5 text-xs leading-none"
+                                        }
+                                    >
+                                        +
+                                    </span>
+                                }
+                            >
+                                {(lane) => (
+                                    <RoleIcon
+                                        role={laneRole(lane())}
+                                        active
+                                        class={
+                                            isCompact() ? "h-2.5 w-2.5" : "h-3.5 w-3.5"
+                                        }
+                                    />
+                                )}
+                            </Show>
+                        </button>
+                    </Show>
+                </div>
+            </Show>
+            <Show when={laneMenuOpen() && props.canEditLane}>
+                <Portal>
+                    <div
+                        ref={laneMenu}
+                        role="menu"
+                        aria-label="Choose lane"
+                        class="fixed z-[100] w-44 rounded-lg border border-purple-500/40 bg-slate-800 p-1 shadow-xl"
+                        style={{
+                            left: `${laneMenuPosition().left}px`,
+                            top: `${laneMenuPosition().top}px`
+                        }}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => event.stopPropagation()}
+                        onWheel={(event) => event.stopPropagation()}
+                    >
+                        <For each={LANES}>
+                            {(lane) => (
+                                <button
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={props.lane === lane}
+                                    class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-700 focus-visible:bg-slate-700 focus-visible:outline-purple-400"
+                                    classList={{
+                                        "bg-purple-500/20": props.lane === lane
+                                    }}
+                                    onClick={() => chooseLane(lane)}
+                                >
+                                    <RoleIcon
+                                        role={laneRole(lane)}
+                                        active
+                                        class="h-3.5 w-3.5"
+                                    />
+                                    <span class="flex-1">
+                                        {ROLE_LABELS[laneRole(lane)]}
+                                    </span>
+                                    <Show when={props.lane === lane}>
+                                        <span aria-hidden="true">✓</span>
+                                    </Show>
+                                </button>
+                            )}
+                        </For>
+                        <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={!props.lane}
+                            class="mt-1 flex w-full justify-between rounded border-t border-slate-700 px-2 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-700 focus-visible:bg-slate-700 focus-visible:outline-purple-400"
+                            classList={{ "bg-purple-500/20": !props.lane }}
+                            onClick={() => chooseLane(null)}
+                        >
+                            No lane{" "}
+                            <Show when={!props.lane}>
+                                <span aria-hidden="true">✓</span>
+                            </Show>
+                        </button>
+                    </div>
+                </Portal>
             </Show>
         </div>
     );

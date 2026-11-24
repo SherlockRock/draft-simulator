@@ -36,6 +36,7 @@ const { getLocalCanvas, saveLocalCanvas, createEmptyLocalCanvas, isLocalCanvasEm
 const {
     localNewDraft,
     localCopyDraft,
+    localSetLane,
     localCreateConnection,
     localCreateGroup,
     localConvertGroupToSeries,
@@ -1318,5 +1319,37 @@ describe("local copy game fields", () => {
         expect(copy.Draft.picks).not.toBe(parsed.Draft.picks);
         expect(copy.Draft.lanes).not.toBe(parsed.Draft.lanes);
         expect(getLocalCanvas()?.drafts).toHaveLength(2);
+    });
+});
+
+describe("local lane editing", () => {
+    it("persists swaps and clearing on locked cards without changing picks", () => {
+        const canvas = createEmptyLocalCanvas("My Canvas");
+        const picks = [...Array(10).fill(""), "Ahri", "Aatrox", ...Array(8).fill("")];
+        canvas.drafts.push({
+            draft_id: "d1",
+            positionX: 0,
+            positionY: 0,
+            is_locked: true,
+            Draft: {
+                id: "d1",
+                name: "Game",
+                type: "canvas",
+                picks,
+                lanes: { Ahri: "mid", Aatrox: "top" }
+            }
+        });
+        saveLocalCanvas(canvas);
+        expect(localSetLane("d1", "Ahri", "top")).toEqual({
+            lanes: { Ahri: "top", Aatrox: "mid" }
+        });
+        expect(getLocalCanvas()?.drafts[0].Draft.lanes).toEqual({
+            Ahri: "top",
+            Aatrox: "mid"
+        });
+        expect(localSetLane("d1", "Ahri", null)).toEqual({ lanes: { Aatrox: "mid" } });
+        expect(localSetLane("d1", "Aatrox", null)).toEqual({ lanes: null });
+        expect(getLocalCanvas()?.drafts[0].Draft.picks).toEqual(picks);
+        expect(getLocalCanvas()?.drafts[0].is_locked).toBe(true);
     });
 });

@@ -12,6 +12,7 @@ import { useNavigate } from "@solidjs/router";
 import { Eye, Plus, X, Lock } from "lucide-solid";
 import { CanvasDraft, AnchorType } from "../utils/schemas";
 import { AnchorPoints } from "./AnchorPoints";
+import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
 import { CanvasSlot, type SlotDisplayMode } from "./CanvasSlot";
 import { PickerTarget } from "./CanvasChampionPicker";
 import { CUSTOM_GROUP_HEADER_HEIGHT } from "./CustomGroupContainer";
@@ -34,6 +35,7 @@ type CanvasCardProps = {
     deleteBox: (draftId: string) => void;
     handleNameChange: (draftId: string, newName: string) => void;
     handlePickChange: (draftId: string, pickIndex: number, championId: string) => void;
+    onLaneChange: (draftId: string, champion: string, lane: Lane | null) => void;
     onBoxMouseDown: (draftId: string, e: MouseEvent) => void;
     cardLayout: () => CardLayout;
     zoom: () => number;
@@ -359,6 +361,23 @@ export const CanvasCard = (props: CanvasCardProps) => {
             label={slotLabels()[pickIndex]}
             displayMode={displayMode}
             side={getTeamSide(pickIndex)}
+            lane={laneOf(
+                props.canvasDraft.Draft.lanes,
+                props.canvasDraft.Draft.picks,
+                pickIndex
+            )}
+            canEditLane={
+                PICK_SLOTS.includes(pickIndex) &&
+                props.canEdit() &&
+                !props.isConnectionMode
+            }
+            onLaneChange={(lane) =>
+                props.onLaneChange(
+                    props.canvasDraft.Draft.id,
+                    props.canvasDraft.Draft.picks[pickIndex],
+                    lane
+                )
+            }
             disabled={slotDisabled()}
             isPickerTarget={isSlotTargeted(pickIndex)}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}

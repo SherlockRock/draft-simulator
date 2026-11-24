@@ -11,6 +11,7 @@ import {
 import { getLocalCanvas, saveLocalCanvas, LocalCanvas } from "./localCanvasStore";
 import type { CardLayout } from "./canvasCardLayout";
 import type {
+    Lane,
     CanvasGroupMetadata,
     CanvasGroupMetadataUpdate,
     AnnotationColor,
@@ -22,7 +23,11 @@ import type {
     PoolChampionOp,
     RolePoolMap
 } from "@draft-sim/shared-types";
-import { applyPoolChampionOp, EMPTY_ROLE_POOL_MAP } from "@draft-sim/shared-types";
+import {
+    applyPoolChampionOp,
+    EMPTY_ROLE_POOL_MAP,
+    setLane
+} from "@draft-sim/shared-types";
 import { getManualSeriesGameDefaults } from "./manualSeriesDefaults";
 import { childAnnotationsOf, childGroupsOf } from "./canvasTree";
 import { parentageRejection } from "./groupParentage";
@@ -994,3 +999,12 @@ export const localReplacePool = (data: {
         return { canvas, result: { success: true, pool: placement?.Pool } };
     });
 };
+
+export const localSetLane = (draftId: string, champion: string, lane: Lane | null) =>
+    mutateLocal((canvas) => {
+        const card = canvas.drafts.find((entry) => entry.Draft.id === draftId);
+        if (!card) throw new Error("Draft not found");
+        const lanes = setLane(card.Draft.lanes, card.Draft.picks, champion, lane);
+        card.Draft.lanes = lanes;
+        return { canvas, result: { lanes } };
+    });

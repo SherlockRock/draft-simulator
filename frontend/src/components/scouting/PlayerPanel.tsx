@@ -1,6 +1,8 @@
-import { Component, createMemo, createSignal, For, JSX, onCleanup, Show } from "solid-js";
+import { Component, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { RoleIcon } from "../RoleIcon";
+export { RoleIcon } from "../RoleIcon";
 import { RefreshCw } from "lucide-solid";
-import type { PlayerScoutResult, Role } from "@draft-sim/shared-types";
+import type { PlayerScoutResult } from "@draft-sim/shared-types";
 import {
     aggregateChampRows,
     computeTotals,
@@ -9,45 +11,10 @@ import {
     winrateColor
 } from "../../utils/playerStats";
 import { formatFetchedAgo } from "../../utils/scoutFreshness";
-import {
-    ROLES,
-    ROLE_LABELS,
-    ROLE_COLOR,
-    roleIconUrl,
-    getChampionImg
-} from "../../utils/championRoles";
+import { ROLES, ROLE_COLOR, getChampionImg } from "../../utils/championRoles";
 
 // WR ring geometry (r = 24 → circumference for stroke-dash math).
 const RING_CIRC = 2 * Math.PI * 24;
-
-// Static CSS-mask props shared by every tinted role glyph; the per-icon
-// mask-image url and the bg-color tint class are applied at the call site.
-const ROLE_MASK_STYLE: JSX.CSSProperties = {
-    "-webkit-mask-repeat": "no-repeat",
-    "mask-repeat": "no-repeat",
-    "-webkit-mask-position": "center",
-    "mask-position": "center",
-    "-webkit-mask-size": "contain",
-    "mask-size": "contain"
-};
-
-// A position glyph tinted via CSS mask (the source SVGs are white). `active`
-// roles take their per-role accent color; inactive roles read as dim slate.
-export const RoleIcon: Component<{ role: Role; active: boolean; class?: string }> = (
-    props
-) => (
-    <span
-        title={ROLE_LABELS[props.role]}
-        class={`inline-block shrink-0 ${props.class ?? ""} ${
-            props.active ? ROLE_COLOR[props.role].icon : "bg-slate-600"
-        }`}
-        style={{
-            ...ROLE_MASK_STYLE,
-            "-webkit-mask-image": `url(${roleIconUrl(props.role)})`,
-            "mask-image": `url(${roleIconUrl(props.role)})`
-        }}
-    />
-);
 
 // The label counts minutes, so it has to re-read the clock on its own — nothing
 // else on the page changes as a cached envelope ages.

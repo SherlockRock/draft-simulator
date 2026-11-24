@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { commitDraftLane, laneRole } from "./draftLanes";
+import type { DraftLanes } from "@draft-sim/shared-types";
+import { describe, expect, it, vi } from "vitest";
 import {
     CanvasDraftInnerSchema,
     CanvasDraftUpdateSchema,
     DraftSchema,
+    LaneSchema,
     laneOf,
     sanitizeLanes,
     sameLanes,
@@ -127,5 +130,73 @@ describe("draft lanes", () => {
                 Aatrox: "top"
             });
         }
+    });
+});
+
+describe("lane UI helpers", () => {
+    it("maps Bot to the adc glyph and leaves other role names unchanged", () => {
+        expect(laneRole("bot")).toBe("adc");
+        for (const lane of ["top", "jungle", "mid", "support"]) {
+            const parsed = LaneSchema.parse(lane);
+            expect(laneRole(parsed)).toBe(lane);
+        }
+    });
+    it("applies the swap before saving and keeps it on success", async () => {
+        let lanes: DraftLanes | null = { Aatrox: "top", LeeSin: "jungle" };
+        const save = vi.fn(async () => {
+            expect(lanes).toEqual({ Aatrox: "jungle", LeeSin: "top" });
+        });
+        const onError = vi.fn();
+        await commitDraftLane({
+            read: () => lanes,
+            picks,
+            champion: "Aatrox",
+            lane: "jungle",
+            apply: (next) => {
+                lanes = next;
+            },
+            save,
+            onError
+        });
+        expect(save).toHaveBeenCalledOnce();
+        expect(onError).not.toHaveBeenCalled();
+        expect(lanes).toEqual({ Aatrox: "jungle", LeeSin: "top" });
+    });
+    it("rolls back failed edits and reports the error", async () => {
+        let lanes: DraftLanes | null = { Aatrox: "top" };
+        const onError = vi.fn();
+        await commitDraftLane({
+            read: () => lanes,
+            picks,
+            champion: "Aatrox",
+            lane: null,
+            apply: (next) => {
+                lanes = next;
+            },
+            save: async () => {
+                throw new Error("offline");
+            },
+            onError
+        });
+        expect(lanes).toEqual({ Aatrox: "top" });
+        expect(onError).toHaveBeenCalledOnce();
+    });
+    it("preserves a newer broadcast if the request fails afterwards", async () => {
+        let lanes: DraftLanes | null = null;
+        await commitDraftLane({
+            read: () => lanes,
+            picks,
+            champion: "Aatrox",
+            lane: "top",
+            apply: (next) => {
+                lanes = next;
+            },
+            save: async () => {
+                lanes = { Aatrox: "mid" };
+                throw new Error("late error");
+            },
+            onError: vi.fn()
+        });
+        expect(lanes).toEqual({ Aatrox: "mid" });
     });
 });
