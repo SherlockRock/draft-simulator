@@ -87,7 +87,7 @@ describe("NavigatorTeamColumn (design § 3)", () => {
         expect(r1?.querySelector("[data-seat-ring]")?.getAttribute("data-champion")).toBe(
             "Jinx"
         );
-        expect(r1?.querySelector("[data-pick-note]")?.textContent).toBe("ADC 95%");
+        expect(r1?.querySelector("[data-pick-note]")?.textContent).toBe("Bot 95%");
         expect(
             container.querySelector("[data-pick-row='R2'] [data-pick-note]")?.textContent
         ).toBe("Sup 72% · Top 11%");
@@ -280,10 +280,10 @@ describe("NavigatorTeamColumn (design § 3)", () => {
         ).toBe("infeasible");
         expect(
             container.querySelector("[data-pick-row='R2'] [data-pick-note]")?.textContent
-        ).toBe("ADC only");
+        ).toBe("Bot only");
         expect(
             container.querySelector("[data-pick-row='R1'] [data-pick-note]")?.textContent
-        ).toBe("ADC only");
+        ).toBe("Bot only");
         // No dist reaches the ring, so its tooltip is the bare name — the ε-noise must not leak there either.
         expect(
             container
