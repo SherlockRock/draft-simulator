@@ -966,6 +966,7 @@ describe("draft lane export and import", () => {
       for (const [label, lanes, expected] of [
         ["old", undefined, null], ["junk", { Ahri: "adc" }, null],
         ["partial with stale", { Ahri: "mid", Gnar: "top" }, { Ahri: "mid" }],
+        ["one bad value among good", { Ahri: "mid", Gnar: "sideways" }, { Ahri: "mid" }],
       ]) {
         it(format + " " + kind + " imports " + label + " lanes", async () => {
           const draft = { id: "d1", name: "Game", picks, positionX: 0, positionY: 0, lanes };

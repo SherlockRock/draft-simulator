@@ -5,6 +5,9 @@ export type Lane = (typeof LANES)[number];
 export const LaneSchema = z.enum(LANES);
 export type DraftLanes = Record<string, Lane>;
 export const DraftLanesSchema = z.record(z.string(), LaneSchema);
+// Import/export files: any string values, so one bad entry is dropped by
+// sanitizeLanes on import instead of failing the whole map.
+export const ImportedDraftLanesSchema = z.record(z.string(), z.string().nullable());
 export const DraftLaneUpdateSchema = z.object({
   champion: z.string().min(1),
   lane: LaneSchema.nullable(),

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DraftLanesSchema } from "./lanes.js";
+import { DraftLanesSchema, ImportedDraftLanesSchema } from "./lanes.js";
 
 // =============================================================================
 // Base/Shared Schemas
@@ -755,7 +755,7 @@ export const ExportedCanvasDraftSchema = z.object({
   id: z.string(),
   name: z.string(),
   picks: z.array(z.string()),
-  lanes: DraftLanesSchema.nullable().optional().catch(null),
+  lanes: ImportedDraftLanesSchema.nullable().optional().catch(null),
   positionX: z.number(),
   positionY: z.number(),
   // Which container the Card sat in, as the EXPORT's own group id. Without it
@@ -835,7 +835,7 @@ export const ExportedVersusSeriesDraftSchema = z.object({
   id: z.string(),
   name: z.string(),
   picks: z.array(z.string()),
-  lanes: DraftLanesSchema.nullable().optional().catch(null),
+  lanes: ImportedDraftLanesSchema.nullable().optional().catch(null),
   gameNumber: z.number().nullable().optional(),
   winner: z.enum(["blue", "red"]).nullable().optional(),
 });
@@ -896,7 +896,7 @@ export const ImportUserDataResponseSchema = z.object({
 export const ExternalCanvasImportDraftSchema = z.object({
   name: z.string().min(1),
   picks: z.array(z.string()).length(20),
-  lanes: DraftLanesSchema.nullable().optional().catch(null),
+  lanes: ImportedDraftLanesSchema.nullable().optional().catch(null),
   positionX: z.number().optional(),
   positionY: z.number().optional(),
   firstPick: z.enum(["blue", "red"]).optional(),
@@ -908,7 +908,7 @@ export const ExternalCanvasImportDraftSchema = z.object({
 export const ExternalVersusImportDraftSchema = z.object({
   name: z.string().min(1).optional(),
   picks: z.array(z.string()).length(20),
-  lanes: DraftLanesSchema.nullable().optional().catch(null),
+  lanes: ImportedDraftLanesSchema.nullable().optional().catch(null),
   gameNumber: z.number().int().positive().optional(),
   winner: z.enum(["blue", "red"]).nullable().optional(),
   firstPick: z.enum(["blue", "red"]).optional(),
