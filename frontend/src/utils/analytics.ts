@@ -9,6 +9,13 @@ export function initAnalytics(): void {
 
     posthog.init(key, {
         api_host: host || "https://us.i.posthog.com",
+        // Our PostHog project is in the US region. When api_host is a first-party
+        // proxy, posthog-js can't derive the UI host, so set it explicitly.
+        ui_host: "https://us.posthog.com",
+        // The app reads no feature flags, but posthog-js still calls /flags on load,
+        // on identify and every 5 minutes per visible tab unless this is set.
+        // (advanced_disable_flags would also skip remote config, so don't use it.)
+        advanced_disable_feature_flags: true,
         autocapture: true,
         capture_pageview: true,
         capture_pageleave: true
