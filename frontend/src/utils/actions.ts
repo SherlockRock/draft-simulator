@@ -10,6 +10,7 @@ import {
 } from "./apiClient";
 import { track } from "./analytics";
 import {
+    DraftLaneResponseSchema,
     EsclubActionResponseSchema,
     EsclubInvalidResponseSchema,
     EsclubOffResponseSchema,
@@ -52,6 +53,7 @@ import {
     CanvasPoolPlacementSchema
 } from "./schemas";
 import type {
+    Lane,
     BulkTeamAction,
     CanvasGroupMetadata,
     CanvasGroupMetadataUpdate,
@@ -1118,3 +1120,9 @@ export const applyLeagueRefresh = async (data: { canvasId: string; groupId: stri
     track("league_refresh_applied");
     return result;
 };
+
+export const putDraftLane = (
+    canvasId: string,
+    draftId: string,
+    body: { champion: string; lane: Lane | null }
+) => apiPut(`/canvas/${canvasId}/draft/${draftId}/lanes`, body, DraftLaneResponseSchema);
