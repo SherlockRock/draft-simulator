@@ -10,7 +10,13 @@ export function laneRole(lane: Lane): Role {
     return lane === "bot" ? "adc" : lane;
 }
 
-/** Optimistic lane edits roll back on failure unless a newer value arrived. */
+/**
+ * Optimistic lane edits roll back on failure unless a newer value arrived.
+ * Overlapping edits of one draft can't be undone locally when they fail (each
+ * one's "previous" holds the other's unsaved change), so after a failure
+ * `reload`, when given, fetches the server's lanes and those win; a `null`
+ * from it (draft gone, or the reload failed) leaves the local rollback.
+ */
 export async function commitDraftLane(target: {
     read: () => DraftLanes | null | undefined;
     picks: readonly string[];
@@ -19,6 +25,7 @@ export async function commitDraftLane(target: {
     apply: (lanes: DraftLanes | null) => void;
     save: () => Promise<void>;
     onError: () => void;
+    reload?: () => Promise<{ lanes: DraftLanes | null } | null>;
 }): Promise<void> {
     const current = target.read();
     const previous = current ? { ...current } : null;
@@ -29,5 +36,8 @@ export async function commitDraftLane(target: {
     } catch {
         if (sameLanes(target.read(), next)) target.apply(previous);
         target.onError();
+        if (!target.reload) return;
+        const fresh = await target.reload().catch(() => null);
+        if (fresh) target.apply(fresh.lanes);
     }
 }

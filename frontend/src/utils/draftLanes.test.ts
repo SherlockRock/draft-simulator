@@ -199,4 +199,63 @@ describe("lane UI helpers", () => {
         });
         expect(lanes).toEqual({ Aatrox: "mid" });
     });
+    it("overlapping failed edits end on the server's lanes when reload is given", async () => {
+        const original: DraftLanes = { Aatrox: "top", LeeSin: "jungle", Ahri: "mid" };
+        let lanes: DraftLanes | null = { ...original };
+        const deferred = () => {
+            let reject: (error: Error) => void = () => {};
+            const promise = new Promise<void>((_resolve, rej) => {
+                reject = rej;
+            });
+            return { promise, reject };
+        };
+        const failA = deferred();
+        const failB = deferred();
+        const common = {
+            read: () => lanes,
+            picks,
+            apply: (next: DraftLanes | null) => {
+                lanes = next;
+            },
+            onError: vi.fn(),
+            reload: async () => ({ lanes: { ...original } })
+        };
+        const a = commitDraftLane({
+            ...common,
+            champion: "Aatrox",
+            lane: "jungle",
+            save: () => failA.promise
+        });
+        const b = commitDraftLane({
+            ...common,
+            champion: "Ahri",
+            lane: "bot",
+            save: () => failB.promise
+        });
+        failA.reject(new Error("offline"));
+        await a;
+        failB.reject(new Error("offline"));
+        await b;
+        expect(lanes).toEqual(original);
+    });
+    it("keeps the local rollback when the reload fails", async () => {
+        let lanes: DraftLanes | null = { Aatrox: "top" };
+        await commitDraftLane({
+            read: () => lanes,
+            picks,
+            champion: "Aatrox",
+            lane: null,
+            apply: (next) => {
+                lanes = next;
+            },
+            save: async () => {
+                throw new Error("offline");
+            },
+            onError: vi.fn(),
+            reload: async () => {
+                throw new Error("still offline");
+            }
+        });
+        expect(lanes).toEqual({ Aatrox: "top" });
+    });
 });

@@ -3738,7 +3738,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 if (isLocalMode()) localSetLane(draftId, champion, lane);
                 else await putDraftLane(canvasId(), draftId, { champion, lane });
             },
-            onError: () => toast.error("Failed to save lane")
+            onError: () => toast.error("Failed to save lane"),
+            // The server's lanes win after a failure (overlapping edits can't
+            // be undone locally). Only this draft's lanes are taken from the
+            // refetch, as the pool-op recovery takes only the pools.
+            reload: isLocalMode()
+                ? undefined
+                : async () => {
+                      const fresh = await Promise.resolve(canvasContext.refetchCanvas());
+                      const entry = fresh?.drafts.find((d) => d.Draft.id === draftId);
+                      return entry ? { lanes: entry.Draft.lanes ?? null } : null;
+                  }
         });
     };
 
