@@ -228,6 +228,24 @@ describe("draft route canvas access", () => {
   });
 });
 
+describe("draft creation lanes", () => {
+  it("POST / stores sanitised lanes (a synced guest canvas carries them)", async () => {
+    vi.spyOn(Draft, "create").mockResolvedValue(mockDraft({ ownerId: "u1" }));
+    const picks = [...Array(10).fill(""), "Ahri", "Aatrox", "", "", "", "", "", "", "", ""];
+    const res = await request(buildApp()).post("/api/drafts").send({
+      name: "Synced", public: false, picks,
+      lanes: { Ahri: "mid", Aatrox: "sideways", Gnar: "top" },
+    });
+    expect(res.status).toBe(200);
+    expect(Draft.create.mock.calls[0][0].lanes).toEqual({ Ahri: "mid" });
+  });
+  it("POST / without lanes stores null", async () => {
+    vi.spyOn(Draft, "create").mockResolvedValue(mockDraft({ ownerId: "u1" }));
+    await request(buildApp()).post("/api/drafts").send({ name: "Plain", public: false });
+    expect(Draft.create.mock.calls[0][0].lanes).toBeNull();
+  });
+});
+
 describe("removed draft completion route", () => {
   it.each(["blue", "red", null])(
     "returns 404 without changing an existing draft for winner %s",

@@ -202,6 +202,9 @@ export const syncLocalCanvasToServer = async (): Promise<string | null> => {
         const result = await postNewDraft({
             name: draft.Draft.name,
             picks: draft.Draft.picks,
+            // Hand-set guest lanes; without this sign-in would drop them when
+            // the local canvas is cleared below.
+            lanes: draft.Draft.lanes ?? null,
             public: false,
             canvas_id: canvasId,
             positionX: draft.positionX,

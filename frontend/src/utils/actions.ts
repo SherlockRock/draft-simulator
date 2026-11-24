@@ -53,6 +53,7 @@ import {
     CanvasPoolPlacementSchema
 } from "./schemas";
 import type {
+    DraftLanes,
     Lane,
     BulkTeamAction,
     CanvasGroupMetadata,
@@ -88,6 +89,7 @@ export const postNewDraft = async (data: {
     positionY?: number;
     group_id?: string;
     description?: string;
+    lanes?: DraftLanes | null;
 }) => {
     const result = await apiPost("/drafts", data, DraftSchema);
     track("draft_created");
