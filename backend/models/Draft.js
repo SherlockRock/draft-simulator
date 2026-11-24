@@ -1,4 +1,5 @@
 const { DataTypes, Sequelize } = require("sequelize");
+const { LANES } = require("@draft-sim/shared-types");
 const sequelize = require("../config/database");
 
 const Draft = sequelize.define("Draft", {
@@ -63,6 +64,29 @@ const Draft = sequelize.define("Draft", {
       "",
       "",
     ],
+  },
+  lanes: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+    defaultValue: null,
+    validate: {
+      validLanes(value) {
+        if (value === null) return;
+        if (
+          typeof value !== "object" ||
+          Array.isArray(value) ||
+          ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+          !Object.values(value).every((lane) => LANES.includes(lane))
+        ) {
+          throw new Error("lanes must be a plain champion-to-lane object or null");
+        }
+      },
+    },
+  },
+  lanesEdited: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
   },
   picksVersion: {
     type: DataTypes.INTEGER,
