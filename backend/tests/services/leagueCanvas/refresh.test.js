@@ -589,7 +589,9 @@ describe("generated SQL (sequelize.query stubbed, no connection)", () => {
     for (const column of ["id", "seriesIndex", "picks", "firstPick", "blueSideTeam", "winner", "completed", "lanes", "lanesEdited"]) {
       expect(selected).toContain(`"${column}"`);
     }
-    expect(sql).not.toMatch(/JOIN|FOR UPDATE/);
+    expect(sql).not.toMatch(/JOIN/);
+    // S3b R1: locked so a concurrent lane hand edit waits for this refresh.
+    expect(sql).toMatch(/FOR UPDATE/);
   });
 
   it("loadGroupCards: the group's cards on this canvas", async () => {

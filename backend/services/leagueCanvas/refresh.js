@@ -85,7 +85,11 @@ function lockVersusDraft(versusDraftId, transaction) {
 
 /**
  * Every Draft of the series, cards dragged out of the group included (D12),
- * with the columns planRefresh compares.
+ * with the columns planRefresh compares. Locked FOR UPDATE: a lane hand edit
+ * (PUT …/lanes locks the same Draft row) then waits for this refresh to
+ * commit, so the refresh never writes mirror lanes over an edit made after
+ * it read `lanesEdited` (S3b R1). The rows were already locked by the
+ * refresh's UPDATEs later in the transaction, so the lock order is unchanged.
  * @param {string} versusDraftId
  * @param {object} transaction
  * @returns {Promise<object[]>} plain rows
@@ -105,6 +109,7 @@ function loadSeriesDrafts(versusDraftId, transaction) {
       "completed",
     ],
     order: [["seriesIndex", "ASC"]],
+    lock: true,
     raw: true,
     transaction,
   });
