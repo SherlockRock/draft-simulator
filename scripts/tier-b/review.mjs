@@ -10,8 +10,9 @@
 //
 // `--record` then appends exactly one JSON line to history.jsonl in the fixtures directory (the real one, or the
 // --fixtures one): date, commit, data versions, grid, corpus size, label counts, the reference arm's metrics, the
-// rule's pick. It is the last step, so a run that failed anywhere appends nothing, and a run with no labels (no
-// `metrics` in its JSON) refuses to record rather than write an empty line.
+// rule's pick, and the w read (`weight`, development only) where the run has weighted arms. It is the last step,
+// so a run that failed anywhere appends nothing, and a run with no labels (no `metrics` in its JSON) refuses to
+// record rather than write an empty line.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -77,6 +78,21 @@ function historyLine(run) {
   if (opened && m.weight && Array.isArray(m.weight.arms)) {
     holdout.weights = m.weight.arms.filter((a) => a.holdout !== undefined).map((a) => ({ w: a.w, holdout: a.holdout }));
   }
+  // The w read (engine design § 4: "both outcomes are recorded"), present only when the run has weighted arms: its
+  // P and Q, w0, each weight's development side, the pick, the verdict and the leave-one-out picks. Development only,
+  // sealed or opened: a weight's holdout side is holdout.weights above, written only when opened.
+  const weight = m.weight
+    ? {
+        weight: {
+          at: m.weight.at,
+          w0,
+          arms: (m.weight.arms || []).map((a) => ({ w: a.w, development: a.development })),
+          pick: m.weight.pick,
+          verdict: m.weight.verdict,
+          leave_out: m.weight.leave_out,
+        },
+      }
+    : {};
   return {
     date: run.run.id.slice(0, 10),
     run: run.run.id,
@@ -95,6 +111,7 @@ function historyLine(run) {
       edge: m.rule.edge.map((e) => e.text),
       second_line_differs: m.second_line.differs,
     },
+    ...weight,
     holdout,
   };
 }
