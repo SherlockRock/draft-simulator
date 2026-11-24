@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DraftLanesSchema } from "./lanes.js";
 
 // =============================================================================
 // Base/Shared Schemas
@@ -35,6 +36,7 @@ export const DraftSchema = z.object({
   name: z.string(),
   public: z.boolean(),
   picks: z.array(z.string()),
+  lanes: DraftLanesSchema.nullable().optional().catch(null),
   picksVersion: z.number().int().nonnegative().optional(),
   owner_id: z.string().nullable(),
   type: z.enum(["canvas", "versus"]),
@@ -56,6 +58,7 @@ export const CanvasDraftInnerSchema = z.object({
   name: z.string(),
   id: z.string(),
   picks: z.array(z.string()),
+  lanes: DraftLanesSchema.nullable().optional().catch(null),
   picksVersion: z.number().int().nonnegative().optional(),
   type: z.enum(["canvas", "versus"]),
   versus_draft_id: z.string().nullable().optional(),
@@ -1236,6 +1239,7 @@ export const DraftUpdateSchema = z.object({
 export const CanvasDraftUpdateSchema = z.object({
   id: z.string(),
   picks: z.array(z.string()),
+  lanes: DraftLanesSchema.nullable().optional().catch(null),
   picksVersion: z.number().int().nonnegative().optional(),
 });
 

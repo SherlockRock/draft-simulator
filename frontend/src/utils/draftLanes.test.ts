@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import {
+    CanvasDraftInnerSchema,
+    CanvasDraftUpdateSchema,
+    DraftSchema,
+    laneOf,
+    sanitizeLanes,
+    sameLanes,
+    setLane
+} from "@draft-sim/shared-types";
+
+const picks = [
+    "Ban",
+    ...Array.from({ length: 9 }, () => ""),
+    "Aatrox",
+    "LeeSin",
+    "Ahri",
+    "Jinx",
+    "Lulu",
+    "Gnar",
+    "Vi",
+    "Vex",
+    "Ashe",
+    "Nami"
+];
+
+describe("draft lanes", () => {
+    it("swaps teammates and preserves opponents", () => {
+        expect(
+            setLane(
+                { Aatrox: "top", LeeSin: "jungle", Gnar: "jungle" },
+                picks,
+                "Aatrox",
+                "jungle"
+            )
+        ).toEqual({
+            Aatrox: "jungle",
+            LeeSin: "top",
+            Gnar: "jungle"
+        });
+    });
+    it("clears and assigns a champion without a previous lane", () => {
+        expect(setLane({ LeeSin: "jungle" }, picks, "LeeSin", null)).toBeNull();
+        expect(setLane({ LeeSin: "jungle" }, picks, "Aatrox", "jungle")).toEqual({
+            Aatrox: "jungle"
+        });
+    });
+    it("sanitizes partial, stale, banned and empty entries", () => {
+        expect(
+            sanitizeLanes({ Aatrox: "top", Ban: "mid", Gone: "bot", "": "top" }, picks)
+        ).toEqual({ Aatrox: "top" });
+        expect(setLane({ Gone: "mid", Ahri: "mid" }, picks, "Ban", "top")).toEqual({
+            Ahri: "mid"
+        });
+        expect(sanitizeLanes({}, picks)).toBeNull();
+        expect(sanitizeLanes({ Ban: "top" }, picks)).toBeNull();
+    });
+    it("handles duplicate mirror lanes deterministically", () => {
+        expect(
+            setLane({ Aatrox: "top", LeeSin: "top" }, picks, "Aatrox", "jungle")
+        ).toEqual({ Aatrox: "jungle", LeeSin: "top" });
+        expect(setLane({ Aatrox: "top", LeeSin: "top" }, picks, "Aatrox", "top")).toEqual(
+            { Aatrox: "top", LeeSin: "top" }
+        );
+        expect(setLane({ LeeSin: "mid", Ahri: "mid" }, picks, "Aatrox", "mid")).toEqual({
+            Aatrox: "mid"
+        });
+    });
+    it("ignores junk without dropping other valid lanes", () => {
+        for (const raw of [
+            null,
+            undefined,
+            false,
+            7,
+            "top",
+            [],
+            { Aatrox: 5 },
+            { Aatrox: { lane: "top" } },
+            { Aatrox: "adc" }
+        ]) {
+            expect(sanitizeLanes(raw, picks)).toBeNull();
+        }
+        expect(
+            sanitizeLanes({ Aatrox: "top", LeeSin: null, Ahri: "bad" }, picks)
+        ).toEqual({ Aatrox: "top" });
+    });
+    it("reads pick lanes only", () => {
+        const lanes = { Aatrox: "top", Ban: "mid" };
+        const parsed = sanitizeLanes(lanes, picks);
+        expect(laneOf(parsed, picks, 10)).toBe("top");
+        for (const slot of [0, 1, 11, 20, -1]) {
+            expect(laneOf(parsed, picks, slot)).toBeNull();
+        }
+        expect(laneOf(null, picks, 10)).toBeNull();
+    });
+    it("compares maps without order and treats empty forms equally", () => {
+        expect(sameLanes(null, {})).toBe(true);
+        expect(sameLanes(undefined, null)).toBe(true);
+        expect(
+            sameLanes({ Ahri: "mid", Jinx: "bot" }, { Jinx: "bot", Ahri: "mid" })
+        ).toBe(true);
+        expect(sameLanes({ Ahri: "mid" }, null)).toBe(false);
+    });
+    it("catches malformed lanes in all read schemas with a present null key", () => {
+        const draft = {
+            id: "draft",
+            name: "Game",
+            picks,
+            type: "canvas",
+            public: false,
+            owner_id: null,
+            firstPick: "blue",
+            blueSideTeam: 1
+        };
+        for (const schema of [
+            DraftSchema,
+            CanvasDraftInnerSchema,
+            CanvasDraftUpdateSchema
+        ]) {
+            for (const lanes of ["bad", { Aatrox: "adc" }, 3]) {
+                const result = schema.parse({ ...draft, lanes });
+                expect(result.lanes).toBeNull();
+                expect(Object.hasOwn(result, "lanes")).toBe(true);
+            }
+            expect(schema.parse(draft).lanes).toBeUndefined();
+            expect(schema.parse({ ...draft, lanes: { Aatrox: "top" } }).lanes).toEqual({
+                Aatrox: "top"
+            });
+        }
+    });
+});

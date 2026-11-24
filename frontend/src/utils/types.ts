@@ -1,3 +1,4 @@
+import type { DraftLanes } from "@draft-sim/shared-types";
 import type { JSX } from "solid-js";
 import type { VersusDraft, VersusParticipant } from "./schemas";
 
@@ -16,6 +17,7 @@ export type CanvasDraft = {
         name: string;
         id: string;
         picks: string[];
+        lanes?: DraftLanes | null;
         type: "canvas" | "versus";
         versus_draft_id?: string;
         seriesIndex?: number;
