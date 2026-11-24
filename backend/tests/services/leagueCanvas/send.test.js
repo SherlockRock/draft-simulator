@@ -598,7 +598,7 @@ describe("generated SQL (sequelize.query stubbed, no connection)", () => {
     expect(sql).not.toMatch(/FOR UPDATE/);
   });
 
-  it("loadGames: the listed columns only, never participants", async () => {
+  it("loadGames: only lane values are projected from participants", async () => {
     const sql = await sqlOf(() => loadGames([sid(1)], fakeTransaction));
     expect(sql).toMatch(/FROM "LeagueGames" AS "LeagueGame"/);
     expect(sql).toContain(`"LeagueGame"."series_id" IN ('${sid(1)}')`);
@@ -606,7 +606,9 @@ describe("generated SQL (sequelize.query stubbed, no connection)", () => {
     for (const column of ["series_id", "number", "picks", "first_pick", "blue_side_team", "winner", "complete", "played_at"]) {
       expect(selected).toContain(`"${column}"`);
     }
-    expect(sql).not.toMatch(/participants|substitutions|external_match_id/);
+    const expression = `(SELECT jsonb_object_agg(p.key, p.value->>'lane') FROM jsonb_each("LeagueGame"."participants") AS p WHERE p.value->>'lane' IN ('top','jungle','mid','bot','support'))`;
+    expect(sql).toContain(expression + ' AS "lanes"');
+    expect(sql.replace(expression, "")).not.toMatch(/participants|substitutions|external_match_id/);
     expect(sql).not.toMatch(/JOIN/);
   });
 
@@ -645,5 +647,17 @@ describe("generated SQL (sequelize.query stubbed, no connection)", () => {
     const query = vi.spyOn(sequelize, "query");
     await ensureUserTournaments(USER, [], fakeTransaction);
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe("lane writes", () => {
+  it("writes only picked champion lanes without participant data", async () => {
+    gameRows = [gameRow(sid(1), 0, {
+      lanes: { G0Champ10: "top", G0Champ0: "mid", Stale: "bot" },
+    })];
+    await run();
+    const row = Draft.create.mock.calls[0][0];
+    expect(row.lanes).toEqual({ G0Champ10: "top" });
+    expect(walkForPlayerData(row)).toEqual([]);
   });
 });

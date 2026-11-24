@@ -8,7 +8,8 @@
 //
 // One transaction locks the group row and then the series' VersusDraft row
 // before the Drafts are read, so two presses can't both append the same game.
-// No player data is read: the game load never selects `participants`.
+// The game load projects champion-to-lane values in Postgres; no participant
+// objects or player identifiers leave the mirror query.
 
 const { Canvas, CanvasGroup, CanvasDraft } = require("../../models/Canvas");
 const Draft = require("../../models/Draft");
@@ -96,6 +97,8 @@ function loadSeriesDrafts(versusDraftId, transaction) {
       "id",
       "seriesIndex",
       "picks",
+      "lanes",
+      "lanesEdited",
       "firstPick",
       "blueSideTeam",
       "winner",

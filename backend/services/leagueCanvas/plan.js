@@ -6,6 +6,7 @@
 // Nothing a planner returns carries player data: participants, player keys and
 // Riot IDs stay in the mirror (the S3 privacy rule).
 
+const { sanitizeLanes, sameLanes } = require("@draft-sim/shared-types");
 const { withoutPlaceholderTeamNames } = require("../../utils/teamPlaceholders");
 const {
   SERIES_GAME_STEP,
@@ -44,6 +45,7 @@ function draftRow(game, { seriesName, senderId, now }) {
     seriesIndex: game.number,
     name: `${seriesName} - Game ${game.number + 1}`,
     picks: [...game.picks],
+    lanes: sanitizeLanes(game.lanes, game.picks),
     firstPick: game.first_pick,
     blueSideTeam: game.blue_side_team,
     winner,
@@ -144,12 +146,12 @@ function samePicks(a, b) {
  *    no Draft in the series (a Draft dragged out of the group still counts),
  *    placed after `lastCard`, one series step apart;
  *  - updates: an existing Draft follows its mirror game's picks, first pick
- *    and sides; its winner is set from the mirror when the mirror has one
+ *    and sides, and lanes until lanesEdited is true; its winner is set from the mirror when the mirror has one
  *    (never cleared). Only changed fields are listed; `picksChanged` asks the
  *    caller to bump `picksVersion`. A Draft without a mirror game is left
  *    alone, and no existing card is ever moved.
  * Running it again on the applied result gives no appends and no updates.
- * @param {{ id: string, seriesIndex: number, picks: string[], firstPick: string, blueSideTeam: number, winner: string|null, completed: boolean }[]} existingDrafts every Draft of the series
+ * @param {{ id: string, seriesIndex: number, picks: string[], firstPick: string, blueSideTeam: number, winner: string|null, completed: boolean, lanes?: object|null, lanesEdited?: boolean }[]} existingDrafts every Draft of the series
  * @param {object[]} games the series' LeagueGame rows (plain)
  * @param {{ lastCard: { positionX: number, positionY: number } | null, now?: Date, seriesName: string, senderId: string }} options
  * @returns {{ appends: { draft: object, card: object }[], updates: { id: string, changes: object, picksChanged?: true }[] }}
@@ -181,6 +183,10 @@ function planRefresh(existingDrafts, games, { lastCard, now = new Date(), series
     }
     if (draft.firstPick !== game.first_pick) changes.firstPick = game.first_pick;
     if (draft.blueSideTeam !== game.blue_side_team) changes.blueSideTeam = game.blue_side_team;
+    const mirrorLanes = sanitizeLanes(game.lanes, game.picks);
+    if (draft.lanesEdited !== true && !sameLanes(draft.lanes, mirrorLanes)) {
+      changes.lanes = mirrorLanes;
+    }
     const winner = mirrorWinner(game);
     if (winner !== null && (draft.winner !== winner || draft.completed !== true)) {
       changes.winner = winner;
