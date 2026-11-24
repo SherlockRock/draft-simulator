@@ -9,14 +9,30 @@ require("dotenv").config();
 
 const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET;
 const JWT_SECRET = process.env.JWT_SECRET;
-const accessTokenCookieOptions = {
+// The cookies live as long as the JWTs they carry (access 1 d, refresh 30 d).
+// Without a maxAge they were session cookies: closing the browser dropped the
+// 30-day refresh token, so returning users had to sign in with Google again.
+const ACCESS_TOKEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const REFRESH_TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+// clearCookie gets these, never the maxAge ones: Express 4 turns a maxAge
+// passed to clearCookie into a future expiry, so the cookie would survive.
+const accessTokenClearOptions = {
   httpOnly: true,
   secure: true,
   sameSite: "none",
 };
-const refreshTokenCookieOptions = {
-  ...accessTokenCookieOptions,
+const refreshTokenClearOptions = {
+  ...accessTokenClearOptions,
   path: "/api/auth",
+};
+const accessTokenCookieOptions = {
+  ...accessTokenClearOptions,
+  maxAge: ACCESS_TOKEN_MAX_AGE_MS,
+};
+const refreshTokenCookieOptions = {
+  ...refreshTokenClearOptions,
+  maxAge: REFRESH_TOKEN_MAX_AGE_MS,
 };
 
 const oauth2Client = new google.auth.OAuth2(
@@ -192,8 +208,8 @@ router.get("/refresh-token", async (req, res) => {
 
 router.post("/revoke", async (req, res) => {
   const refreshToken = req.cookies.refreshToken;
-  res.clearCookie("refreshToken", refreshTokenCookieOptions);
-  res.clearCookie("accessToken", accessTokenCookieOptions);
+  res.clearCookie("refreshToken", refreshTokenClearOptions);
+  res.clearCookie("accessToken", accessTokenClearOptions);
 
   try {
     if (!refreshToken) {
