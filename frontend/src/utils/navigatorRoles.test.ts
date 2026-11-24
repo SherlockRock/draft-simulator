@@ -256,10 +256,10 @@ describe("roleGap — feasibility.rs semantics on a table without playable (the 
 describe("formatRoleGap / emptyFanReason (design § 4 strings)", () => {
     test("must joined with +, maybe joined with or", () => {
         expect(formatRoleGap(roleGap(["Sejuani", "Sylas", "Lissandra"]), 3)).toBe(
-            "ADC + Top or Jg or Mid or Sup"
+            "Bot + Top or Jg or Mid or Sup"
         );
         expect(formatRoleGap(roleGap(["Gragas", "Hecarim", "Akali"]), 3)).toBe(
-            "ADC + Sup"
+            "Bot + Sup"
         );
         expect(formatRoleGap(roleGap(BLUE_TOUR), 5)).toBe("all five covered");
         expect(formatRoleGap(roleGap(RED_ITEM7), 4)).toBe("cannot complete five roles");

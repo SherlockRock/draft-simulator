@@ -16,7 +16,7 @@ export const ROLE_LABELS: Record<Role, string> = {
     top: "Top",
     jungle: "Jungle",
     mid: "Mid",
-    adc: "ADC",
+    adc: "Bot",
     support: "Support"
 };
 
