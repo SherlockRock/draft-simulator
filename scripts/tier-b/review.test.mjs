@@ -226,9 +226,54 @@ test("T25: the slice-2 line in the fixtures still parses, and every field it has
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../packages/engine-core/fixtures/tier-b/history.jsonl");
   const old = lines(file).map((l) => JSON.parse(l));
   assert.ok(old.length >= 1);
-  const fresh = historyLine(runJson());
+  // A weighted run's line: it has every key a line can have (`weight` only where the run has weighted arms).
+  const fresh = historyLine(sliceBRun());
   for (const l of old) for (const k of Object.keys(l)) assert.ok(k in fresh, `the new line keeps ${k}`);
   assert.equal(old[0].holdout, undefined, "the old line has no holdout key: readers must treat absence as not opened");
+});
+
+// ---- the w read on the history line (engine design § 4, "both outcomes are recorded"; amended 2026-11-24) ----
+
+test("the line carries the w read as `weight`: its P and Q, w0, each weight's development side, the pick, the verdict, leave_out", () => {
+  const side = (never, readable) => ({ positions: 3, never, pick: [0, 1, 1, 1], readable });
+  for (const open of [false, true]) {
+    const run = sliceBRun({ open });
+    run.metrics.weight = {
+      at: { p: 0.1, q: 0.05 },
+      w0: 1,
+      arms: [
+        { w: 1, id: "roster:0.1:0.05", development: side([1, 1, 0, 0], true), ...(open ? { holdout: side([1, 1, 0, 0], true) } : {}) },
+        { w: 1.5, id: "roster:0.1:0.05:w1.5", development: side([0, 1, 0, 0], true), ...(open ? { holdout: side([0, 1, 0, 0], true) } : {}) },
+        { w: 0.5, id: "roster:0.1:0.05:w0.5", development: side([2, 2, 0, 0], false) },
+      ],
+      pick: 1.5,
+      verdict: open ? { recommend: 1.5, reason: null } : { recommend: null, reason: "the holdout is sealed" },
+      leave_out: [{ draft: "mid", pick: 1.5 }, { draft: "top", pick: 1 }],
+    };
+    const line = historyLine(run);
+    assert.deepEqual(
+      line.weight,
+      {
+        at: { p: 0.1, q: 0.05 },
+        w0: 1,
+        arms: [
+          { w: 1, development: side([1, 1, 0, 0], true) },
+          { w: 1.5, development: side([0, 1, 0, 0], true) },
+          { w: 0.5, development: side([2, 2, 0, 0], false) },
+        ],
+        pick: 1.5,
+        verdict: run.metrics.weight.verdict,
+        leave_out: [{ draft: "mid", pick: 1.5 }, { draft: "top", pick: 1 }],
+      },
+      `open ${open}: development only; a weight's holdout side goes in holdout.weights, and only when opened`,
+    );
+    assert.equal("weights" in line.holdout, open);
+  }
+});
+
+test("a run with no weighted arm writes no `weight`", () => {
+  assert.equal("weight" in historyLine(runJson()), false);
+  assert.equal("weight" in historyLine(sliceBRun({ weighted: false })), false);
 });
 
 test("T26: --open-holdout sets TIER_B_HOLDOUT=open for the binary and records, without --record", () => {
