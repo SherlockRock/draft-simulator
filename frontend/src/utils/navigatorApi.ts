@@ -1,6 +1,7 @@
 import type { NavigatorSessionData } from "../contexts/NavigatorContext";
 import type { TeamPool } from "@draft-sim/shared-types";
 import { fetchWithRefresh } from "./apiClient";
+import { track } from "./analytics";
 
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
@@ -28,7 +29,12 @@ export async function createNavigatorSession(data: {
         body: JSON.stringify(data)
     });
     if (!response.ok) throw new Error("Failed to create session");
-    return response.json();
+    const session: NavigatorSessionData = await response.json();
+    track("navigator_session_created", {
+        draft_mode: data.draft_mode,
+        series_length: data.series_length
+    });
+    return session;
 }
 
 export async function fetchNavigatorSession(id: string): Promise<NavigatorSessionData> {

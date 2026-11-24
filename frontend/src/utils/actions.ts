@@ -923,7 +923,11 @@ export const fetchRecentActivity = async (
 
 export const fetchTeams = async () => apiGet(`/teams`, z.array(TeamListRowSchema));
 
-export const createTeam = async (name: string) => apiPost(`/teams`, { name }, TeamSchema);
+export const createTeam = async (name: string) => {
+    const team = await apiPost(`/teams`, { name }, TeamSchema);
+    track("team_created");
+    return team;
+};
 
 export const updateTeam = async (id: string, patch: { name?: string; region?: string }) =>
     apiPatch(`/teams/${id}`, patch, TeamSchema);
@@ -1012,14 +1016,37 @@ async function postEsclubAction(
     }
 }
 
-export const addEsclubLeague = (data: { url: string; region: string }) =>
-    postEsclubAction("/esclub/leagues", data);
+// The esclub actions return every outcome as a value; count only accepted runs.
+function trackEsclubAccepted(
+    result: EsclubActionResult,
+    event: string,
+    properties?: Record<string, string>
+): EsclubActionResult {
+    if (result.status === 200 || result.status === 202) track(event, properties);
+    return result;
+}
 
-export const refreshEsclubLeague = (id: string) =>
-    postEsclubAction(`/esclub/tournaments/${encodeURIComponent(id)}/refresh`, {});
+export const addEsclubLeague = async (data: { url: string; region: string }) =>
+    trackEsclubAccepted(
+        await postEsclubAction("/esclub/leagues", data),
+        "esclub_league_added",
+        { region: data.region }
+    );
 
-export const refreshEsclubSeries = (id: string) =>
-    postEsclubAction(`/esclub/series/${encodeURIComponent(id)}/refresh`, {});
+export const refreshEsclubLeague = async (id: string) =>
+    trackEsclubAccepted(
+        await postEsclubAction(
+            `/esclub/tournaments/${encodeURIComponent(id)}/refresh`,
+            {}
+        ),
+        "esclub_league_refreshed"
+    );
+
+export const refreshEsclubSeries = async (id: string) =>
+    trackEsclubAccepted(
+        await postEsclubAction(`/esclub/series/${encodeURIComponent(id)}/refresh`, {}),
+        "esclub_series_refreshed"
+    );
 
 export const fetchEsclubTournament = (id: string) =>
     apiGet(`/esclub/tournaments/${encodeURIComponent(id)}`, EsclubTournamentViewSchema);
@@ -1058,14 +1085,14 @@ async function postCanvasLeague<T>(path: string, body: object, schema: z.ZodType
 }
 
 /** Send league series to a canvas as series groups, in a column (S3 D5). */
-export const sendLeagueSeriesToCanvas = (data: {
+export const sendLeagueSeriesToCanvas = async (data: {
     canvasId: string;
     leagueSeriesIds: string[];
     positionX: number;
     positionY: number;
     rowStep: number;
-}) =>
-    postCanvasLeague(
+}) => {
+    const result = await postCanvasLeague(
         `/canvas/${encodeURIComponent(data.canvasId)}/import/league-series`,
         {
             leagueSeriesIds: data.leagueSeriesIds,
@@ -1075,13 +1102,19 @@ export const sendLeagueSeriesToCanvas = (data: {
         },
         LeagueSendResponseSchema
     );
+    track("league_series_sent_to_canvas", { series_count: data.leagueSeriesIds.length });
+    return result;
+};
 
 /** Step 2 of "Refresh from league": apply the mirror to the group (S3 D6). */
-export const applyLeagueRefresh = (data: { canvasId: string; groupId: string }) =>
-    postCanvasLeague(
+export const applyLeagueRefresh = async (data: { canvasId: string; groupId: string }) => {
+    const result = await postCanvasLeague(
         `/canvas/${encodeURIComponent(data.canvasId)}/group/${encodeURIComponent(
             data.groupId
         )}/league-refresh`,
         {},
         LeagueRefreshResponseSchema
     );
+    track("league_refresh_applied");
+    return result;
+};

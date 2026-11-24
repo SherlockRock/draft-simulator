@@ -17,7 +17,10 @@ export function initAnalytics(): void {
         // (advanced_disable_flags would also skip remote config, so don't use it.)
         advanced_disable_feature_flags: true,
         autocapture: true,
-        capture_pageview: true,
+        // true captures only the first page load. "history_change" also captures
+        // each in-app route change (pushState / replaceState / back-forward) when
+        // the pathname changes, so pageviews show which pages people visit.
+        capture_pageview: "history_change",
         capture_pageleave: true
     });
     initialized = true;
