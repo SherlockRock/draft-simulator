@@ -1,3 +1,4 @@
+import { CanvasDraftSchema } from "@draft-sim/shared-types";
 import { beforeEach, describe, expect, it } from "vitest";
 
 /**
@@ -1251,5 +1252,71 @@ describe("localUpdateGroup clear protocol", () => {
 
         const stored = (getLocalCanvas()?.groups ?? []).find((g) => g.id === group.id);
         expect(stored?.metadata.draftMode).toBe("fearless");
+    });
+});
+
+describe("local copy game fields", () => {
+    it("copies every field carried by guest drafts and resets identity, history, series and lock", () => {
+        const canvas = createEmptyLocalCanvas("My Canvas");
+        const original = {
+            draft_id: "old",
+            positionX: 10,
+            positionY: 20,
+            is_locked: true,
+            team1Name: "One",
+            team2Name: "Two",
+            Draft: {
+                id: "old",
+                name: "Game",
+                picks: Array(20).fill("Ahri"),
+                type: "versus",
+                versus_draft_id: "series",
+                seriesIndex: 2,
+                picksVersion: 8,
+                completed: true,
+                winner: "red",
+                firstPick: "red",
+                blueSideTeam: 2,
+                lanes: { Ahri: "mid" }
+            }
+        };
+        // Validate the seed through the real wire schema, without widening literals.
+        const parsed = CanvasDraftSchema.parse(original);
+        canvas.drafts.push(parsed);
+        saveLocalCanvas(canvas);
+        const copy = localCopyDraft("old").canvasDraft;
+        expect(copy.Draft.name).toBe("Game (Copy)");
+        for (const key of [
+            "picks",
+            "completed",
+            "winner",
+            "firstPick",
+            "blueSideTeam",
+            "lanes"
+        ]) {
+            expect(
+                Object.entries(copy.Draft).find(([field]) => field === key)?.[1]
+            ).toEqual(Object.entries(parsed.Draft).find(([field]) => field === key)?.[1]);
+        }
+        expect(copy.Draft.id).not.toBe("old");
+        expect(copy.draft_id).toBe(copy.Draft.id);
+        expect(copy.Draft.type).toBe("canvas");
+        for (const key of [
+            "owner_id",
+            "public",
+            "versus_draft_id",
+            "seriesIndex",
+            "picksVersion",
+            "lastPickMutationId",
+            "lanesEdited"
+        ]) {
+            expect(Object.hasOwn(copy.Draft, key)).toBe(false);
+        }
+        expect(copy.is_locked ?? false).toBe(false);
+        expect(copy.team1Name).toBe("One");
+        expect(copy.team2Name).toBe("Two");
+        expect(copy.Draft.picks).not.toBe(parsed.Draft.picks);
+        expect(copy.Draft.lanes).not.toBe(parsed.Draft.lanes);
+        expect(getLocalCanvas()?.drafts).toHaveLength(2);
     });
 });

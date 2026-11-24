@@ -196,6 +196,16 @@ export const localCopyDraft = (
                 id: newDraftId,
                 name: `${originalDraft.Draft.name} (Copy)`,
                 picks: [...originalDraft.Draft.picks],
+                completed: originalDraft.Draft.completed,
+                winner: originalDraft.Draft.winner,
+                firstPick: originalDraft.Draft.firstPick,
+                blueSideTeam: originalDraft.Draft.blueSideTeam,
+                lanes: originalDraft.Draft.lanes
+                    ? { ...originalDraft.Draft.lanes }
+                    : null,
+                // Fresh id and pick history, no series membership, unlocked.
+                // Guest Drafts carry no owner/public, description/icon,
+                // completedAt or server-only lanesEdited.
                 type: "canvas"
             }
         };

@@ -1439,6 +1439,19 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
     const newDraft = await Draft.create({
       name: `${originalDraft.name} (Copy)`,
       picks: originalDraft.picks || Array(20).fill(""),
+      description: originalDraft.description,
+      icon: originalDraft.icon,
+      winner: originalDraft.winner,
+      completed: originalDraft.completed,
+      completedAt: originalDraft.completedAt,
+      firstPick: originalDraft.firstPick,
+      blueSideTeam: originalDraft.blueSideTeam,
+      lanes: originalDraft.lanes,
+      lanesEdited: originalDraft.lanesEdited,
+      // Fresh identity, copier ownership, private canvas game, no series or
+      // pick history. The card below stays unlocked (there is no unlock UI).
+      // Deliberately omit id, versus_draft_id, seriesIndex, picksVersion and
+      // lastPickMutationId; public/type/owner_id are assigned here.
       public: false,
       type: "canvas",
       owner_id: req.user.id,
