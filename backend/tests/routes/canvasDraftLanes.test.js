@@ -12,6 +12,7 @@ const Draft = require("../../models/Draft");
 const mutations = require("../../services/canvasMutations");
 let transaction;
 let draft;
+let placements;
 
 function app() {
   const route = require.resolve("../../routes/canvas");
@@ -37,9 +38,9 @@ beforeEach(() => {
     lanes: { Ahri: "mid", Aatrox: "top" }, update: vi.fn(async (changes) => Object.assign(draft, changes)) };
   vi.spyOn(Draft, "findOne").mockResolvedValue(draft);
   vi.spyOn(CanvasDraft, "findOne").mockResolvedValue({ is_locked: true });
-  vi.spyOn(CanvasDraft, "findAll").mockImplementation(async () => [
-    { draft_id: "d1", Draft: { lanes: draft.lanes } },
-  ]);
+  placements = [{ canvas_id: "c1" }];
+  vi.spyOn(CanvasDraft, "findAll").mockImplementation(async (query) =>
+    query?.where?.draft_id ? placements : [{ draft_id: "d1", Draft: { lanes: draft.lanes } }]);
   for (const model of [CanvasGroup, CanvasConnection, CanvasAnnotation, CanvasPoolPlacement]) {
     vi.spyOn(model, "findAll").mockResolvedValue([]);
   }
@@ -65,9 +66,18 @@ describe("PUT draft lanes", () => {
     expect(transaction.commit).toHaveBeenCalledOnce();
     expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasUpdate",
       expect.objectContaining({ drafts: [{ draft_id: "d1", Draft: { lanes: response.body.lanes } }] }));
-    const query = CanvasDraft.findAll.mock.calls[0][0];
+    const query = CanvasDraft.findAll.mock.calls.map(([q]) => q).find((q) => q?.include);
     expect(query.include[0].attributes).toContain("lanes");
     expect(query.include[0].attributes).not.toContain("lanesEdited");
+  });
+  it("sends each canvas holding the draft its own snapshot", async () => {
+    placements = [{ canvas_id: "c1" }, { canvas_id: "c2" }];
+    await put({ champion: "Ahri", lane: "top" }).expect(200);
+    expect(socketService.emitToRoom.mock.calls.map(([room, event]) => [room, event]))
+      .toEqual([["c1", "canvasUpdate"], ["c2", "canvasUpdate"]]);
+    expect(CanvasDraft.findAll).toHaveBeenCalledWith({
+      where: { draft_id: "d1" }, attributes: ["canvas_id"], raw: true,
+    });
   });
   it("clears a lane with the same response shape", async () => {
     draft.lanes = { Ahri: "mid" };

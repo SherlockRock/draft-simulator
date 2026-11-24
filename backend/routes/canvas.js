@@ -1389,7 +1389,18 @@ router.put("/:canvasId/draft/:draftId/lanes", protect, async (req, res) => {
     await draft.update({ lanes: next, lanesEdited: true }, { transaction });
     await transaction.commit();
     await touchCanvasTimestamp(canvasId);
-    socketService.emitToRoom(canvasId, "canvasUpdate", await buildCanvasSnapshot(canvasId));
+    // The same Draft row can sit on several canvases (draft/series imports
+    // link it); every room that shows it gets its own snapshot, as pick
+    // writes fan out in services/canvasMutations.js.
+    const placements = await CanvasDraft.findAll({
+      where: { draft_id: draftId },
+      attributes: ["canvas_id"],
+      raw: true,
+    });
+    const roomIds = new Set([canvasId, ...placements.map((row) => row.canvas_id)]);
+    for (const roomId of roomIds) {
+      socketService.emitToRoom(roomId, "canvasUpdate", await buildCanvasSnapshot(roomId));
+    }
     return res.status(200).json({ lanes: next });
   } catch (error) {
     if (transaction && !transaction.finished) await transaction.rollback();
