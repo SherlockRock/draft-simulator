@@ -95,6 +95,6 @@ describe("staleBucketSummary", () => {
                 pool({ adc: ["Vayne"], mid: ["Sylas"], top: ["Sylas"] }),
                 (id) => id
             )
-        ).toEqual(["Sylas: top, mid → mid, jungle, support", "Vayne: adc → top, adc"]);
+        ).toEqual(["Sylas: Top, Mid → Mid, Jungle, Support", "Vayne: Bot → Top, Bot"]);
     });
 });

@@ -44,6 +44,7 @@ const DRAFT_ATTRIBUTES = [
   "name",
   "id",
   "picks",
+  "lanes",
   "type",
   "versus_draft_id",
   "seriesIndex",

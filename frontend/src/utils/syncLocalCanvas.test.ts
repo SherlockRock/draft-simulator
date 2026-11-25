@@ -359,6 +359,34 @@ describe("syncLocalCanvasToServer", () => {
         });
     });
 
+    it("carries a draft's hand-set lanes to the server draft", async () => {
+        const canvas = createEmptyLocalCanvas("My Canvas");
+        const picks = Array<string>(20).fill("");
+        picks[10] = "Ahri";
+        canvas.drafts = [
+            {
+                draft_id: "local-d1",
+                positionX: 0,
+                positionY: 0,
+                Draft: {
+                    id: "local-d1",
+                    name: "Game",
+                    picks,
+                    type: "canvas",
+                    lanes: { Ahri: "mid" }
+                }
+            }
+        ];
+        saveLocalCanvas(canvas);
+
+        await syncLocalCanvasToServer();
+
+        expect(vi.mocked(postNewDraft).mock.calls[0][0]).toMatchObject({
+            picks,
+            lanes: { Ahri: "mid" }
+        });
+    });
+
     it("syncs a pools-only canvas instead of treating it as empty", async () => {
         const canvas = createEmptyLocalCanvas("My Canvas");
         canvas.pools = [localPool("local-p1")];

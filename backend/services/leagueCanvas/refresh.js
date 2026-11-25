@@ -8,7 +8,8 @@
 //
 // One transaction locks the group row and then the series' VersusDraft row
 // before the Drafts are read, so two presses can't both append the same game.
-// No player data is read: the game load never selects `participants`.
+// The game load projects champion-to-lane values in Postgres; no participant
+// objects or player identifiers leave the mirror query.
 
 const { Canvas, CanvasGroup, CanvasDraft } = require("../../models/Canvas");
 const Draft = require("../../models/Draft");
@@ -84,7 +85,11 @@ function lockVersusDraft(versusDraftId, transaction) {
 
 /**
  * Every Draft of the series, cards dragged out of the group included (D12),
- * with the columns planRefresh compares.
+ * with the columns planRefresh compares. Locked FOR UPDATE: a lane hand edit
+ * (PUT …/lanes locks the same Draft row) then waits for this refresh to
+ * commit, so the refresh never writes mirror lanes over an edit made after
+ * it read `lanesEdited` (S3b R1). The rows were already locked by the
+ * refresh's UPDATEs later in the transaction, so the lock order is unchanged.
  * @param {string} versusDraftId
  * @param {object} transaction
  * @returns {Promise<object[]>} plain rows
@@ -96,12 +101,15 @@ function loadSeriesDrafts(versusDraftId, transaction) {
       "id",
       "seriesIndex",
       "picks",
+      "lanes",
+      "lanesEdited",
       "firstPick",
       "blueSideTeam",
       "winner",
       "completed",
     ],
     order: [["seriesIndex", "ASC"]],
+    lock: true,
     raw: true,
     transaction,
   });

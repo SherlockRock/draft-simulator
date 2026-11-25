@@ -15,7 +15,7 @@ const ROLE_LABEL: Record<Role, string> = {
     top: "Top",
     jungle: "Jungle",
     mid: "Mid",
-    adc: "ADC",
+    adc: "Bot",
     support: "Support"
 };
 

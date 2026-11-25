@@ -1,4 +1,5 @@
 const express = require("express");
+const { DraftLaneUpdateSchema, PICK_SLOTS, setLane } = require("@draft-sim/shared-types");
 const router = express.Router();
 const {
   Canvas,
@@ -1350,6 +1351,67 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
   }
 });
 
+// Lanes are editable even when the card's picks are locked.
+router.put("/:canvasId/draft/:draftId/lanes", protect, async (req, res) => {
+  let transaction;
+  try {
+    const { canvasId, draftId } = req.params;
+    await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
+    const parsed = DraftLaneUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid lane update" });
+    }
+
+    transaction = await Draft.sequelize.transaction();
+    const card = await CanvasDraft.findOne({
+      where: { canvas_id: canvasId, draft_id: draftId },
+      transaction,
+    });
+    if (!card) {
+      await transaction.rollback();
+      return res.status(404).json({ error: "Draft not found on canvas" });
+    }
+    const draft = await Draft.findOne({
+      where: { id: draftId },
+      lock: true,
+      transaction,
+    });
+    if (!draft) {
+      await transaction.rollback();
+      return res.status(404).json({ error: "Draft not found" });
+    }
+    const { champion, lane } = parsed.data;
+    if (!PICK_SLOTS.some((slot) => draft.picks[slot] === champion)) {
+      await transaction.rollback();
+      return res.status(400).json({ error: "Champion must be picked in this draft" });
+    }
+    const next = setLane(draft.lanes, draft.picks, champion, lane);
+    await draft.update({ lanes: next, lanesEdited: true }, { transaction });
+    await transaction.commit();
+    await touchCanvasTimestamp(canvasId);
+    // The same Draft row can sit on several canvases (draft/series imports
+    // link it); every room that shows it gets its own snapshot, as pick
+    // writes fan out in services/canvasMutations.js.
+    const placements = await CanvasDraft.findAll({
+      where: { draft_id: draftId },
+      attributes: ["canvas_id"],
+      raw: true,
+    });
+    const roomIds = new Set([canvasId, ...placements.map((row) => row.canvas_id)]);
+    for (const roomId of roomIds) {
+      socketService.emitToRoom(roomId, "canvasUpdate", await buildCanvasSnapshot(roomId));
+    }
+    return res.status(200).json({ lanes: next });
+  } catch (error) {
+    if (transaction && !transaction.finished) await transaction.rollback();
+    if (respondCanvasMutationError(res, error, {
+      NOT_AUTHORIZED: "Forbidden: You don't have permission to edit this canvas",
+    })) return;
+    console.error("Failed to update draft lane:", error);
+    return res.status(500).json({ error: "Failed to update draft lane" });
+  }
+});
+
 // Copy a draft within a canvas
 router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
   try {
@@ -1388,6 +1450,19 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
     const newDraft = await Draft.create({
       name: `${originalDraft.name} (Copy)`,
       picks: originalDraft.picks || Array(20).fill(""),
+      description: originalDraft.description,
+      icon: originalDraft.icon,
+      winner: originalDraft.winner,
+      completed: originalDraft.completed,
+      completedAt: originalDraft.completedAt,
+      firstPick: originalDraft.firstPick,
+      blueSideTeam: originalDraft.blueSideTeam,
+      lanes: originalDraft.lanes,
+      lanesEdited: originalDraft.lanesEdited,
+      // Fresh identity, copier ownership, private canvas game, no series or
+      // pick history. The card below stays unlocked (there is no unlock UI).
+      // Deliberately omit id, versus_draft_id, seriesIndex, picksVersion and
+      // lastPickMutationId; public/type/owner_id are assigned here.
       public: false,
       type: "canvas",
       owner_id: req.user.id,

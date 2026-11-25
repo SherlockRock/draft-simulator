@@ -394,7 +394,7 @@ export const NavigatorPoolPanel: Component<NavigatorPoolPanelProps> = (props) =>
                                       : role === "mid"
                                         ? "Mid"
                                         : role === "adc"
-                                          ? "ADC"
+                                          ? "Bot"
                                           : "Sup"}
                             </span>
                         )}

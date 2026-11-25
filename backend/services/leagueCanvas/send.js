@@ -4,8 +4,8 @@
 // the canvas series in one transaction that first locks the Canvas row, so two
 // sends of the same series to one canvas can't both create a group (D4).
 //
-// No player data is read: the game load names its columns and never selects
-// `participants`; nothing here copies a participant, player key or Riot ID.
+// The game load projects only champion-to-lane values inside Postgres;
+// participants, player keys and Riot IDs never leave the mirror query.
 
 const { Canvas, CanvasGroup, CanvasDraft } = require("../../models/Canvas");
 const Draft = require("../../models/Draft");
@@ -37,7 +37,7 @@ const SERIES_ATTRIBUTES = [
   "complete",
 ];
 const TEAM_ATTRIBUTES = ["id", "name", "source", "owner_id"];
-// Never `participants`, `substitutions` or `external_match_id`.
+// Plain game columns; loadGames adds only the lane projection from participants.
 const GAME_ATTRIBUTES = [
   "series_id",
   "number",
@@ -148,8 +148,8 @@ function loadSeries(ids, transaction) {
 }
 
 /**
- * The mirror games of these series: the listed columns only, never
- * `participants`.
+ * The mirror games: listed columns plus champion-to-lane values projected
+ * inside Postgres. No participant objects or player identifiers are selected.
  * @param {string[]} ids series ids
  * @param {object} transaction
  * @returns {Promise<object[]>} plain rows
@@ -157,7 +157,12 @@ function loadSeries(ids, transaction) {
 function loadGames(ids, transaction) {
   return LeagueGame.findAll({
     where: { series_id: ids },
-    attributes: GAME_ATTRIBUTES,
+    attributes: [
+      ...GAME_ATTRIBUTES,
+      [LeagueGame.sequelize.literal(
+        `(SELECT jsonb_object_agg(p.key, p.value->>'lane') FROM jsonb_each("LeagueGame"."participants") AS p WHERE p.value->>'lane' IN ('top','jungle','mid','bot','support'))`,
+      ), "lanes"],
+    ],
     raw: true,
     transaction,
   });

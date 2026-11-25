@@ -33,7 +33,7 @@ export const ROLE_SHORT_LABELS: Record<Role, string> = {
     top: "Top",
     jungle: "Jg",
     mid: "Mid",
-    adc: "ADC",
+    adc: "Bot",
     support: "Sup"
 };
 

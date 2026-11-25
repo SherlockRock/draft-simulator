@@ -21,6 +21,7 @@ import {
     updateCanvasDraftPosition,
     deleteDraftFromCanvas,
     copyDraftInCanvas,
+    putDraftLane,
     updateCanvasViewport,
     CanvasResposnse,
     createConnection,
@@ -79,7 +80,8 @@ import {
     PoolMovedSchema,
     Role
 } from "./utils/schemas";
-import type { PoolChampionOp, RolePoolMap } from "@draft-sim/shared-types";
+import type { Lane, PoolChampionOp, RolePoolMap } from "@draft-sim/shared-types";
+import { commitDraftLane } from "./utils/draftLanes";
 import { EMPTY_ROLE_POOL_MAP } from "@draft-sim/shared-types";
 import {
     mergePoolBroadcast,
@@ -165,6 +167,7 @@ import {
     localUpdateDraftPosition,
     localDeleteDraft,
     localCopyDraft,
+    localSetLane,
     localUpdateViewport,
     localCreateConnection,
     localUpdateConnection,
@@ -3713,6 +3716,40 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             ids.add(resolveChampionId(disabled));
         }
         return ids;
+    };
+
+    const handleLaneChange = (draftId: string, champion: string, lane: Lane | null) => {
+        if (!canEdit()) return;
+        const card = canvasDrafts.find((entry) => entry.Draft.id === draftId);
+        if (!card) return;
+        void commitDraftLane({
+            read: () => card.Draft.lanes,
+            picks: card.Draft.picks,
+            champion,
+            lane,
+            apply: (lanes) =>
+                setCanvasDrafts(
+                    (entry) => entry.Draft.id === draftId,
+                    "Draft",
+                    "lanes",
+                    reconcile(lanes)
+                ),
+            save: async () => {
+                if (isLocalMode()) localSetLane(draftId, champion, lane);
+                else await putDraftLane(canvasId(), draftId, { champion, lane });
+            },
+            onError: () => toast.error("Failed to save lane"),
+            // The server's lanes win after a failure (overlapping edits can't
+            // be undone locally). Only this draft's lanes are taken from the
+            // refetch, as the pool-op recovery takes only the pools.
+            reload: isLocalMode()
+                ? undefined
+                : async () => {
+                      const fresh = await Promise.resolve(canvasContext.refetchCanvas());
+                      const entry = fresh?.drafts.find((d) => d.Draft.id === draftId);
+                      return entry ? { lanes: entry.Draft.lanes ?? null } : null;
+                  }
+        });
     };
 
     const handleNameChange = (draftId: string, newName: string) => {
@@ -7617,6 +7654,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                     addBox={addBox}
                                                     deleteBox={deleteBox}
                                                     handleNameChange={handleNameChange}
+                                                    onLaneChange={handleLaneChange}
                                                     handlePickChange={handlePickChange}
                                                     zoom={viewportZoom}
                                                     lodActive={lodActive}
@@ -7783,6 +7821,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 addBox={addBox}
                                                 deleteBox={deleteBox}
                                                 handleNameChange={handleNameChange}
+                                                onLaneChange={handleLaneChange}
                                                 handlePickChange={handlePickChange}
                                                 zoom={viewportZoom}
                                                 lodActive={lodActive}
@@ -7942,6 +7981,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 addBox={addBox}
                                 deleteBox={deleteBox}
                                 handleNameChange={handleNameChange}
+                                onLaneChange={handleLaneChange}
                                 handlePickChange={handlePickChange}
                                 zoom={viewportZoom}
                                 lodActive={lodActive}

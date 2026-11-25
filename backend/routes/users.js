@@ -1,4 +1,5 @@
 const express = require("express");
+const { sanitizeLanes } = require("@draft-sim/shared-types");
 const router = express.Router();
 const championData = require("../../frontend/src/data/champions.json");
 const User = require("../models/User");
@@ -418,6 +419,7 @@ router.get("/me/export", protect, async (req, res) => {
         id: cd.Draft.id,
         name: cd.Draft.name,
         picks: cd.Draft.picks,
+        lanes: cd.Draft.lanes ?? null,
         positionX: cd.positionX,
         positionY: cd.positionY,
         // Card membership. A Card's stored position is relative to whatever
@@ -486,6 +488,7 @@ router.get("/me/export", protect, async (req, res) => {
         id: d.id,
         name: d.name,
         picks: d.picks,
+        lanes: d.lanes ?? null,
         gameNumber: (d.seriesIndex ?? 0) + 1,
         winner: d.winner,
       })),
@@ -764,6 +767,8 @@ router.post("/me/import", protect, async (req, res) => {
                   : importedDraft.name || "Imported Draft",
               public: false,
               picks: importedDraft.picks,
+              lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+              lanesEdited: false,
               type: "canvas",
             },
             { transaction },
@@ -804,6 +809,8 @@ router.post("/me/import", protect, async (req, res) => {
               ),
               public: false,
               picks: importedDraft.picks,
+              lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+              lanesEdited: false,
               type: "canvas",
             },
             { transaction },
@@ -830,6 +837,8 @@ router.post("/me/import", protect, async (req, res) => {
         await existingCanvasDraft.Draft.update(
           {
             picks: importedDraft.picks,
+            lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+            lanesEdited: false,
             picksVersion: sequelize.literal('"picksVersion" + 1'),
             lastPickMutationId: null,
           },
@@ -1072,6 +1081,8 @@ router.post("/me/import", protect, async (req, res) => {
               name: importedDraft.name || `Game ${seriesIndex + 1}`,
               public: false,
               picks: importedDraft.picks,
+              lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+              lanesEdited: false,
               type: "versus",
               versus_draft_id: series.id,
               seriesIndex,
@@ -1086,6 +1097,8 @@ router.post("/me/import", protect, async (req, res) => {
           {
             name: importedDraft.name || existingDraft.name,
             picks: importedDraft.picks,
+            lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+            lanesEdited: false,
             winner: importedDraft.winner ?? null,
           },
           { transaction },
@@ -1184,6 +1197,8 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
             name: importedDraft.name,
             public: false,
             picks: importedDraft.picks,
+            lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+            lanesEdited: false,
             type: "canvas",
             firstPick: importedDraft.firstPick || "blue",
             blueSideTeam: importedDraft.blueSideTeam || 1,
@@ -1225,6 +1240,8 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
             ),
             public: false,
             picks: importedDraft.picks,
+            lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+            lanesEdited: false,
             type: "canvas",
             firstPick: importedDraft.firstPick || "blue",
             blueSideTeam: importedDraft.blueSideTeam || 1,
@@ -1252,6 +1269,8 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
       await existingCanvasDraft.Draft.update(
         {
           picks: importedDraft.picks,
+          lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+          lanesEdited: false,
           picksVersion: sequelize.literal('"picksVersion" + 1'),
           lastPickMutationId: null,
           firstPick:
@@ -1356,6 +1375,8 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
               name: importedDraft.name || `Game ${seriesIndex + 1}`,
               public: false,
               picks: importedDraft.picks,
+              lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+              lanesEdited: false,
               type: "versus",
               versus_draft_id: series.id,
               seriesIndex,
@@ -1374,6 +1395,8 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
           {
             name: importedDraft.name || existingDraft.name,
             picks: importedDraft.picks,
+            lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+            lanesEdited: false,
             winner: importedDraft.winner ?? null,
             completed,
             completedAt,

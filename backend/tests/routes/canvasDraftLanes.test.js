@@ -1,0 +1,120 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createRequire } from "node:module";
+import express from "express";
+import request from "supertest";
+
+const require = createRequire(import.meta.url);
+const auth = require("../../middleware/auth");
+const socketService = require("../../middleware/socketService");
+const { Canvas, CanvasDraft, CanvasGroup, CanvasConnection, CanvasAnnotation, CanvasPoolPlacement } =
+  require("../../models/Canvas");
+const Draft = require("../../models/Draft");
+const mutations = require("../../services/canvasMutations");
+let transaction;
+let draft;
+let placements;
+
+function app() {
+  const route = require.resolve("../../routes/canvas");
+  delete require.cache[route];
+  const app = express();
+  app.use(express.json());
+  app.use("/canvas", require("../../routes/canvas"));
+  return app;
+}
+const put = (body) => request(app()).put("/canvas/c1/draft/d1/lanes").send(body);
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.spyOn(auth, "protect").mockImplementation((req, _res, next) => {
+    req.user = { id: "u1" };
+    next();
+  });
+  vi.spyOn(mutations, "assertCanvasAccess").mockResolvedValue(undefined);
+  transaction = { commit: vi.fn(async () => { transaction.finished = "commit"; }),
+    rollback: vi.fn(async () => { transaction.finished = "rollback"; }) };
+  vi.spyOn(Draft.sequelize, "transaction").mockResolvedValue(transaction);
+  draft = { picks: [...Array(10).fill("Ban"), "Ahri", "Aatrox"],
+    lanes: { Ahri: "mid", Aatrox: "top" }, update: vi.fn(async (changes) => Object.assign(draft, changes)) };
+  vi.spyOn(Draft, "findOne").mockResolvedValue(draft);
+  vi.spyOn(CanvasDraft, "findOne").mockResolvedValue({ is_locked: true });
+  placements = [{ canvas_id: "c1" }];
+  vi.spyOn(CanvasDraft, "findAll").mockImplementation(async (query) =>
+    query?.where?.draft_id ? placements : [{ draft_id: "d1", Draft: { lanes: draft.lanes } }]);
+  for (const model of [CanvasGroup, CanvasConnection, CanvasAnnotation, CanvasPoolPlacement]) {
+    vi.spyOn(model, "findAll").mockResolvedValue([]);
+  }
+  vi.spyOn(Canvas, "findByPk").mockResolvedValue({
+    changed: vi.fn(), save: vi.fn(), toJSON: () => ({ id: "c1" }),
+  });
+  vi.spyOn(socketService, "emitToRoom").mockImplementation(() => {});
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe("PUT draft lanes", () => {
+  it("allows locked cards, swaps lanes under a row lock, marks edited and broadcasts the snapshot", async () => {
+    const response = await put({ champion: "Ahri", lane: "top" }).expect(200);
+    expect(response.body).toEqual({ lanes: { Ahri: "top", Aatrox: "mid" } });
+    expect(mutations.assertCanvasAccess).toHaveBeenCalledWith({ userId: "u1", canvasId: "c1", level: "edit" });
+    expect(CanvasDraft.findOne).toHaveBeenCalledWith({
+      where: { canvas_id: "c1", draft_id: "d1" }, transaction,
+    });
+    expect(Draft.findOne).toHaveBeenCalledWith({ where: { id: "d1" }, lock: true, transaction });
+    expect(draft.update).toHaveBeenCalledWith({
+      lanes: response.body.lanes, lanesEdited: true,
+    }, { transaction });
+    expect(transaction.commit).toHaveBeenCalledOnce();
+    expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasUpdate",
+      expect.objectContaining({ drafts: [{ draft_id: "d1", Draft: { lanes: response.body.lanes } }] }));
+    const query = CanvasDraft.findAll.mock.calls.map(([q]) => q).find((q) => q?.include);
+    expect(query.include[0].attributes).toContain("lanes");
+    expect(query.include[0].attributes).not.toContain("lanesEdited");
+  });
+  it("sends each canvas holding the draft its own snapshot", async () => {
+    placements = [{ canvas_id: "c1" }, { canvas_id: "c2" }];
+    await put({ champion: "Ahri", lane: "top" }).expect(200);
+    expect(socketService.emitToRoom.mock.calls.map(([room, event]) => [room, event]))
+      .toEqual([["c1", "canvasUpdate"], ["c2", "canvasUpdate"]]);
+    expect(CanvasDraft.findAll).toHaveBeenCalledWith({
+      where: { draft_id: "d1" }, attributes: ["canvas_id"], raw: true,
+    });
+  });
+  it("clears a lane with the same response shape", async () => {
+    draft.lanes = { Ahri: "mid" };
+    expect((await put({ champion: "Ahri", lane: null }).expect(200)).body).toEqual({ lanes: null });
+    expect(draft.lanesEdited).toBe(true);
+  });
+  it("rejects viewers", async () => {
+    mutations.assertCanvasAccess.mockRejectedValueOnce(new mutations.NotAuthorizedError());
+    await put({ champion: "Ahri", lane: "top" }).expect(403);
+    expect(Draft.sequelize.transaction).not.toHaveBeenCalled();
+  });
+  it("rejects a draft outside this canvas", async () => {
+    CanvasDraft.findOne.mockResolvedValueOnce(null);
+    await put({ champion: "Ahri", lane: "top" }).expect(404);
+    expect(Draft.findOne).not.toHaveBeenCalled();
+    expect(transaction.rollback).toHaveBeenCalledOnce();
+  });
+  for (const body of [{}, { champion: "", lane: "top" }, { champion: "Ahri", lane: "adc" },
+    { champion: 7, lane: null }, { champion: "Ahri" }]) {
+    it("rejects malformed body " + JSON.stringify(body), async () => {
+      await put(body).expect(400);
+      expect(Draft.sequelize.transaction).not.toHaveBeenCalled();
+    });
+  }
+  for (const champion of ["Ban", "NotPicked"]) {
+    it("rejects non-pick " + champion, async () => {
+      await put({ champion, lane: "mid" }).expect(400);
+      expect(draft.update).not.toHaveBeenCalled();
+      expect(transaction.rollback).toHaveBeenCalledOnce();
+      expect(socketService.emitToRoom).not.toHaveBeenCalled();
+    });
+  }
+  it("rolls back failed writes", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    draft.update.mockRejectedValueOnce(new Error("write failed"));
+    await put({ champion: "Ahri", lane: "top" }).expect(500);
+    expect(transaction.rollback).toHaveBeenCalledOnce();
+    expect(socketService.emitToRoom).not.toHaveBeenCalled();
+  });
+});

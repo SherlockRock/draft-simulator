@@ -1,5 +1,5 @@
 import type { TeamPool, RolePoolMap, Role } from "@draft-sim/shared-types";
-import { ROLES, championsInRole, getChampionRoles } from "./championRoles";
+import { ROLES, ROLE_LABELS, championsInRole, getChampionRoles } from "./championRoles";
 
 export type PickerState =
     | "picked" // already banned or picked in the draft
@@ -122,7 +122,9 @@ export function staleBucketSummary(
         .map((id) => {
             const current = ROLES.filter((role) => pool.display[role].includes(id));
             const listed = getChampionRoles(id);
-            return `${nameOf(id)}: ${current.length > 0 ? current.join(", ") : "—"} → ${listed.join(", ")}`;
+            const label = (roles: readonly Role[]) =>
+                roles.map((role) => ROLE_LABELS[role]).join(", ");
+            return `${nameOf(id)}: ${current.length > 0 ? label(current) : "—"} → ${label(listed)}`;
         })
         .sort((a, b) => a.localeCompare(b));
 }

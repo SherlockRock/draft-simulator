@@ -916,3 +916,78 @@ describe("user import pools", () => {
     expect(res.body.summary.poolsCreated).toBe(1);
   });
 });
+
+describe("draft lane export and import", () => {
+  const picks = [...Array(10).fill(""), "Ahri", ...Array(9).fill("")];
+  beforeEach(() => {
+    vi.spyOn(sequelize, "query").mockImplementation(() => {
+      throw new Error("Unexpected SQL in database-free lane import test");
+    });
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([]);
+    vi.spyOn(Draft, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasGroup, "create").mockResolvedValue({ id: "new-group" });
+    vi.spyOn(sequelize, "transaction").mockImplementation(async () => makeTransaction());
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "admin" });
+    vi.spyOn(Canvas, "findByPk").mockResolvedValue({
+      id: "destination-canvas", changed: vi.fn(), save: vi.fn(),
+    });
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasGroup, "findOne").mockResolvedValue(null);
+    vi.spyOn(CanvasDraft, "findOne").mockResolvedValue(null);
+    vi.spyOn(CanvasDraft, "create").mockResolvedValue({});
+    vi.spyOn(Draft, "create").mockResolvedValue({ id: "new-draft" });
+    vi.spyOn(VersusDraft, "findOne").mockResolvedValue(null);
+    vi.spyOn(VersusDraft, "create").mockResolvedValue({ id: "new-series", Drafts: [] });
+  });
+
+  it("round-trips canvas and versus lanes through the actual export and import routes", async () => {
+    mockOwnedCanvasWith({ drafts: [{
+      Draft: { id: "d1", name: "Game", picks, lanes: { Ahri: "mid" } },
+      positionX: 0, positionY: 0,
+    }] });
+    VersusDraft.findAll.mockResolvedValue([{
+      id: "s1", name: "Series", length: 1, blueTeamName: "One", redTeamName: "Two",
+      Drafts: [{ id: "d2", name: "Game 1", picks, lanes: { Ahri: "top" } }],
+    }]);
+    const exported = (await request(buildApp()).get("/api/users/me/export").expect(200)).body;
+    expect(exported.canvases[0].drafts[0].lanes).toEqual({ Ahri: "mid" });
+    expect(exported.versusSeries[0].drafts[0].lanes).toEqual({ Ahri: "top" });
+    await request(buildApp()).post("/api/users/me/import").send({
+      exportData: exported,
+      options: { canvasIds: ["source-canvas"], versusSeriesIds: ["s1"],
+        dedupeStrategy: "skip", canvasImportMode: "target_canvas", targetCanvasId: "destination-canvas" },
+    }).expect(200);
+    expect(Draft.create.mock.calls.map(([values]) => [values.lanes, values.lanesEdited]))
+      .toEqual([[{ Ahri: "mid" }, false], [{ Ahri: "top" }, false]]);
+  });
+
+  for (const format of ["account", "external"]) {
+    for (const kind of ["canvas", "series"]) {
+      for (const [label, lanes, expected] of [
+        ["old", undefined, null], ["junk", { Ahri: "adc" }, null],
+        ["partial with stale", { Ahri: "mid", Gnar: "top" }, { Ahri: "mid" }],
+        ["one bad value among good", { Ahri: "mid", Gnar: "sideways" }, { Ahri: "mid" }],
+      ]) {
+        it(format + " " + kind + " imports " + label + " lanes", async () => {
+          const draft = { id: "d1", name: "Game", picks, positionX: 0, positionY: 0, lanes };
+          const series = { id: "s1", name: "Series", seriesLength: 1,
+            blueTeamName: "One", redTeamName: "Two", drafts: [draft] };
+          const response = format === "account"
+            ? await request(buildApp()).post("/api/users/me/import").send({
+              exportData: { exportedAt: "2026-11-24", canvases: kind === "canvas"
+                ? [{ id: "c1", name: "Canvas", drafts: [draft] }] : [],
+                versusSeries: kind === "series" ? [series] : [] },
+              options: { canvasIds: ["c1"], versusSeriesIds: ["s1"], dedupeStrategy: "skip",
+                canvasImportMode: "target_canvas", targetCanvasId: "destination-canvas" },
+            })
+            : await request(buildApp()).post("/api/users/me/import/canvas/destination-canvas")
+              .send({ data: { drafts: kind === "canvas" ? [draft] : [],
+                versusSeries: kind === "series" ? [series] : [] },
+                options: { dedupeStrategy: "skip" } });
+          expect(response.status, JSON.stringify(response.body)).toBe(200);
+          expect(Draft.create.mock.calls[0][0]).toMatchObject({ lanes: expected, lanesEdited: false });
+        });
+      }
+    }
+  }
+});

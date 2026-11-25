@@ -586,10 +586,12 @@ describe("generated SQL (sequelize.query stubbed, no connection)", () => {
     expect(sql).toMatch(/FROM "Drafts" AS "Draft"/);
     expect(sql).toContain(`"Draft"."versus_draft_id" = '${VD}'`);
     const selected = sql.slice(0, sql.indexOf(" FROM "));
-    for (const column of ["id", "seriesIndex", "picks", "firstPick", "blueSideTeam", "winner", "completed"]) {
+    for (const column of ["id", "seriesIndex", "picks", "firstPick", "blueSideTeam", "winner", "completed", "lanes", "lanesEdited"]) {
       expect(selected).toContain(`"${column}"`);
     }
-    expect(sql).not.toMatch(/JOIN|FOR UPDATE/);
+    expect(sql).not.toMatch(/JOIN/);
+    // S3b R1: locked so a concurrent lane hand edit waits for this refresh.
+    expect(sql).toMatch(/FOR UPDATE/);
   });
 
   it("loadGroupCards: the group's cards on this canvas", async () => {
@@ -611,11 +613,13 @@ describe("generated SQL (sequelize.query stubbed, no connection)", () => {
     expect(sql).not.toMatch(/INNER JOIN|LeagueGames|participants|TeamPlayers|external_id|FOR UPDATE/);
   });
 
-  it("the games read (send.loadGames) never selects participants", async () => {
+  it("the games read projects only lane values from participants", async () => {
     const { loadGames } = require("../../../services/leagueCanvas/send");
     const sql = await sqlOf(() => loadGames([SERIES], fakeTransaction));
     expect(sql).toContain(`"LeagueGame"."series_id" IN ('${SERIES}')`);
-    expect(sql).not.toMatch(/participants|substitutions|external_match_id/);
+    const expression = `(SELECT jsonb_object_agg(p.key, p.value->>'lane') FROM jsonb_each("LeagueGame"."participants") AS p WHERE p.value->>'lane' IN ('top','jungle','mid','bot','support'))`;
+    expect(sql).toContain(expression + ' AS "lanes"');
+    expect(sql.replace(expression, "")).not.toMatch(/participants|substitutions|external_match_id/);
   });
 
   it("updateDraft with picks: bumps picksVersion in SQL, clears lastPickMutationId, pinned to the series", async () => {

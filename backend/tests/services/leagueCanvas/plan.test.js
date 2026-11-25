@@ -248,6 +248,7 @@ describe("planSend", () => {
         seriesIndex: g.number,
         name: `Contingent Esports vs Blue Otter - Game ${g.number + 1}`,
         picks: g.picks,
+        lanes: null,
         firstPick: g.first_pick,
         blueSideTeam: g.blue_side_team,
         winner: g.winner,
@@ -486,6 +487,7 @@ describe("planRefresh", () => {
       type: "versus",
       seriesIndex: 1,
       name: `${SERIES_NAME} - Game 2`,
+      lanes: null,
       picks: syntheticPicks("G1C"),
       firstPick: "blue",
       blueSideTeam: 1,
@@ -711,5 +713,50 @@ describe("columnPositions", () => {
     for (const step of [undefined, null, NaN, Infinity, -Infinity, "500"]) {
       expect(columnPositions({ positionX: 0, positionY: 10 }, 2, step)[1].y).toBe(1260);
     }
+  });
+});
+
+
+describe("lane planning", () => {
+  const options = { lastCard: null, senderId: SENDER, seriesName: "Series", now: NOW };
+  function game(lanes = { Played: "mid", G0C11: "jungle", G0C0: "top", Stale: "bot" }) {
+    const picks = syntheticPicks("G0C");
+    picks[12] = "Played";
+    return syntheticGame(0, { picks, lanes });
+  }
+  function existing(g, lanes, lanesEdited = false) {
+    return { ...planSend(groupSeries(), [g], options).drafts[0],
+      id: "draft", lanes, lanesEdited };
+  }
+  it("sends partial lanes for picked champions, including a played substitution", () => {
+    const g = game();
+    const result = planSend(groupSeries(), [g], options);
+    expect(result.drafts[0].lanes).toEqual({ Played: "mid", G0C11: "jungle" });
+    assertNoPlayerData(result, [g]);
+  });
+  it("fills null lanes and follows mirror changes until edited", () => {
+    const g = game();
+    const draft = existing(g, null);
+    const first = planRefresh([draft], [g], options);
+    expect(first.updates).toEqual([{ id: "draft", changes: {
+      lanes: { Played: "mid", G0C11: "jungle" }
+    } }]);
+    const applied = { ...draft, ...first.updates[0].changes };
+    expect(planRefresh([applied], [g], options)).toEqual({ appends: [], updates: [] });
+    expect(planRefresh([applied], [game({ Played: "top" })], options).updates)
+      .toEqual([{ id: "draft", changes: { lanes: { Played: "top" } } }]);
+    expect(planRefresh([applied], [game(null)], options).updates)
+      .toEqual([{ id: "draft", changes: { lanes: null } }]);
+  });
+  it("preserves hand edits even when mirror picks change", () => {
+    const g = game();
+    const draft = existing(g, { Played: "bot" }, true);
+    const changed = game({ G0C11: "mid" });
+    changed.picks[12] = "Replacement";
+    const result = planRefresh([draft], [changed], options);
+    expect(result.updates[0].changes).toEqual({ picks: changed.picks });
+    expect(result.updates[0].picksChanged).toBe(true);
+    expect(planRefresh([{ ...draft, ...result.updates[0].changes }], [changed], options))
+      .toEqual({ appends: [], updates: [] });
   });
 });

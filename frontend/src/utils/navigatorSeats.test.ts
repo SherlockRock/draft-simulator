@@ -362,9 +362,9 @@ describe("ringGradient / ringTitle / likelyRolesNote / infeasibleSummary", () =>
             "conic-gradient(#f87171 0.0% 8.7%, #34d399 8.7% 17.0%, #60a5fa 17.0% 34.0%, #fbbf24 34.0% 57.1%, #c084fc 57.1% 100.0%)"
         );
         expect(ringTitle("Brand", dist)).toBe(
-            "Brand: sup 43%, adc 23%, mid 17%, top 9%, jg 8%"
+            "Brand: sup 43%, bot 23%, mid 17%, top 9%, jg 8%"
         );
-        expect(likelyRolesNote(dist)).toBe("Sup 43% · ADC 23%");
+        expect(likelyRolesNote(dist)).toBe("Sup 43% · Bot 23%");
     });
     test("arcs below 0.5% are skipped; an all-zero dist is no gradient", () => {
         const jinx = seatMarginals(["Jinx"]).get("Jinx");
@@ -377,7 +377,7 @@ describe("ringGradient / ringTitle / likelyRolesNote / infeasibleSummary", () =>
             likelyRolesNote(
                 m.get("Jinx") ?? { top: 0, jungle: 0, mid: 0, adc: 0, support: 0 }
             )
-        ).toBe("ADC 95%");
+        ).toBe("Bot 95%");
         expect(
             likelyRolesNote(
                 m.get("Ashe") ?? { top: 0, jungle: 0, mid: 0, adc: 0, support: 0 }

@@ -1,4 +1,5 @@
 const express = require("express");
+const { sanitizeLanes } = require("@draft-sim/shared-types");
 const router = express.Router();
 // Shared types available after pnpm install:
 // const { DraftSchema } = require("@draft-sim/shared-types");
@@ -118,6 +119,7 @@ router.post("/", protect, async (req, res) => {
       description,
       icon,
       group_id,
+      lanes,
     } = req.body;
 
     let finalName = name || "New Draft";
@@ -148,6 +150,8 @@ router.post("/", protect, async (req, res) => {
       type: draftType,
       description: description,
       icon: icon || "",
+      // A guest canvas synced on sign-in carries its hand-set lanes.
+      lanes: sanitizeLanes(lanes, Array.isArray(picks) ? picks : []),
     });
 
     if (canvas_id) {
