@@ -363,7 +363,11 @@ describe("sync polling", () => {
                 ).toBe(1);
                 if (errorClass === "EsclubLeagueRejected") {
                     expect(notifications.error).toHaveBeenCalledWith(
-                        "This league can't be imported: it is not a League of Legends league with a supported draft (standard or fearless hard-pick; not blind). Retrying won't help."
+                        "This league can't be imported: it is not a League of Legends league with a supported draft (standard or fearless hard-pick; not blind). Retrying won't help.",
+                        // Same id as the "started" loading toast, which it replaces.
+                        expect.objectContaining({
+                            id: expect.stringMatching(/^esclub-sync-/)
+                        })
                     );
                     expect(notifications.error.mock.calls.flat().join(" ")).not.toMatch(
                         /try again/i
