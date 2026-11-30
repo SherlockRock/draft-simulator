@@ -279,7 +279,7 @@ function partitionGames(seriesId, existing, games) {
  * @param {object} [transaction]
  * @returns {Promise<{ series: object, gamesWritten: number, gamesLeftAlone: number, unchanged?: boolean }>}
  */
-async function writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, forfeitWins = null, now }, transaction) {
+async function writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, forfeitWins = null, forfeitMatchIds = [], now }, transaction) {
   const existing = await LeagueSeries.findOne({ where: { external_id: serie.externalId }, ...opts(transaction) });
   if (existing?.complete) {
     return { series: existing.get({ plain: true }), gamesWritten: 0, gamesLeftAlone: games.length, unchanged: true };
@@ -295,6 +295,16 @@ async function writeSeries({ tournament, stage, serie, team1, team2, games = [],
     now,
   });
   const row = existing ? await existing.update(attrs, opts(transaction)) : await LeagueSeries.create(attrs, opts(transaction));
+
+  // A match recognised as forfeited may have an incomplete game stored from
+  // before (its draft synced, the game never ran). It will never complete, so
+  // it goes. A complete game is never removed.
+  if (existing && forfeitMatchIds.length > 0) {
+    await LeagueGame.destroy({
+      where: { series_id: row.id, external_match_id: forfeitMatchIds, complete: false },
+      ...opts(transaction),
+    });
+  }
 
   let gamesWritten = 0;
   let gamesLeftAlone = 0;

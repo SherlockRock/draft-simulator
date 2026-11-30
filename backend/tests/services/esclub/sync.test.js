@@ -214,7 +214,7 @@ function makeFakeStore({ stages } = {}) {
       }
       return out;
     },
-    async writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, forfeitWins = null, now }) {
+    async writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, forfeitWins = null, forfeitMatchIds = [], now }) {
       if (st.fail && st.fail(serie.externalId)) throw new Error("db failure");
       const existing = st.series.get(serie.externalId) ?? null;
       const attrs = realStore.seriesAttributes(existing, {
@@ -224,6 +224,11 @@ function makeFakeStore({ stages } = {}) {
       const row = { ...existing, ...attrs, id: existing ? existing.id : id("series") };
       st.series.set(serie.externalId, row);
       st.ops.push(`write:${serie.externalId}`);
+      if (existing) {
+        for (const [ext, g] of st.games) {
+          if (g.series_id === row.id && forfeitMatchIds.includes(ext) && !g.complete) st.games.delete(ext);
+        }
+      }
       const { create, update, untouched } = realStore.partitionGames(row.id, gamesOf(row.id), games);
       for (const c of create) st.games.set(c.external_match_id, { ...c, id: id("game") });
       for (const u of update) {
@@ -1080,5 +1085,47 @@ describe("forfeits: a Finished match that was never played counts for the team e
     // Not a forfeit, so the normal path still asks for its draft.
     expect(stub.calls.filter((c) => c.name === "fetch-draft-by-match").map((c) => c.context.id_match).sort())
       .toEqual([...ALL].sort());
+  });
+});
+
+describe("forfeits after a draft was already stored", () => {
+  const MATCHES = fx("group-bo3/matches.json").reply.matches;
+  const ALL = MATCHES.map((m) => m.id_match);
+  const lolOf = (m) => m.config.integrations.find((i) => i.LeagueOfLegends).LeagueOfLegends;
+
+  it("drops the incomplete stored games of matches later recognised as forfeits", async () => {
+    const store = makeFakeStore();
+    // First sync: drafts done, games never finished -> incomplete game rows.
+    const notDone = (name, ctx, reply) => {
+      if (name !== "fetch-matches-by-number-next" || ctx.id_serie !== GROUP_BO3) return reply;
+      for (const m of reply.matches) {
+        lolOf(m).is_done = false;
+        lolOf(m).winner_side = null;
+      }
+      return reply;
+    };
+    await runStage(store, makeStub({ patch: notDone }));
+    for (const id of ALL) expect(store.state.games.get(id)).toMatchObject({ complete: false });
+
+    // Later: esclub finishes both as forfeits for the second roster.
+    const forfeited = (name, ctx, reply) => {
+      if (name === "fetch-scores-by-match") {
+        return {
+          scores: [
+            { id_match: ctx.id_match, id_team_roster: FIRST_ROSTER, score: 0 },
+            { id_match: ctx.id_match, id_team_roster: SECOND_ROSTER, score: 1 },
+          ],
+        };
+      }
+      const out = notDone(name, ctx, reply);
+      if (name === "fetch-matches-by-number-next" && ctx.id_serie === GROUP_BO3) {
+        for (const m of out.matches) lolOf(m).participants = null;
+      }
+      return out;
+    };
+    await runStage(store, makeStub({ patch: forfeited }));
+
+    expect(store.seriesRow(GROUP_BO3)).toMatchObject({ forfeit_wins_team2: 2, complete: true });
+    for (const id of ALL) expect(store.state.games.has(id)).toBe(false);
   });
 });

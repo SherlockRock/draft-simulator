@@ -136,12 +136,12 @@ function serieFacts(listed, draftType = null) {
   };
 }
 
-async function writeOne(ctx, { team1 = null, team2 = null, games = [], complete = false, draftType = null, forfeitWins = null }) {
+async function writeOne(ctx, { team1 = null, team2 = null, games = [], complete = false, draftType = null, forfeitWins = null, forfeitMatchIds = [] }) {
   const { store, tournament, stage, listed, summary, now } = ctx;
   const when = now();
   const result = await store.inTransaction(async (transaction) => {
     const written = await store.writeSeries(
-      { tournament, stage, serie: serieFacts(listed, draftType), team1, team2, games, complete, forfeitWins, now: when },
+      { tournament, stage, serie: serieFacts(listed, draftType), team1, team2, games, complete, forfeitWins, forfeitMatchIds, now: when },
       transaction,
     );
     if (!written.unchanged && games.length > 0) {
@@ -247,7 +247,7 @@ async function fetchAndWrite(client, ctx, team1, team2) {
     failed,
     forfeitWins,
   });
-  await writeOne(ctx, { team1, team2, games: series.games, complete, draftType: series.draftType, forfeitWins });
+  await writeOne(ctx, { team1, team2, games: series.games, complete, draftType: series.draftType, forfeitWins, forfeitMatchIds: [...forfeited] });
 }
 
 /**
