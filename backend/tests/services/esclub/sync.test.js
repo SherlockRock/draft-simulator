@@ -130,6 +130,8 @@ function makeStub({ failOn, membersOf = {}, patch, onRequest } = {}) {
         if (f) return clone(fx(`${f.dir}/choices-${f.n}.json`).reply);
         break;
       }
+      case "fetch-scores-by-match":
+        return { scores: [] };
       default:
     }
     throw new Error(`stub: unexpected request ${name}`);
@@ -212,12 +214,12 @@ function makeFakeStore({ stages } = {}) {
       }
       return out;
     },
-    async writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, now }) {
+    async writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, forfeitWins = null, now }) {
       if (st.fail && st.fail(serie.externalId)) throw new Error("db failure");
       const existing = st.series.get(serie.externalId) ?? null;
       const attrs = realStore.seriesAttributes(existing, {
         tournamentId: tournament.id, stageId: stage.id, serie,
-        team1Id: team1 ? team1.id : null, team2Id: team2 ? team2.id : null, complete, now,
+        team1Id: team1 ? team1.id : null, team2Id: team2 ? team2.id : null, complete, forfeitWins, now,
       });
       const row = { ...existing, ...attrs, id: existing ? existing.id : id("series") };
       st.series.set(serie.externalId, row);
@@ -999,4 +1001,84 @@ it("logs protocol messages without putting them into the summary", async () => {
   });
   expect(errorLog).toHaveBeenCalledWith(`esclub sync fake-sync: EsclubProtocolChanged: ${error.message}`);
   expect(JSON.stringify(result.summary)).not.toContain(error.message);
+});
+
+describe("forfeits: a Finished match that was never played counts for the team esclub scored", () => {
+  const MATCHES = fx("group-bo3/matches.json").reply.matches;
+  const unplayed = (ids) => (name, ctx, reply) => {
+    if (name !== "fetch-matches-by-number-next" || ctx.id_serie !== GROUP_BO3) return reply;
+    for (const m of reply.matches) {
+      if (!ids.includes(m.id_match)) continue;
+      const lol = m.config.integrations.find((i) => i.LeagueOfLegends).LeagueOfLegends;
+      lol.is_done = false;
+      lol.winner_side = null;
+      lol.participants = null;
+    }
+    return reply;
+  };
+  const scored = (winnerRoster, loserRoster) => (name, ctx) =>
+    name === "fetch-scores-by-match"
+      ? {
+          scores: [
+            { id_match: ctx.id_match, id_team_roster: loserRoster, score: 0 },
+            { id_match: ctx.id_match, id_team_roster: winnerRoster, score: 1 },
+          ],
+        }
+      : null;
+  const combine = (...patches) => (name, ctx, reply) => {
+    let out = reply;
+    for (const p of patches) out = p(name, ctx, out) ?? out;
+    return out;
+  };
+  const ALL = MATCHES.map((m) => m.id_match);
+
+  it("stores a 2-0 forfeit with no games and completes the series without fetching drafts", async () => {
+    const store = makeFakeStore();
+    const stub = makeStub({ patch: combine(unplayed(ALL), scored(SECOND_ROSTER, FIRST_ROSTER)) });
+    await runStage(store, stub);
+
+    const row = store.seriesRow(GROUP_BO3);
+    expect(row).toMatchObject({ forfeit_wins_team1: 0, forfeit_wins_team2: 2, complete: true });
+    for (const id of ALL) expect(store.state.games.has(id)).toBe(false);
+    const asked = (n) => stub.calls.filter((c) => c.name === n).map((c) => c.context.id_match);
+    expect(asked("fetch-scores-by-match").sort()).toEqual([...ALL].sort());
+    expect(asked("fetch-draft-by-match").filter((id) => ALL.includes(id))).toEqual([]);
+
+    // Complete: the next sync does not ask for it again.
+    const second = makeStub();
+    await runStage(store, second);
+    expect(second.calls.some((c) => JSON.stringify(c.context).includes(GROUP_BO3))).toBe(false);
+  });
+
+  it("adds a forfeit to a played game when one team forfeits the rest", async () => {
+    const store = makeFakeStore();
+    // Game 0 is played; game 1 is unplayed and awarded to the first roster.
+    await runStage(store, makeStub({ patch: combine(unplayed([ALL[1]]), scored(FIRST_ROSTER, SECOND_ROSTER)) }));
+
+    const row = store.seriesRow(GROUP_BO3);
+    expect(row).toMatchObject({ forfeit_wins_team1: 1, forfeit_wins_team2: 0 });
+    expect(store.state.games.has(ALL[0])).toBe(true);
+    expect(store.state.games.has(ALL[1])).toBe(false);
+  });
+
+  it("an unplayed match with no decisive score stays pending and is fetched again", async () => {
+    const store = makeFakeStore();
+    const noScore = (name, ctx) =>
+      name === "fetch-scores-by-match"
+        ? {
+            scores: [
+              { id_match: ctx.id_match, id_team_roster: FIRST_ROSTER, score: 0 },
+              { id_match: ctx.id_match, id_team_roster: SECOND_ROSTER, score: 0 },
+            ],
+          }
+        : null;
+    const stub = makeStub({ patch: combine(unplayed(ALL), noScore) });
+    await runStage(store, stub);
+
+    const row = store.seriesRow(GROUP_BO3);
+    expect(row).toMatchObject({ forfeit_wins_team1: 0, forfeit_wins_team2: 0, complete: false });
+    // Not a forfeit, so the normal path still asks for its draft.
+    expect(stub.calls.filter((c) => c.name === "fetch-draft-by-match").map((c) => c.context.id_match).sort())
+      .toEqual([...ALL].sort());
+  });
 });

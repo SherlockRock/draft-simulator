@@ -667,8 +667,16 @@ describe("GET /tournaments/:id/series", () => {
         gameCount: 4,
         // blue/1 -> team1; blue/2 -> team2; red with blue=2 -> team1.
         wins: { team1: 2, team2: 1 },
+        forfeit: false,
       },
     ]);
+  });
+
+  it("adds forfeited matches to wins and flags the series", async () => {
+    findAll.mockResolvedValue([seriesRow({ forfeit_wins_team1: 0, forfeit_wins_team2: 2 })]);
+    games.mockResolvedValue([]);
+    const res = await get();
+    expect(res.body.series[0]).toMatchObject({ gameCount: 0, wins: { team1: 0, team2: 2 }, forfeit: true });
   });
 
   it("null teams stay null", async () => {

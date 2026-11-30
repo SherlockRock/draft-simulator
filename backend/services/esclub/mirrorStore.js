@@ -192,7 +192,22 @@ async function upsertStageTeams(tournament, refs, transaction) {
  * @param {{ tournamentId: string, stageId: string, serie: object, team1Id: string|null, team2Id: string|null, complete: boolean, now: Date }} input
  * @returns {object}
  */
-function seriesAttributes(existing, { tournamentId, stageId, serie, team1Id, team2Id, complete, now }) {
+/**
+ * Forfeit counts to store: the sync's fresh count when it read the matches,
+ * else what the row already holds (store-upcoming and no-teams writes do not
+ * read matches), else 0.
+ */
+function forfeitAttributes(existing, forfeitWins) {
+  if (forfeitWins) {
+    return { forfeit_wins_team1: forfeitWins[1], forfeit_wins_team2: forfeitWins[2] };
+  }
+  return {
+    forfeit_wins_team1: (existing && existing.forfeit_wins_team1) || 0,
+    forfeit_wins_team2: (existing && existing.forfeit_wins_team2) || 0,
+  };
+}
+
+function seriesAttributes(existing, { tournamentId, stageId, serie, team1Id, team2Id, complete, forfeitWins = null, now }) {
   if (existing?.complete) return { ...existing };
   const hadTeams = Boolean(existing && existing.team1_id && existing.team2_id);
   const gainTeams = !hadTeams && Boolean(team1Id && team2Id);
@@ -212,6 +227,7 @@ function seriesAttributes(existing, { tournamentId, stageId, serie, team1Id, tea
       ? { team1_id: existing.team1_id, team2_id: existing.team2_id }
       : { team1_id: gainTeams ? team1Id : null, team2_id: gainTeams ? team2Id : null }),
     complete: complete1,
+    ...forfeitAttributes(existing, forfeitWins),
     finished_at: (existing && existing.finished_at) || (complete1 ? now : null),
     last_synced_at: now,
   };
@@ -263,7 +279,7 @@ function partitionGames(seriesId, existing, games) {
  * @param {object} [transaction]
  * @returns {Promise<{ series: object, gamesWritten: number, gamesLeftAlone: number, unchanged?: boolean }>}
  */
-async function writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, now }, transaction) {
+async function writeSeries({ tournament, stage, serie, team1, team2, games = [], complete, forfeitWins = null, now }, transaction) {
   const existing = await LeagueSeries.findOne({ where: { external_id: serie.externalId }, ...opts(transaction) });
   if (existing?.complete) {
     return { series: existing.get({ plain: true }), gamesWritten: 0, gamesLeftAlone: games.length, unchanged: true };
@@ -275,6 +291,7 @@ async function writeSeries({ tournament, stage, serie, team1, team2, games = [],
     team1Id: team1 ? team1.id : null,
     team2Id: team2 ? team2.id : null,
     complete,
+    forfeitWins,
     now,
   });
   const row = existing ? await existing.update(attrs, opts(transaction)) : await LeagueSeries.create(attrs, opts(transaction));

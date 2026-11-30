@@ -95,6 +95,26 @@ describe("seriesPickerRows", () => {
         expect(row?.label).toBe("DOG vs EEL");
     });
 
+    it("shows a forfeit's score with FF and disables it, having no games", () => {
+        const [row] = seriesPickerRows(
+            [
+                series({
+                    id: "s1",
+                    gameCount: 0,
+                    wins: { team1: 0, team2: 2 },
+                    forfeit: true
+                })
+            ],
+            new Set()
+        );
+        expect(row).toMatchObject({
+            label: "Nov 11 · DOG 0–2 CAT · FF",
+            checked: false,
+            disabled: true,
+            note: "forfeit, no games"
+        });
+    });
+
     it("pre-checks finished series with games and leaves in-progress ones unchecked", () => {
         const rows = seriesPickerRows(
             [

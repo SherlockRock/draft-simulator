@@ -82,10 +82,13 @@ function plural(count: number, one: string, many: string): string {
 function seriesLabel(series: EsclubSeriesItem): string {
     const team1 = series.team1?.name ?? "TBD";
     const team2 = series.team2?.name ?? "TBD";
-    const teams =
-        series.gameCount > 0
-            ? `${team1} ${series.wins.team1}–${series.wins.team2} ${team2}`
-            : `${team1} vs ${team2}`;
+    const forfeit = series.forfeit === true;
+    const score = `${team1} ${series.wins.team1}–${series.wins.team2} ${team2}`;
+    const teams = forfeit
+        ? `${score} · FF`
+        : series.gameCount > 0
+          ? score
+          : `${team1} vs ${team2}`;
     const date = shortDate(series.startsAt);
     return date ? `${date} · ${teams}` : teams;
 }
@@ -104,7 +107,11 @@ function pickerState(
     if (!series.team1 || !series.team2)
         return { checked: false, disabled: true, note: "teams not known yet" };
     if (series.gameCount <= 0)
-        return { checked: false, disabled: true, note: "no games yet" };
+        return {
+            checked: false,
+            disabled: true,
+            note: series.forfeit === true ? "forfeit, no games" : "no games yet"
+        };
     if (series.status === "in_progress")
         return { checked: false, disabled: false, note: "in progress" };
     return { checked: true, disabled: false, note: null };

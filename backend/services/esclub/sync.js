@@ -25,7 +25,7 @@ const { withEsclubSession } = require("./client");
 const { createTtlCache } = require("../ttlCache");
 const debug = require("../../utils/logger").debug;
 const { normalizeSeries, normalizeStatus, normalizeTeamRoster } = require("./normalize");
-const { planSeries, seriesCompleteness } = require("./derive");
+const { planSeries, seriesCompleteness, isForfeitCandidate, forfeitWinner } = require("./derive");
 const { EsclubNotFound, EsclubUnsupported, EsclubProtocolChanged } = require("./errors");
 
 /** esclub's id for League of Legends (the stage's `id_game`). */
@@ -136,12 +136,12 @@ function serieFacts(listed, draftType = null) {
   };
 }
 
-async function writeOne(ctx, { team1 = null, team2 = null, games = [], complete = false, draftType = null }) {
+async function writeOne(ctx, { team1 = null, team2 = null, games = [], complete = false, draftType = null, forfeitWins = null }) {
   const { store, tournament, stage, listed, summary, now } = ctx;
   const when = now();
   const result = await store.inTransaction(async (transaction) => {
     const written = await store.writeSeries(
-      { tournament, stage, serie: serieFacts(listed, draftType), team1, team2, games, complete, now: when },
+      { tournament, stage, serie: serieFacts(listed, draftType), team1, team2, games, complete, forfeitWins, now: when },
       transaction,
     );
     if (!written.unchanged && games.length > 0) {
@@ -174,7 +174,26 @@ async function fetchAndWrite(client, ctx, team1, team2) {
   const { requests, listed, mirrored, summary } = ctx;
   const { items: matches } = await requests.fetchMatches(client, { id_serie: listed.id_serie });
   const storedByMatch = new Map(((mirrored && mirrored.games) || []).map((g) => [g.external_match_id, g]));
-  const toFetch = matches.filter((m) => !(storedByMatch.get(m.id_match) || {}).complete);
+  const unstored = matches.filter((m) => !(storedByMatch.get(m.id_match) || {}).complete);
+
+  // Forfeits first: a Finished match whose game never ran is decided by its
+  // esclub score. Such a match has no draft worth fetching and never becomes
+  // a game; it only counts toward its winner. Every unstored forfeit is
+  // re-read on each sync, so the counts are whole, not increments.
+  const forfeitWins = { 1: 0, 2: 0 };
+  const forfeited = new Set();
+  for (const m of unstored) {
+    if (!isForfeitCandidate(m)) continue;
+    const { items: scores } = await requests.fetchScores(client, { id_match: m.id_match });
+    const winner = forfeitWinner(scores, team1.external_id, team2.external_id);
+    if (winner === null) continue;
+    forfeitWins[winner] += 1;
+    forfeited.add(m.id_match);
+  }
+  if (forfeited.size > 0) {
+    debug(`esclub series ${listed.id_serie}: ${forfeited.size} forfeited matches`);
+  }
+  const toFetch = unstored.filter((m) => !forfeited.has(m.id_match));
 
   const drafts = {};
   const choices = {};
@@ -226,8 +245,9 @@ async function fetchAndWrite(client, ctx, team1, team2) {
     series: { status: series.status, bestOf: series.bestOf, games: [...storedCompleteGames(mirrored), ...series.games] },
     pending,
     failed,
+    forfeitWins,
   });
-  await writeOne(ctx, { team1, team2, games: series.games, complete, draftType: series.draftType });
+  await writeOne(ctx, { team1, team2, games: series.games, complete, draftType: series.draftType, forfeitWins });
 }
 
 /**
