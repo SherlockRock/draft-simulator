@@ -2297,9 +2297,19 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
       return res.status(404).json({ error: "Group not found" });
     }
 
-    // Get draft IDs in the group
+    // The Groups this delete removes. Remove-group-only takes the Group alone
+    // and promotes its children below. Remove-with-contents takes the whole
+    // subtree (design §8.2, decision 10): every nested Group, Series included,
+    // with all of their Cards, notes and connection endpoints.
+    const removedGroups = keepDrafts
+      ? [group]
+      : [group, ...descendantGroupsOf({ groups: lockedGroups }, groupId)];
+    const removedGroupIds = removedGroups.map((g) => g.id);
+    const removedGroupIdSet = new Set(removedGroupIds);
+
+    // Get draft IDs in the removed Groups
     const groupDrafts = await CanvasDraft.findAll({
-      where: { group_id: groupId, canvas_id: canvasId },
+      where: { group_id: removedGroupIds, canvas_id: canvasId },
       order: [["draft_id", "ASC"]],
       lock: true,
       transaction: t,
@@ -2309,22 +2319,29 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
     // Annotations are leaf contents. Lock them after Cards, in ascending id
     // order, before the first write.
     const groupAnnotations = await CanvasAnnotation.findAll({
-      where: { group_id: groupId, canvas_id: canvasId },
+      where: { group_id: removedGroupIds, canvas_id: canvasId },
       order: [["id", "ASC"]],
       lock: true,
       transaction: t,
     });
     const annotationIdsToRemove = new Set(groupAnnotations.map((a) => a.id));
 
-    // The group is going away either way, so its backing series would describe
-    // nothing. Load it now while the link still exists. Only manual series are
-    // ours to delete — a live one is a real drafting session.
-    const backingSeries = group.versus_draft_id
-      ? await VersusDraft.findOne({
-          where: { id: group.versus_draft_id, origin: "manual" },
-          transaction: t,
-        })
-      : null;
+    // The removed Groups are going away either way, so their backing series
+    // would describe nothing. Load them now while the links still exist. Only
+    // manual series are ours to delete — a live one is a real drafting session.
+    const backingSeriesIds = removedGroups
+      .map((g) => g.versus_draft_id)
+      .filter(Boolean);
+    const backingSeriesList =
+      backingSeriesIds.length > 0
+        ? await VersusDraft.findAll({
+            where: { id: backingSeriesIds, origin: "manual" },
+            order: [["id", "ASC"]],
+            transaction: t,
+          })
+        : [];
+    // keepDrafts removes only `group`, so the list is its series or empty.
+    const backingSeries = keepDrafts ? (backingSeriesList[0] ?? null) : null;
 
     // Read every connection before writes begin. The same snapshot is used to
     // trim both Card endpoints and the deleted Group endpoint.
@@ -2386,9 +2403,9 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
         }
       }
     } else {
-      // Delete all CanvasDrafts in the group
+      // Delete all CanvasDrafts in the removed Groups
       await CanvasDraft.destroy({
-        where: { group_id: groupId, canvas_id: canvasId },
+        where: { group_id: removedGroupIds, canvas_id: canvasId },
         transaction: t,
       });
 
@@ -2398,7 +2415,7 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
 
       // Annotation children must be gone before the Group FK target.
       await CanvasAnnotation.destroy({
-        where: { group_id: groupId, canvas_id: canvasId },
+        where: { group_id: removedGroupIds, canvas_id: canvasId },
         transaction: t,
       });
     }
@@ -2414,7 +2431,7 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
             src.type === "annotation" &&
             annotationIdsToRemove.has(src.annotation_id)
           ) &&
-          !(src.type === "group" && src.group_id === groupId),
+          !(src.type === "group" && removedGroupIdSet.has(src.group_id)),
       );
       const filteredTargets = (conn.target_draft_ids || []).filter(
         (tgt) =>
@@ -2424,7 +2441,7 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
             tgt.type === "annotation" &&
             annotationIdsToRemove.has(tgt.annotation_id)
           ) &&
-          !(tgt.type === "group" && tgt.group_id === groupId),
+          !(tgt.type === "group" && removedGroupIdSet.has(tgt.group_id)),
       );
 
       if (filteredSources.length === 0 || filteredTargets.length === 0) {
@@ -2441,28 +2458,37 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
       }
     }
 
-    // Promote direct child Groups before the destroy (design §8.2.0, plan A2).
-    // `parent_group_id` is declared with no `onDelete`, so Postgres applies
-    // NO ACTION: without this, deleting a container that holds a Group is a 500
-    // and the container becomes undeletable. Only the direct children move —
-    // the rest of decision 10 (delete-with-contents, promote-into-a-surviving-
-    // parent's coordinate rebase) stays in 5b. Groups store absolute world
-    // coordinates at every depth (ADR-0006), so a promotion writes no position.
-    await CanvasGroup.update(
-      { parent_group_id: group.parent_group_id ?? null },
-      {
-        where: { parent_group_id: groupId, canvas_id: canvasId },
+    if (keepDrafts) {
+      // Promote direct child Groups before the destroy (design §8.2.0, plan
+      // A2). `parent_group_id` is declared with no `onDelete`, so Postgres
+      // applies NO ACTION: without this, deleting a container that holds a
+      // Group is a 500 and the container becomes undeletable. Groups store
+      // absolute world coordinates at every depth (ADR-0006), so a promotion
+      // writes no position.
+      await CanvasGroup.update(
+        { parent_group_id: group.parent_group_id ?? null },
+        {
+          where: { parent_group_id: groupId, canvas_id: canvasId },
+          transaction: t,
+        },
+      );
+
+      await group.destroy({ transaction: t });
+    } else {
+      // The whole subtree in ONE statement: NO ACTION checks the parent FK at
+      // statement end, when every child row is gone too. A top-down loop of
+      // single destroys would trip it on the first parent (design §8.2.0).
+      await CanvasGroup.destroy({
+        where: { id: removedGroupIds, canvas_id: canvasId },
         transaction: t,
-      },
-    );
+      });
+    }
 
-    // Delete the group
-    await group.destroy({ transaction: t });
-
-    // Then the series it was the only reference to. On the delete-drafts path
-    // this also cascades away the game Drafts the join-row deletion left behind.
-    if (backingSeries) {
-      await backingSeries.destroy({ transaction: t });
+    // Then the manual series only the removed Groups referenced. On the
+    // delete-drafts path this also cascades away the game Drafts the join-row
+    // deletion left behind.
+    for (const series of backingSeriesList) {
+      await series.destroy({ transaction: t });
     }
 
     await t.commit();

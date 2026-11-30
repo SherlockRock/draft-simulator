@@ -1060,6 +1060,52 @@ describe("localDeleteGroup, against the server's route", () => {
         expect(getLocalCanvas()?.annotations).toEqual([]);
     });
 
+    it("removes the whole subtree with its contents, leaving the rest alone", () => {
+        const container = groupAt(100, 200);
+        const child = localCreateGroup({
+            positionX: 150,
+            positionY: 250,
+            parentId: container.id
+        }).group;
+        const grandchild = localCreateGroup({
+            positionX: 160,
+            positionY: 260,
+            parentId: child.id
+        }).group;
+        const other = groupAt(900, 900);
+        cardIn(child.id, 10, 10);
+        cardIn(grandchild.id, 10, 10);
+        const kept = cardIn(other.id, 10, 10);
+        localCreateAnnotation({
+            positionX: 5,
+            positionY: 5,
+            width: 100,
+            height: 50,
+            group_id: grandchild.id
+        });
+        const canvas = getLocalCanvas();
+        if (!canvas) throw new Error("Expected local canvas");
+        canvas.connections.push({
+            id: "connection-nested",
+            canvas_id: "local",
+            source_draft_ids: [
+                { type: "group", group_id: grandchild.id, anchor_type: "right" }
+            ],
+            target_draft_ids: [{ draft_id: kept.draft_id, anchor_type: "left" }],
+            vertices: [],
+            style: "solid"
+        });
+        saveLocalCanvas(canvas);
+
+        localDeleteGroup(container.id, false);
+
+        const after = getLocalCanvas();
+        expect(after?.groups.map((g) => g.id)).toEqual([other.id]);
+        expect(after?.drafts.map((d) => d.draft_id)).toEqual([kept.draft_id]);
+        expect(after?.annotations).toEqual([]);
+        expect(after?.connections ?? []).toHaveLength(0);
+    });
+
     it("drops an endpoint whose annotation is deleted with the container", () => {
         const group = groupAt(100, 200);
         const inside = localCreateAnnotation({

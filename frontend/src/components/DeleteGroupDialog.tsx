@@ -7,7 +7,7 @@ import { EscapeKeyHint, ReturnKeyHint } from "./Dialog";
 
 type DeleteGroupDialogProps = {
     group: CanvasGroup;
-    /** Direct child Cards, Groups and notes affected by the deletion choice. */
+    /** Cards, Groups and notes inside the group at any depth (subtreeContentsOf). */
     contents: ContainerContents;
     onKeepDrafts: () => void;
     onDeleteAll: () => void;
