@@ -432,3 +432,39 @@ describe("linked roster names", () => {
     expect(deriveRoster([entry(null)], new Map())).toEqual(deriveRoster([entry(null)]));
   });
 });
+
+describe("forfeits", () => {
+  const match = ({ status = "Finished", isDone = false, participants = null } = {}) => ({
+    awaiting_status: status,
+    config: { integrations: [{ LeagueOfLegends: { is_done: isDone, winner_side: null, participants } }] },
+  });
+
+  it("isForfeitCandidate: Finished, game not done, no players", () => {
+    expect(D.isForfeitCandidate(match())).toBe(true);
+    expect(D.isForfeitCandidate(match({ participants: [] }))).toBe(true);
+    expect(D.isForfeitCandidate(match({ status: "StartPending" }))).toBe(false);
+    expect(D.isForfeitCandidate(match({ isDone: true }))).toBe(false);
+    expect(D.isForfeitCandidate(match({ participants: [{ id_champion: 1, side: 1 }] }))).toBe(false);
+    expect(D.isForfeitCandidate({ awaiting_status: "Finished", config: { integrations: [] } })).toBe(false);
+  });
+
+  it("forfeitWinner: the one team that scored, else null", () => {
+    const s = (a, b) => [
+      { id_team_roster: "r1", score: a },
+      { id_team_roster: "r2", score: b },
+    ];
+    expect(D.forfeitWinner(s(1, 0), "r1", "r2")).toBe(1);
+    expect(D.forfeitWinner(s(0, 1), "r1", "r2")).toBe(2);
+    expect(D.forfeitWinner(s(0, 0), "r1", "r2")).toBe(null);
+    expect(D.forfeitWinner(s(1, 1), "r1", "r2")).toBe(null);
+    expect(D.forfeitWinner([{ id_team_roster: "r1", score: 1 }], "r1", "r2")).toBe(null);
+    expect(D.forfeitWinner(s(1, 0), "r1", "other")).toBe(null);
+  });
+
+  it("seriesCompleteness counts forfeit wins toward the majority", () => {
+    const series = { status: "finished", bestOf: 3, games: [] };
+    expect(D.seriesCompleteness({ series, pending: [], failed: [], forfeitWins: { 1: 0, 2: 2 } })).toBe(true);
+    expect(D.seriesCompleteness({ series, pending: [], failed: [], forfeitWins: { 1: 1, 2: 0 } })).toBe(false);
+    expect(D.seriesCompleteness({ series, pending: [], failed: [] })).toBe(false);
+  });
+});

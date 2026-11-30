@@ -354,6 +354,30 @@ describe("writeSeries SQL", () => {
     expect(out.gamesWritten).toBe(1);
   });
 
+  it("deletes only the incomplete games of forfeited matches, and stores the forfeit counts", async () => {
+    const cap = captureSql((sql) =>
+      sql.includes('FROM "LeagueSeries"')
+        ? [{ id: "ser-1", external_id: "x1", team1_id: TEAM_A, team2_id: TEAM_B, complete: false }]
+        : [],
+    );
+    await store.writeSeries({ ...args([]), forfeitWins: { 1: 0, 2: 2 }, forfeitMatchIds: ["m1", "m2"] }, TX);
+    const del = cap.sqls().find((s) => /^DELETE FROM "LeagueGames"/.test(s));
+    expect(del).toBeDefined();
+    expect(del).toContain(`"series_id" = 'ser-1'`);
+    expect(del).toMatch(/"external_match_id" IN \('m1', 'm2'\)/);
+    expect(del).toContain(`"complete" = false`);
+    const update = cap.sqls().find((s) => /^UPDATE "LeagueSeries"/.test(s));
+    expect(update).toContain(`"forfeit_wins_team2"=2`);
+  });
+
+  it("deletes nothing when no match was forfeited", async () => {
+    const cap = captureSql((sql) =>
+      sql.includes('FROM "LeagueSeries"') ? [{ id: "ser-1", external_id: "x1", complete: false }] : [],
+    );
+    await store.writeSeries(args([]), TX);
+    expect(cap.sqls().some((s) => /^DELETE/.test(s))).toBe(false);
+  });
+
   it("updates an existing series row, keeping its teams", async () => {
     const cap = captureSql((sql) =>
       sql.includes('FROM "LeagueSeries"')

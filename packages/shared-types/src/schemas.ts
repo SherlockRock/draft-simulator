@@ -1777,7 +1777,10 @@ export const EsclubSeriesItemSchema = z.object({
   team1: EsclubTeamViewSchema.nullable(),
   team2: EsclubTeamViewSchema.nullable(),
   gameCount: z.number().int(),
+  // Includes matches won by forfeit, which have no game (gameCount excludes them).
   wins: z.object({ team1: z.number().int(), team2: z.number().int() }),
+  // Optional so a frontend deployed before the backend still parses.
+  forfeit: z.boolean().optional(),
 });
 export type EsclubSeriesItem = z.infer<typeof EsclubSeriesItemSchema>;
 

@@ -55,6 +55,10 @@ const LeagueSeries = sequelize.define(
       validate: { isIn: [SERIES_STATUSES] },
     },
     complete: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    // Matches each team won by forfeit: Finished in esclub, scored, never
+    // played. They have no LeagueGames row; records add them to played wins.
+    forfeit_wins_team1: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    forfeit_wins_team2: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     finished_at: { type: DataTypes.DATE, allowNull: true },
     last_synced_at: { type: DataTypes.DATE, allowNull: true },
   },

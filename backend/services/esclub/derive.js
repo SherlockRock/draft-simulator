@@ -181,10 +181,10 @@ function gameIsComplete(game) {
  * @param {{series: {status: string, bestOf: number, games: object[]}, pending: object[], failed: object[]}} normalized
  * @returns {boolean}
  */
-function seriesCompleteness({ series, pending, failed }) {
+function seriesCompleteness({ series, pending, failed, forfeitWins = { 1: 0, 2: 0 } }) {
   if (series.status !== "finished" || pending.length > 0 || failed.length > 0) return false;
   if (!series.games.every(gameIsComplete)) return false;
-  const wins = { 1: 0, 2: 0 };
+  const wins = { 1: forfeitWins[1], 2: forfeitWins[2] };
   for (const g of series.games) {
     const team = g.winner === "blue" ? g.blueSideTeam : 3 - g.blueSideTeam;
     wins[team]++;
@@ -208,4 +208,52 @@ function planSeries(listed, mirrored) {
   return { action: "fetch", needsMembers };
 }
 
-module.exports = { timeOf, derivePlayedPlayers, deriveRoster, teamRowFromRoster, gameIsComplete, seriesCompleteness, planSeries };
+/**
+ * A match that may have been forfeited: esclub has it Finished, but its LoL
+ * game never ran (not done, no participants). Seen on NA Premier 2026-11:
+ * both matches of a forfeited Bo3 looked like this and were scored 1-0.
+ * @param {object} match a fetch-matches item
+ * @returns {boolean}
+ */
+function isForfeitCandidate(match) {
+  if (match.awaiting_status !== "Finished") return false;
+  const lol = ((match.config && match.config.integrations) || [])
+    .map((i) => i && i.LeagueOfLegends)
+    .find(Boolean);
+  if (!lol || lol.is_done === true) return false;
+  return !Array.isArray(lol.participants) || lol.participants.length === 0;
+}
+
+/**
+ * Which team won an unplayed match, from its esclub scores: 1 or 2 when
+ * exactly one of the series' two rosters scored and the other did not, else
+ * null (no result yet, or a score we do not understand).
+ * @param {{id_team_roster: string, score: number}[]} scores
+ * @param {string} team1RosterId
+ * @param {string} team2RosterId
+ * @returns {1|2|null}
+ */
+function forfeitWinner(scores, team1RosterId, team2RosterId) {
+  const scoreOf = (rosterId) => {
+    const rows = scores.filter((s) => s.id_team_roster === rosterId);
+    return rows.length === 1 ? rows[0].score : null;
+  };
+  const s1 = scoreOf(team1RosterId);
+  const s2 = scoreOf(team2RosterId);
+  if (s1 === null || s2 === null) return null;
+  if (s1 > 0 && s2 === 0) return 1;
+  if (s2 > 0 && s1 === 0) return 2;
+  return null;
+}
+
+module.exports = {
+  timeOf,
+  derivePlayedPlayers,
+  deriveRoster,
+  teamRowFromRoster,
+  gameIsComplete,
+  seriesCompleteness,
+  planSeries,
+  isForfeitCandidate,
+  forfeitWinner,
+};

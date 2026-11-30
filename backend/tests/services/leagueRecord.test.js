@@ -54,4 +54,20 @@ describe("teamLeagueRecords", () => {
       game("five", 5, 2, 1, "red"), game("five", 5, 2, 2, "blue"), game("five", 5, 2, 1, "red")]);
     expect((await teamLeagueRecords(["a"])).a).toEqual({ series: { won: 1, lost: 2 }, games: { won: 3, lost: 3 } });
   });
+  it("counts a forfeited series once, for the team it went to, with no game rows", async () => {
+    // LEFT JOIN with no games: one row per series, winner null.
+    const ff = (series_id, team_number, ff1, ff2) => ({
+      ...game(series_id, 3, team_number, null, null),
+      forfeit_wins_team1: ff1,
+      forfeit_wins_team2: ff2,
+    });
+    stub([ff("lostFF", 1, 0, 2), ff("wonFF", 2, 0, 2)]);
+    expect((await teamLeagueRecords(["a"])).a).toEqual({ series: { won: 1, lost: 1 }, games: { won: 2, lost: 2 } });
+  });
+  it("adds a forfeit to played games of the same series, once", async () => {
+    // Team 1 won game one, then won the rest by forfeit: 2-0, not 3-0.
+    const row = (blue, winner) => ({ ...game("mixed", 3, 1, blue, winner), forfeit_wins_team1: 1, forfeit_wins_team2: 0 });
+    stub([row(1, "blue")]);
+    expect((await teamLeagueRecords(["a"])).a).toEqual({ series: { won: 1, lost: 0 }, games: { won: 2, lost: 0 } });
+  });
 });

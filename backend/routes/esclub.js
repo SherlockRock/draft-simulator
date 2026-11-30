@@ -43,6 +43,8 @@ const SERIES_ATTRIBUTES = [
   "draft_type",
   "team1_id",
   "team2_id",
+  "forfeit_wins_team1",
+  "forfeit_wins_team2",
 ];
 
 /** Left joins to the two teams, with the public columns only. */
@@ -140,7 +142,12 @@ function winningTeam(game) {
 }
 
 function seriesItem(row, games) {
-  const wins = { team1: 0, team2: 0 };
+  // Forfeited matches have no game row; they count for the team awarded them.
+  const forfeitWins = {
+    team1: row.forfeit_wins_team1 || 0,
+    team2: row.forfeit_wins_team2 || 0,
+  };
+  const wins = { ...forfeitWins };
   for (const game of games) {
     const team = winningTeam(game);
     if (team === 1) wins.team1 += 1;
@@ -160,6 +167,7 @@ function seriesItem(row, games) {
     team2: teamView(row.Team2),
     gameCount: games.length,
     wins,
+    forfeit: forfeitWins.team1 + forfeitWins.team2 > 0,
   };
 }
 
