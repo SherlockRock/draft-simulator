@@ -2332,7 +2332,7 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
     const backingSeriesIds = removedGroups
       .map((g) => g.versus_draft_id)
       .filter(Boolean);
-    const backingSeriesList =
+    const manualSeries =
       backingSeriesIds.length > 0
         ? await VersusDraft.findAll({
             where: { id: backingSeriesIds, origin: "manual" },
@@ -2340,6 +2340,28 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
             transaction: t,
           })
         : [];
+    // A manual series can also sit on another canvas (import/series). Its
+    // destroy cascades through the game Drafts to every canvas's Cards, so on
+    // remove-with-contents a series another Group still shows is kept: this
+    // canvas's Cards go, the other canvas keeps its series intact.
+    const sharedSeriesIds =
+      !keepDrafts && manualSeries.length > 0
+        ? new Set(
+            (
+              await CanvasGroup.findAll({
+                where: {
+                  versus_draft_id: manualSeries.map((s) => s.id),
+                  id: { [Op.notIn]: removedGroupIds },
+                },
+                attributes: ["versus_draft_id"],
+                transaction: t,
+              })
+            ).map((g) => g.versus_draft_id),
+          )
+        : new Set();
+    const backingSeriesList = manualSeries.filter(
+      (s) => !sharedSeriesIds.has(s.id),
+    );
     // keepDrafts removes only `group`, so the list is its series or empty.
     const backingSeries = keepDrafts ? (backingSeriesList[0] ?? null) : null;
 

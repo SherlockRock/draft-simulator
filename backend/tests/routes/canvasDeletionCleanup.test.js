@@ -20,6 +20,7 @@ const {
   CanvasAnnotation,
   CanvasPoolPlacement,
 } = require("../../models/Canvas.js");
+const { Op } = require("sequelize");
 const Draft = require("../../models/Draft.js");
 const VersusDraft = require("../../models/VersusDraft.js");
 const Pool = require("../../models/Pool.js");
@@ -143,7 +144,7 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
     mockTransaction();
     const group = mockGroup({ seriesId: "vd-1" });
     const series = mockSeries();
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     VersusDraft.findAll.mockResolvedValue([series]);
     CanvasDraft.findAll.mockResolvedValueOnce([mockCanvasDraft("d-1")]);
 
@@ -155,7 +156,9 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
 
   it("never destroys a live series", async () => {
     mockTransaction();
-    CanvasGroup.findAll.mockResolvedValue([mockGroup({ seriesId: "vd-live" })]);
+    CanvasGroup.findAll.mockResolvedValueOnce([
+      mockGroup({ seriesId: "vd-live" }),
+    ]);
     // origin: "manual" is part of the lookup, so a live series never matches.
     VersusDraft.findAll.mockResolvedValue([]);
     CanvasDraft.findAll.mockResolvedValueOnce([mockCanvasDraft("d-1")]);
@@ -175,7 +178,7 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
     mockTransaction();
     const group = mockGroup({ seriesId: "vd-1" });
     const series = mockSeries();
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     VersusDraft.findAll.mockResolvedValue([series]);
     CanvasDraft.findAll.mockResolvedValueOnce([mockCanvasDraft("d-1")]);
     Draft.findAll.mockResolvedValueOnce([{ id: "d-1" }, { id: "d-2" }]);
@@ -201,7 +204,7 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
 
   it("destroys drafts the group leaves unreferenced when keepDrafts is absent", async () => {
     mockTransaction();
-    CanvasGroup.findAll.mockResolvedValue([mockGroup()]);
+    CanvasGroup.findAll.mockResolvedValueOnce([mockGroup()]);
     CanvasDraft.findAll
       .mockResolvedValueOnce([mockCanvasDraft("d-1"), mockCanvasDraft("d-2")])
       // No cards remain pointing at either draft.
@@ -234,7 +237,7 @@ describe("DELETE /:canvasId/group/:groupId with contents removes the subtree", (
   it("destroys every nested Group, its Cards, notes and manual series", async () => {
     mockTransaction();
     const g = tree();
-    CanvasGroup.findAll.mockResolvedValue(Object.values(g));
+    CanvasGroup.findAll.mockResolvedValueOnce(Object.values(g));
     const series = ["vd-1", "vd-2", "vd-3"].map(mockSeries);
     VersusDraft.findAll.mockResolvedValue(series);
 
@@ -283,9 +286,31 @@ describe("DELETE /:canvasId/group/:groupId with contents removes the subtree", (
     }
   });
 
+  it("keeps a manual series another canvas's Group still shows", async () => {
+    mockTransaction();
+    CanvasGroup.findAll
+      .mockResolvedValueOnce(Object.values(tree()))
+      // vd-2 was imported onto another canvas too.
+      .mockResolvedValueOnce([{ versus_draft_id: "vd-2" }]);
+    const series = ["vd-1", "vd-2", "vd-3"].map(mockSeries);
+    VersusDraft.findAll.mockResolvedValue(series);
+
+    const res = await request(buildApp()).delete(
+      "/api/canvas/c-1/group/g-1?keepDrafts=false",
+    );
+
+    expect(res.status).toBe(200);
+    const lookup = CanvasGroup.findAll.mock.calls[1][0];
+    expect(lookup.where.versus_draft_id).toEqual(["vd-1", "vd-2", "vd-3"]);
+    expect(lookup.where.id[Op.notIn]).toEqual(expect.arrayContaining(ids));
+    expect(series[0].destroy).toHaveBeenCalled();
+    expect(series[1].destroy).not.toHaveBeenCalled();
+    expect(series[2].destroy).toHaveBeenCalled();
+  });
+
   it("drops connection endpoints on any Group in the subtree", async () => {
     mockTransaction();
-    CanvasGroup.findAll.mockResolvedValue(Object.values(tree()));
+    CanvasGroup.findAll.mockResolvedValueOnce(Object.values(tree()));
     const nested = mockConnection({
       source_draft_ids: [
         { type: "group", group_id: "s-3", anchor_type: "right" },
@@ -317,7 +342,7 @@ describe("DELETE /:canvasId/group/:groupId with contents removes the subtree", (
   it("keepDrafts still removes only the Group and promotes its children", async () => {
     mockTransaction();
     const g = tree();
-    CanvasGroup.findAll.mockResolvedValue(Object.values(g));
+    CanvasGroup.findAll.mockResolvedValueOnce(Object.values(g));
 
     const res = await request(buildApp()).delete(
       "/api/canvas/c-1/group/g-1?keepDrafts=true",
@@ -347,7 +372,7 @@ describe("annotations in group deletion", () => {
       positionY: 40,
       update: vi.fn().mockResolvedValue(),
     };
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([card]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([annotation]);
 
@@ -390,7 +415,7 @@ describe("annotations in group deletion", () => {
         rowLabels: ["S", "A", "Situational"],
       },
     };
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([
       { id: "a-1" },
@@ -426,7 +451,7 @@ describe("annotations in group deletion", () => {
         },
       ],
     });
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([{ id: "a-1" }]);
     CanvasConnection.findAll.mockResolvedValueOnce([connection]);
@@ -452,7 +477,7 @@ describe("annotations in group deletion", () => {
     mockTransaction();
     const group = mockGroup();
     const connection = mockConnection();
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([{ id: "a-1" }]);
     CanvasConnection.findAll.mockResolvedValueOnce([connection]);
@@ -473,7 +498,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("destroys manual series before the canvas cascade hides the groups", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([
+    CanvasGroup.findAll.mockResolvedValueOnce([
       { versus_draft_id: "vd-1" },
       { versus_draft_id: null },
       { versus_draft_id: "vd-2" },
@@ -496,7 +521,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("skips the series delete when the canvas has no groups", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([]);
+    CanvasGroup.findAll.mockResolvedValueOnce([]);
 
     const res = await request(buildApp()).delete("/api/canvas/c-1");
 
@@ -507,7 +532,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("destroys annotations before Canvas.destroy", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([]);
+    CanvasGroup.findAll.mockResolvedValueOnce([]);
 
     const res = await request(buildApp()).delete("/api/canvas/c-1");
 
@@ -526,7 +551,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("destroys claimed pool rows before Canvas.destroy", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([]);
+    CanvasGroup.findAll.mockResolvedValueOnce([]);
     CanvasPoolPlacement.findAll.mockResolvedValue([
       { pool_id: "p-1" },
       { pool_id: "p-2" },
