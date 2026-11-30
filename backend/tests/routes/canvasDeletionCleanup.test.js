@@ -20,6 +20,7 @@ const {
   CanvasAnnotation,
   CanvasPoolPlacement,
 } = require("../../models/Canvas.js");
+const { Op } = require("sequelize");
 const Draft = require("../../models/Draft.js");
 const VersusDraft = require("../../models/VersusDraft.js");
 const Pool = require("../../models/Pool.js");
@@ -59,13 +60,14 @@ function mockCanvasRow(id = "c-1") {
 }
 
 // A CanvasGroup instance as the route sees it, with the fields it reads.
-function mockGroup({ id = "g-1", seriesId = null } = {}) {
+function mockGroup({ id = "g-1", seriesId = null, parent = null } = {}) {
   return {
     id,
     canvas_id: "c-1",
     positionX: 100,
     positionY: 200,
     versus_draft_id: seriesId,
+    parent_group_id: parent,
     destroy: vi.fn().mockResolvedValue(),
     toJSON: () => ({ id }),
   };
@@ -132,6 +134,8 @@ beforeEach(() => {
   vi.spyOn(Draft, "update").mockResolvedValue([0]);
   vi.spyOn(Draft, "destroy").mockResolvedValue(0);
   vi.spyOn(VersusDraft, "findOne").mockResolvedValue(null);
+  vi.spyOn(VersusDraft, "findAll").mockResolvedValue([]);
+  vi.spyOn(CanvasGroup, "destroy").mockResolvedValue(0);
   vi.spyOn(VersusDraft, "destroy").mockResolvedValue(0);
 });
 
@@ -140,8 +144,8 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
     mockTransaction();
     const group = mockGroup({ seriesId: "vd-1" });
     const series = mockSeries();
-    CanvasGroup.findAll.mockResolvedValue([group]);
-    VersusDraft.findOne.mockResolvedValue(series);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
+    VersusDraft.findAll.mockResolvedValue([series]);
     CanvasDraft.findAll.mockResolvedValueOnce([mockCanvasDraft("d-1")]);
 
     const res = await request(buildApp()).delete("/api/canvas/c-1/group/g-1");
@@ -152,17 +156,19 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
 
   it("never destroys a live series", async () => {
     mockTransaction();
-    CanvasGroup.findAll.mockResolvedValue([mockGroup({ seriesId: "vd-live" })]);
+    CanvasGroup.findAll.mockResolvedValueOnce([
+      mockGroup({ seriesId: "vd-live" }),
+    ]);
     // origin: "manual" is part of the lookup, so a live series never matches.
-    VersusDraft.findOne.mockResolvedValue(null);
+    VersusDraft.findAll.mockResolvedValue([]);
     CanvasDraft.findAll.mockResolvedValueOnce([mockCanvasDraft("d-1")]);
 
     const res = await request(buildApp()).delete("/api/canvas/c-1/group/g-1");
 
     expect(res.status).toBe(200);
-    expect(VersusDraft.findOne).toHaveBeenCalledWith(
+    expect(VersusDraft.findAll).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "vd-live", origin: "manual" },
+        where: { id: ["vd-live"], origin: "manual" },
       }),
     );
     expect(VersusDraft.destroy).not.toHaveBeenCalled();
@@ -172,8 +178,8 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
     mockTransaction();
     const group = mockGroup({ seriesId: "vd-1" });
     const series = mockSeries();
-    CanvasGroup.findAll.mockResolvedValue([group]);
-    VersusDraft.findOne.mockResolvedValue(series);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
+    VersusDraft.findAll.mockResolvedValue([series]);
     CanvasDraft.findAll.mockResolvedValueOnce([mockCanvasDraft("d-1")]);
     Draft.findAll.mockResolvedValueOnce([{ id: "d-1" }, { id: "d-2" }]);
 
@@ -198,7 +204,7 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
 
   it("destroys drafts the group leaves unreferenced when keepDrafts is absent", async () => {
     mockTransaction();
-    CanvasGroup.findAll.mockResolvedValue([mockGroup()]);
+    CanvasGroup.findAll.mockResolvedValueOnce([mockGroup()]);
     CanvasDraft.findAll
       .mockResolvedValueOnce([mockCanvasDraft("d-1"), mockCanvasDraft("d-2")])
       // No cards remain pointing at either draft.
@@ -215,6 +221,146 @@ describe("DELETE /:canvasId/group/:groupId series cleanup", () => {
   });
 });
 
+describe("DELETE /:canvasId/group/:groupId with contents removes the subtree", () => {
+  // g-1 holds two series (s-1, s-2) and a custom group (n-1) that holds a
+  // third series (s-3). "other" is an unrelated top-level group.
+  const tree = () => ({
+    container: mockGroup({ id: "g-1" }),
+    s1: mockGroup({ id: "s-1", seriesId: "vd-1", parent: "g-1" }),
+    s2: mockGroup({ id: "s-2", seriesId: "vd-2", parent: "g-1" }),
+    inner: mockGroup({ id: "n-1", parent: "g-1" }),
+    s3: mockGroup({ id: "s-3", seriesId: "vd-3", parent: "n-1" }),
+    other: mockGroup({ id: "other", seriesId: "vd-other" }),
+  });
+  const ids = ["g-1", "s-1", "s-2", "n-1", "s-3"];
+
+  it("destroys every nested Group, its Cards, notes and manual series", async () => {
+    mockTransaction();
+    const g = tree();
+    CanvasGroup.findAll.mockResolvedValueOnce(Object.values(g));
+    const series = ["vd-1", "vd-2", "vd-3"].map(mockSeries);
+    VersusDraft.findAll.mockResolvedValue(series);
+
+    const res = await request(buildApp()).delete(
+      "/api/canvas/c-1/group/g-1?keepDrafts=false",
+    );
+
+    expect(res.status).toBe(200);
+    const subtree = expect.arrayContaining(ids);
+    expect(CanvasDraft.findAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { group_id: subtree, canvas_id: "c-1" },
+      }),
+    );
+    expect(CanvasDraft.destroy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { group_id: subtree, canvas_id: "c-1" },
+      }),
+    );
+    expect(CanvasAnnotation.destroy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { group_id: subtree, canvas_id: "c-1" },
+      }),
+    );
+    expect(VersusDraft.findAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: expect.arrayContaining(["vd-1", "vd-2", "vd-3"]),
+          origin: "manual",
+        },
+      }),
+    );
+    // One statement for the whole subtree, so the NO ACTION parent FK is
+    // checked once every row is gone.
+    expect(CanvasGroup.destroy).toHaveBeenCalledTimes(1);
+    const destroyed = CanvasGroup.destroy.mock.calls[0][0].where.id;
+    expect([...destroyed].sort()).toEqual([...ids].sort());
+    expect(destroyed).not.toContain("other");
+    // Nothing is promoted: the children go with their container.
+    expect(CanvasGroup.update).not.toHaveBeenCalled();
+    for (const s of series) {
+      expect(s.destroy).toHaveBeenCalled();
+      expect(CanvasGroup.destroy.mock.invocationCallOrder[0]).toBeLessThan(
+        s.destroy.mock.invocationCallOrder[0],
+      );
+    }
+  });
+
+  it("keeps a manual series another canvas's Group still shows", async () => {
+    mockTransaction();
+    CanvasGroup.findAll
+      .mockResolvedValueOnce(Object.values(tree()))
+      // vd-2 was imported onto another canvas too.
+      .mockResolvedValueOnce([{ versus_draft_id: "vd-2" }]);
+    const series = ["vd-1", "vd-2", "vd-3"].map(mockSeries);
+    VersusDraft.findAll.mockResolvedValue(series);
+
+    const res = await request(buildApp()).delete(
+      "/api/canvas/c-1/group/g-1?keepDrafts=false",
+    );
+
+    expect(res.status).toBe(200);
+    const lookup = CanvasGroup.findAll.mock.calls[1][0];
+    expect(lookup.where.versus_draft_id).toEqual(["vd-1", "vd-2", "vd-3"]);
+    expect(lookup.where.id[Op.notIn]).toEqual(expect.arrayContaining(ids));
+    expect(series[0].destroy).toHaveBeenCalled();
+    expect(series[1].destroy).not.toHaveBeenCalled();
+    expect(series[2].destroy).toHaveBeenCalled();
+  });
+
+  it("drops connection endpoints on any Group in the subtree", async () => {
+    mockTransaction();
+    CanvasGroup.findAll.mockResolvedValueOnce(Object.values(tree()));
+    const nested = mockConnection({
+      source_draft_ids: [
+        { type: "group", group_id: "s-3", anchor_type: "right" },
+      ],
+      target_draft_ids: [
+        { type: "draft", draft_id: "outside", anchor_type: "left" },
+      ],
+    });
+    const kept = mockConnection({
+      source_draft_ids: [
+        { type: "group", group_id: "other", anchor_type: "right" },
+      ],
+      target_draft_ids: [
+        { type: "draft", draft_id: "outside", anchor_type: "left" },
+      ],
+    });
+    CanvasConnection.findAll.mockResolvedValueOnce([nested, kept]);
+
+    const res = await request(buildApp()).delete(
+      "/api/canvas/c-1/group/g-1?keepDrafts=false",
+    );
+
+    expect(res.status).toBe(200);
+    expect(nested.destroy).toHaveBeenCalled();
+    expect(kept.destroy).not.toHaveBeenCalled();
+    expect(kept.save).not.toHaveBeenCalled();
+  });
+
+  it("keepDrafts still removes only the Group and promotes its children", async () => {
+    mockTransaction();
+    const g = tree();
+    CanvasGroup.findAll.mockResolvedValueOnce(Object.values(g));
+
+    const res = await request(buildApp()).delete(
+      "/api/canvas/c-1/group/g-1?keepDrafts=true",
+    );
+
+    expect(res.status).toBe(200);
+    expect(CanvasGroup.update).toHaveBeenCalledWith(
+      { parent_group_id: null },
+      expect.objectContaining({
+        where: { parent_group_id: "g-1", canvas_id: "c-1" },
+      }),
+    );
+    expect(g.container.destroy).toHaveBeenCalled();
+    expect(CanvasGroup.destroy).not.toHaveBeenCalled();
+    expect(VersusDraft.findAll).not.toHaveBeenCalled();
+  });
+});
+
 describe("annotations in group deletion", () => {
   it("locks Groups, Cards, then annotations in ascending order before writes", async () => {
     mockTransaction();
@@ -226,7 +372,7 @@ describe("annotations in group deletion", () => {
       positionY: 40,
       update: vi.fn().mockResolvedValue(),
     };
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([card]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([annotation]);
 
@@ -269,7 +415,7 @@ describe("annotations in group deletion", () => {
         rowLabels: ["S", "A", "Situational"],
       },
     };
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([
       { id: "a-1" },
@@ -284,11 +430,11 @@ describe("annotations in group deletion", () => {
     expect(res.status).toBe(200);
     expect(CanvasAnnotation.destroy).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { group_id: "g-1", canvas_id: "c-1" },
+        where: { group_id: ["g-1"], canvas_id: "c-1" },
       }),
     );
     expect(CanvasAnnotation.destroy.mock.invocationCallOrder[0]).toBeLessThan(
-      group.destroy.mock.invocationCallOrder[0],
+      CanvasGroup.destroy.mock.invocationCallOrder[0],
     );
   });
 
@@ -305,7 +451,7 @@ describe("annotations in group deletion", () => {
         },
       ],
     });
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([{ id: "a-1" }]);
     CanvasConnection.findAll.mockResolvedValueOnce([connection]);
@@ -331,7 +477,7 @@ describe("annotations in group deletion", () => {
     mockTransaction();
     const group = mockGroup();
     const connection = mockConnection();
-    CanvasGroup.findAll.mockResolvedValue([group]);
+    CanvasGroup.findAll.mockResolvedValueOnce([group]);
     CanvasDraft.findAll.mockResolvedValueOnce([]);
     CanvasAnnotation.findAll.mockResolvedValueOnce([{ id: "a-1" }]);
     CanvasConnection.findAll.mockResolvedValueOnce([connection]);
@@ -352,7 +498,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("destroys manual series before the canvas cascade hides the groups", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([
+    CanvasGroup.findAll.mockResolvedValueOnce([
       { versus_draft_id: "vd-1" },
       { versus_draft_id: null },
       { versus_draft_id: "vd-2" },
@@ -375,7 +521,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("skips the series delete when the canvas has no groups", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([]);
+    CanvasGroup.findAll.mockResolvedValueOnce([]);
 
     const res = await request(buildApp()).delete("/api/canvas/c-1");
 
@@ -386,7 +532,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("destroys annotations before Canvas.destroy", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([]);
+    CanvasGroup.findAll.mockResolvedValueOnce([]);
 
     const res = await request(buildApp()).delete("/api/canvas/c-1");
 
@@ -405,7 +551,7 @@ describe("DELETE /:canvasId series cleanup", () => {
   it("destroys claimed pool rows before Canvas.destroy", async () => {
     mockTransaction();
     vi.spyOn(Canvas, "destroy").mockResolvedValue(1);
-    CanvasGroup.findAll.mockResolvedValue([]);
+    CanvasGroup.findAll.mockResolvedValueOnce([]);
     CanvasPoolPlacement.findAll.mockResolvedValue([
       { pool_id: "p-1" },
       { pool_id: "p-2" },

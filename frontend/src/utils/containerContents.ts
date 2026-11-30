@@ -1,3 +1,5 @@
+import { removedGroupIdsOf, type CanvasTree } from "./canvasTree";
+
 /**
  * What a custom container HOLDS, for the three surfaces that used to answer it
  * with the Card count alone.
@@ -45,4 +47,23 @@ export const containerContentsLabel = (contents: ContainerContents): string => {
     if (contents.groups > 0) parts.push(plural(contents.groups, "group"));
     if (contents.annotations > 0) parts.push(plural(contents.annotations, "note"));
     return parts.join(" · ");
+};
+
+/**
+ * Everything below a Group at ANY depth — what "Remove Group and Contents"
+ * takes with it. The delete dialog uses this rather than the direct-children
+ * count above: a container holding three series reads "0 drafts · 3 groups"
+ * directly, but removing it also removes every game inside those series.
+ */
+export const subtreeContentsOf = (
+    tree: CanvasTree,
+    groupId: string
+): ContainerContents => {
+    const ids = removedGroupIdsOf(tree, groupId, false);
+    return {
+        drafts: tree.drafts.filter((d) => !!d.group_id && ids.has(d.group_id)).length,
+        groups: ids.size - 1,
+        annotations: tree.annotations.filter((a) => !!a.group_id && ids.has(a.group_id))
+            .length
+    };
 };

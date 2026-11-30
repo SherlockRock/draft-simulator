@@ -594,3 +594,19 @@ export const gridItemsOf = (
         cell: { row: indexIn(rows, item), col: item.cell.col }
     }));
 };
+
+/**
+ * Ids of the Groups a delete removes: the Group alone when its contents are
+ * kept (its children are promoted), or the Group and every descendant when
+ * the contents go with it (design §8.2, decision 10). Twin of the subtree the
+ * group-delete route in `backend/routes/canvas.js` destroys.
+ */
+export const removedGroupIdsOf = (
+    tree: CanvasTree,
+    groupId: string,
+    keepContents: boolean
+): Set<string> =>
+    new Set([
+        groupId,
+        ...(keepContents ? [] : descendantGroupsOf(tree, groupId).map((g) => g.id))
+    ]);

@@ -29,7 +29,7 @@ import {
     setLane
 } from "@draft-sim/shared-types";
 import { getManualSeriesGameDefaults } from "./manualSeriesDefaults";
-import { childAnnotationsOf, childGroupsOf } from "./canvasTree";
+import { childAnnotationsOf, childGroupsOf, removedGroupIdsOf } from "./canvasTree";
 import { parentageRejection } from "./groupParentage";
 import { withoutPlaceholderTeamNames } from "./teamPlaceholders";
 import {
@@ -706,19 +706,24 @@ export const localDeleteGroup = (groupId: string, keepDrafts?: boolean) => {
         const deleted = canvas.groups.find((g) => g.id === groupId);
         const removedDraftIds = new Set<string>();
         const removedAnnotationIds = new Set<string>();
+        // Removing with contents takes the whole subtree, nested series
+        // included, as the server does (design §8.2, decision 10).
+        const removedGroupIds = removedGroupIdsOf(canvas, groupId, !!keepDrafts);
+        const inRemoved = (id: string | null | undefined) =>
+            !!id && removedGroupIds.has(id);
 
         if (!keepDrafts) {
             for (const d of canvas.drafts) {
-                if (d.group_id === groupId) removedDraftIds.add(d.draft_id);
+                if (inRemoved(d.group_id)) removedDraftIds.add(d.draft_id);
             }
-            canvas.drafts = canvas.drafts.filter((d) => d.group_id !== groupId);
+            canvas.drafts = canvas.drafts.filter((d) => !inRemoved(d.group_id));
             for (const annotation of canvas.annotations) {
-                if (annotation.group_id === groupId) {
+                if (inRemoved(annotation.group_id)) {
                     removedAnnotationIds.add(annotation.id);
                 }
             }
             canvas.annotations = canvas.annotations.filter(
-                (annotation) => annotation.group_id !== groupId
+                (annotation) => !inRemoved(annotation.group_id)
             );
         } else {
             // A grouped Card's stored position is relative to its container
@@ -748,17 +753,19 @@ export const localDeleteGroup = (groupId: string, keepDrafts?: boolean) => {
         // server does the same UPDATE, and without it a local delete strands a
         // subtree pointing at a row that no longer exists. Coordinates are
         // absolute at every depth (ADR-0006), so a promotion writes no position.
+        // On the with-contents path the children are in removedGroupIds and
+        // go below, so this only matters when keeping.
         const promoteTo = deleted?.parent_group_id ?? null;
         for (const child of canvas.groups) {
             if (child.parent_group_id === groupId) child.parent_group_id = promoteTo;
         }
-        canvas.groups = canvas.groups.filter((g) => g.id !== groupId);
-        // Endpoints anchored to the Group always go; endpoints anchored to the
-        // Cards it took with it go on the !keepDrafts path, which used to leave
-        // them stranded on drafts that no longer exist.
+        canvas.groups = canvas.groups.filter((g) => !removedGroupIds.has(g.id));
+        // Endpoints anchored to a removed Group always go; endpoints anchored
+        // to the Cards it took with it go on the !keepDrafts path, which used
+        // to leave them stranded on drafts that no longer exist.
         canvas.connections = pruneConnectionEndpoints(canvas.connections, (e) =>
             "group_id" in e
-                ? e.group_id === groupId
+                ? removedGroupIds.has(e.group_id)
                 : "annotation_id" in e
                   ? removedAnnotationIds.has(e.annotation_id)
                   : removedDraftIds.has(e.draft_id)

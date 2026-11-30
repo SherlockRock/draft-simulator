@@ -145,6 +145,7 @@ import {
     insetOf,
     maxChildSpanCols,
     nodeSize,
+    removedGroupIdsOf,
     renderOrder,
     spanFor,
     type CanvasTree,
@@ -199,6 +200,7 @@ import { archivedOwnedTeams, buildPickerTeams } from "./utils/teamPicker";
 import { SeriesGroupContainer } from "./components/SeriesGroupContainer";
 import { CustomGroupContainer } from "./components/CustomGroupContainer";
 import { DeleteGroupDialog } from "./components/DeleteGroupDialog";
+import { subtreeContentsOf } from "./utils/containerContents";
 import { GroupSettingsDialog } from "./components/GroupDisabledChampionsDialog";
 import { ContextMenu } from "./components/ContextMenu";
 import { DraftContextMenu } from "./components/DraftContextMenu";
@@ -2700,46 +2702,66 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const deleteGroupMutation = useMutation(() => ({
         mutationFn: deleteCanvasGroup,
-        onMutate: () => {
+        onMutate: (variables) => {
             const deletedGroupId = groupToDelete()?.id;
+            const keepContents = !!variables.keepDrafts;
+            const removedIds = deletedGroupId
+                ? removedGroupIdsOf(canvasTree(), deletedGroupId, keepContents)
+                : new Set<string>();
+            const inRemoved = (id: string | null | undefined) =>
+                !!id && removedIds.has(id);
             const removedGroup = deletedGroupId
                 ? canvasGroups.find((g) => g.id === deletedGroupId)
                 : undefined;
-            const removedDrafts = deletedGroupId
-                ? canvasDrafts.filter((cd) => cd.group_id === deletedGroupId)
-                : [];
-            // Direct child Groups are PROMOTED, not dropped, mirroring the
-            // route (design §8.2.0). `renderOrder` tolerates the orphan this
-            // would otherwise leave for a round trip — but the promotion is
-            // where they are going anyway, so showing it now avoids a visible
-            // flash into and back out of the top-level paint stratum.
-            const promotedChildren = deletedGroupId
-                ? canvasGroups
-                      .filter((g) => g.parent_group_id === deletedGroupId)
-                      .map((g) => g.id)
-                : [];
+            // With contents, every nested Group (series included) goes too,
+            // mirroring the route (design §8.2, decision 10).
+            const removedGroups = canvasGroups.filter((g) => removedIds.has(g.id));
+            const removedDrafts = canvasDrafts.filter((cd) => inRemoved(cd.group_id));
+            const removedAnnotations = keepContents
+                ? []
+                : annotations.filter((a) => inRemoved(a.group_id));
+            // When keeping, direct child Groups are PROMOTED, not dropped,
+            // mirroring the route (design §8.2.0). `renderOrder` tolerates the
+            // orphan this would otherwise leave for a round trip — but the
+            // promotion is where they are going anyway, so showing it now
+            // avoids a visible flash into and back out of the top-level paint
+            // stratum.
+            const promotedChildren =
+                deletedGroupId && keepContents
+                    ? canvasGroups
+                          .filter((g) => g.parent_group_id === deletedGroupId)
+                          .map((g) => g.id)
+                    : [];
             if (deletedGroupId) {
-                const promoteTo = removedGroup?.parent_group_id ?? null;
-                setCanvasGroups(
-                    (g) => g.parent_group_id === deletedGroupId,
-                    "parent_group_id",
-                    promoteTo
-                );
-                setCanvasGroups(canvasGroups.filter((g) => g.id !== deletedGroupId));
-                setCanvasDrafts(
-                    canvasDrafts.filter((cd) => cd.group_id !== deletedGroupId)
-                );
+                if (keepContents) {
+                    setCanvasGroups(
+                        (g) => g.parent_group_id === deletedGroupId,
+                        "parent_group_id",
+                        removedGroup?.parent_group_id ?? null
+                    );
+                }
+                setCanvasGroups(canvasGroups.filter((g) => !removedIds.has(g.id)));
+                setCanvasDrafts(canvasDrafts.filter((cd) => !inRemoved(cd.group_id)));
+                if (removedAnnotations.length) {
+                    setAnnotations(annotations.filter((a) => !inRemoved(a.group_id)));
+                }
             }
             setIsDeleteGroupDialogOpen(false);
             setGroupToDelete(null);
-            return { removedGroup, removedDrafts, promotedChildren };
+            return {
+                removedGroup,
+                removedGroups,
+                removedDrafts,
+                removedAnnotations,
+                promotedChildren
+            };
         },
         onSuccess: () => {
             toast.success("Group removed from canvas");
         },
         onError: (error, _vars, context) => {
-            if (context?.removedGroup) {
-                setCanvasGroups([...canvasGroups, context.removedGroup]);
+            if (context?.removedGroups?.length) {
+                setCanvasGroups([...canvasGroups, ...context.removedGroups]);
                 // Un-promote too, or a failed delete leaves the children at top
                 // level with their container back around them.
                 for (const childId of context.promotedChildren ?? []) {
@@ -2750,6 +2772,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             }
             if (context?.removedDrafts?.length) {
                 setCanvasDrafts([...canvasDrafts, ...context.removedDrafts]);
+            }
+            if (context?.removedAnnotations?.length) {
+                setAnnotations([...annotations, ...context.removedAnnotations]);
             }
             toast.error(`Error removing group: ${error.message}`);
         }
@@ -8391,17 +8416,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 >
                                     <DeleteGroupDialog
                                         group={group()}
-                                        contents={{
-                                            drafts: getDraftsForGroup(group().id).length,
-                                            groups: childGroupsOf(
-                                                canvasTree(),
-                                                group().id
-                                            ).length,
-                                            annotations: childAnnotationsOf(
-                                                canvasTree(),
-                                                group().id
-                                            ).length
-                                        }}
+                                        contents={subtreeContentsOf(
+                                            canvasTree(),
+                                            group().id
+                                        )}
                                         onKeepDrafts={() =>
                                             handleDeleteGroupWithChoice(true)
                                         }

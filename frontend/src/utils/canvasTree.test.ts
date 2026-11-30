@@ -18,6 +18,7 @@ import {
     maxChildSpanCols,
     nodeSize,
     parentIdOf,
+    removedGroupIdsOf,
     renderOrder,
     rootGroupsOf,
     spanFor,
@@ -43,6 +44,7 @@ import {
 } from "./helpers";
 import type { CanvasAnnotation, CanvasDraft, CanvasGroup } from "./schemas";
 import type { CardLayout } from "./canvasCardLayout";
+import { subtreeContentsOf } from "./containerContents";
 
 const LAYOUT: CardLayout = "wide";
 const ALL_LAYOUTS: CardLayout[] = [
@@ -960,5 +962,54 @@ describe("a series is exactly N grid columns wide", () => {
             const columnSpan = games * cardWidth(layout) + (games - 1) * GRID_CELL_GAP;
             expect(getSeriesGroupDimensions(games, layout).width).toBe(columnSpan);
         }
+    });
+});
+
+describe("removing a Group with or without its contents", () => {
+    // top holds a series (s1) and a custom group (inner) holding a second
+    // series (s2), so the walk covers two levels.
+    const t = tree(
+        [
+            group("top"),
+            group("s1", { parent: "top", type: "series" }),
+            group("inner", { parent: "top" }),
+            group("s2", { parent: "inner", type: "series" }),
+            group("other")
+        ],
+        [
+            card("a", { group_id: "s1" }),
+            card("b", { group_id: "s1" }),
+            card("c", { group_id: "s2" }),
+            card("d", { group_id: "other" }),
+            card("e")
+        ],
+        [
+            annotation("n1", { group_id: "top" }),
+            annotation("n2", { group_id: "s2" }),
+            annotation("n3", { group_id: "other" })
+        ]
+    );
+
+    it("removedGroupIdsOf takes the whole subtree only when contents go", () => {
+        expect([...removedGroupIdsOf(t, "top", false)].sort()).toEqual([
+            "inner",
+            "s1",
+            "s2",
+            "top"
+        ]);
+        expect([...removedGroupIdsOf(t, "top", true)]).toEqual(["top"]);
+    });
+
+    it("subtreeContentsOf counts Cards, Groups and notes at every depth", () => {
+        expect(subtreeContentsOf(t, "top")).toEqual({
+            drafts: 3,
+            groups: 3,
+            annotations: 2
+        });
+        expect(subtreeContentsOf(t, "other")).toEqual({
+            drafts: 1,
+            groups: 0,
+            annotations: 1
+        });
     });
 });

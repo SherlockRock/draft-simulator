@@ -103,9 +103,12 @@ describe("POST /:canvasId/group with parentId", () => {
 
   it("nests the new group and writes the position UNCHANGED (ADR-0006)", async () => {
     onCanvas([groupRow("parent", { x: 500, y: 400 })]);
-    const created = vi.spyOn(CanvasGroup, "create").mockImplementation(
-      async (values) => ({ ...values, toJSON: () => values }),
-    );
+    const created = vi
+      .spyOn(CanvasGroup, "create")
+      .mockImplementation(async (values) => ({
+        ...values,
+        toJSON: () => values,
+      }));
 
     const res = await create({
       name: "Child",
@@ -282,7 +285,10 @@ describe("POST /:canvasId/group with parentId", () => {
 });
 
 describe("DELETE /:canvasId/group/:groupId promotes child Groups", () => {
-  const del = (id) => request(buildApp()).delete(`/api/canvas/c1/group/${id}`);
+  // Promotion is the remove-group-only path; remove-with-contents takes the
+  // subtree (canvasDeletionCleanup.test.js).
+  const del = (id) =>
+    request(buildApp()).delete(`/api/canvas/c1/group/${id}?keepDrafts=true`);
 
   beforeEach(() => {
     vi.spyOn(VersusDraft, "findOne").mockResolvedValue(null);
