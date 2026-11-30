@@ -180,8 +180,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                         props.searchHighlight === "pick",
                                     "border-darius-crimson/80 ring-2 ring-darius-crimson/90":
                                         !props.isPickerTarget &&
-                                        props.searchHighlight === "ban",
-                                    "opacity-60": props.disabled
+                                        props.searchHighlight === "ban"
                                 }}
                             >
                                 <SlotTint
@@ -262,8 +261,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                         props.searchHighlight === "pick",
                                     "border-darius-crimson/80 ring-2 ring-darius-crimson/90":
                                         !props.isPickerTarget &&
-                                        props.searchHighlight === "ban",
-                                    "opacity-60": props.disabled
+                                        props.searchHighlight === "ban"
                                 }}
                             >
                                 <div class="absolute inset-0 bg-darius-bg" />
@@ -337,8 +335,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                             "border-darius-ember/80 ring-2 ring-darius-ember/90":
                                 !props.isPickerTarget && props.searchHighlight === "pick",
                             "border-darius-crimson/80 ring-2 ring-darius-crimson/90":
-                                !props.isPickerTarget && props.searchHighlight === "ban",
-                            "opacity-60": props.disabled
+                                !props.isPickerTarget && props.searchHighlight === "ban"
                         }}
                     >
                         <Show
@@ -379,7 +376,15 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                 </div>
             </Show>
             <Show when={props.pick !== "" && (props.lane || props.canEditLane)}>
-                <div class="absolute bottom-0.5 left-0.5 z-[5]">
+                {/* Opposite the name, so it never covers it: team1 names sit
+                    left, team2 names right (the inner edge either way). */}
+                <div
+                    class="absolute bottom-0.5 z-[5]"
+                    classList={{
+                        "right-0.5": props.side === "team1",
+                        "left-0.5": props.side !== "team1"
+                    }}
+                >
                     <Show
                         when={props.canEditLane}
                         fallback={

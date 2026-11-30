@@ -42,6 +42,7 @@ import {
     esclubRefreshButton,
     esclubSyncFailureMessage,
     esclubSyncPollInterval,
+    syncToastId,
     type EsclubActionResult
 } from "../utils/esclubSync";
 import {
@@ -149,8 +150,10 @@ const TeamsPage: Component = () => {
             setSyncs((previous) => previous.filter((item) => item.id !== sync.id));
             void invalidateTeams(queryClient);
             void queryClient.invalidateQueries({ queryKey: ["esclubTournament"] });
-            if (sync.status === "succeeded") toast.success("League sync finished");
-            else toast.error(esclubSyncFailureMessage(sync));
+            const id = syncToastId(sync.id);
+            if (sync.status === "succeeded")
+                toast.success("League sync finished", { id });
+            else toast.error(esclubSyncFailureMessage(sync), { id });
         });
 
         return (
@@ -191,8 +194,17 @@ const TeamsPage: Component = () => {
             onSuccess: (result) => {
                 handleEsclubResult(result);
                 const message = esclubActionMessage(result, Date.now());
-                if (result.status === 200 || result.status === 202)
-                    toast.success(message);
+                const sync = esclubActionSync(result);
+                // A started or joined sync is not done yet: show it as loading
+                // under the sync's toast id, which the watcher's finished or
+                // failed toast then replaces.
+                // Capped so a page left mid-sync cannot strand a spinner.
+                if (sync)
+                    toast.loading(message, {
+                        id: syncToastId(sync.id),
+                        duration: 180_000
+                    });
+                else if (result.status === 200 || result.status === 202) toast(message);
                 else toast.error(message);
             },
             onError: () => toast.error("Could not refresh the league. Please try again.")

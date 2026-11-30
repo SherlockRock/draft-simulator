@@ -121,3 +121,11 @@ export function esclubSyncPollInterval(
 ): number | false {
     return failed || (status !== undefined && status !== "running") ? false : 3000;
 }
+
+/**
+ * One toast per sync: the "started" loading toast and the finished or failed
+ * toast share this id, so the result replaces the loading one in place.
+ */
+export function syncToastId(syncId: string): string {
+    return `esclub-sync-${syncId}`;
+}
