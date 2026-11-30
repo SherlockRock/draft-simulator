@@ -172,6 +172,25 @@ describe("protocol checks", () => {
     expect(err.message).toContain("matches[1].config.integrations[0].LeagueOfLegends.participants[3].id_champion");
   });
 
+  it("null participants on a match that never started are accepted", async () => {
+    const f = fx("group-bo3/matches.json");
+    const reply = structuredClone(f.reply);
+    reply.matches[0].config.integrations[0].LeagueOfLegends.participants = null;
+    const { client } = await session(() => reply);
+    const { items } = await R.fetchMatches(client, { id_serie: f.context.id_serie });
+    expect(items[0].config.integrations[0].LeagueOfLegends.participants).toBeNull();
+  });
+
+  it("participants of the wrong type are still caught", async () => {
+    const f = fx("group-bo3/matches.json");
+    const bad = structuredClone(f.reply);
+    bad.matches[0].config.integrations[0].LeagueOfLegends.participants = {};
+    const { client } = await session(() => bad);
+    const err = await R.fetchMatches(client, { id_serie: f.context.id_serie }).catch((e) => e);
+    expect(err).toBeInstanceOf(EsclubProtocolChanged);
+    expect(err.message).toContain("LeagueOfLegends.participants");
+  });
+
   it("a null lane_team is accepted and reaches the normaliser as lane: null", async () => {
     const f = fx("group-bo3/matches.json");
     const reply = structuredClone(f.reply);

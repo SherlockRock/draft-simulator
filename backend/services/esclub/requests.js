@@ -96,7 +96,9 @@ const MATCH = {
 };
 const LOL_BLOCK = {
   winner_side: NN, is_done: B,
-  participants: mk("an array", Array.isArray),
+  // null on a match that never started (seen 2026-11 on two StartPending
+  // NA Premier series past their start time); the normaliser reads it as [].
+  participants: nullable(mk("an array", Array.isArray)),
 };
 const DRAFT = { id_match: S, is_blind: B, type_fearless: S, type_side_selection: S };
 const CHOICE = {
@@ -121,7 +123,7 @@ function checkMatches(request, matches) {
       if (!block) return;
       const base = `matches[${i}].config.integrations[${j}].LeagueOfLegends`;
       check(request, base, block, LOL_BLOCK);
-      block.participants.forEach((p, k) => check(request, `${base}.participants[${k}]`, p, PARTICIPANT));
+      (block.participants || []).forEach((p, k) => check(request, `${base}.participants[${k}]`, p, PARTICIPANT));
     });
   });
 }
