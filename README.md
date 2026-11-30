@@ -1,57 +1,42 @@
-## Usage
+# First Pick
 
-frontend:
+A real-time League of Legends draft-planning tool. Teams plan drafts together in shared draft rooms on a live canvas.
+
+**Live at [firstpick.lol](https://firstpick.lol)** · Part of my [portfolio](https://portfolio-production-ca909c28.up.railway.app/?utm_source=github)
+
+![First Pick canvas](.github/readme/canvas.png)
+
+## What it does
+
+- **Canvas:** a visual workspace for organizing drafts. Lay out games, series and draft ideas side by side.
+- **Versus:** head-to-head draft series, picked and banned turn by turn.
+
+## How the real-time part works
+
+Several people can edit the same canvas at once:
+
+- Live presence and cursors show who's on the canvas and where.
+- Clients recover after a dropped connection without losing work.
+- The server resolves simultaneous edits, so two people changing the same draft don't overwrite each other.
+
+## Stack
+
+TypeScript, SolidJS, TanStack Query and Tailwind CSS on the front end; Node.js/Express, Socket.io and PostgreSQL on the back end.
+
+## How it's built
+
+I build First Pick with an AI-assisted workflow: I write the specs and plans, coding agents (Claude Code, Codex) implement them, and every change goes through review and passing tests before it merges.
+
+## Development
+
+Requires Node.js, pnpm, PostgreSQL and a stable Rust toolchain (`rustup default stable`), which the backend needs for a native module.
 
 ```bash
-$ cd frontend
-$ npm install # or pnpm install or yarn install
-$ npm run dev
+pnpm install
+cp backend/.env.sample backend/.env     # then point it at your Postgres database
+cp frontend/.env.sample frontend/.env
+pnpm --filter @draft-sim/engine-node build
+pnpm dev                                # frontend (Vite) and backend together; runs migrations first
 ```
 
-backend:
-setup postgres db based on .env.sample then do the following
-
-```bash
-$ cd backend
-$ npm install # or pnpm install or yarn install
-$ node index.js
-```
-
-## Rust toolchain (for engine-core / engine-node)
-
-This repo includes a Rust workspace at `/Cargo.toml` containing `engine-core`
-(pure compute crate) and `engine-node` (napi-rs cdylib consumed by the
-backend).
-
-- One-time setup: `rustup default stable`
-- Build the napi binding: `pnpm --filter @draft-sim/engine-node build`
-- Engine dev with auto-rebuild: `pnpm --filter @draft-sim/engine-node dev`
-- Engine tests: `cd packages/engine-core && cargo test`
-- Engine benchmarks: `cd packages/engine-core && cargo bench`
-
-The compiled `.node` binary is gitignored — produced fresh on every build.
-Backend depends on `@draft-sim/engine-node` via the pnpm workspace; run
-`pnpm install` once after a fresh clone, then build the napi binding before
-starting the backend.
-
-## Available Scripts
-
-In the project directory, you can run:
-
-### `npm run dev` or `npm start`
-
-Runs the app in the development mode.<br>
-
-The page will reload if you make edits.<br>
-
-### `npm run build`
-
-Builds the app for production to the `dist` folder.<br>
-It correctly bundles Solid in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.<br>
-Your app is ready to be deployed!
-
-## Deployment
-
-You can deploy the `dist` folder to any static host provider (netlify, surge, now, etc.)
+Other useful scripts: `pnpm typecheck`, `pnpm lint`, `pnpm build`, and `pnpm --filter draft-simulator-backend test` / `pnpm --filter draft-simulator-frontend test`.
