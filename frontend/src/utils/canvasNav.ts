@@ -133,6 +133,63 @@ export const MINIMAP_MIN_HEIGHT = 120;
 export const MINIMAP_MAX_HEIGHT = 220;
 export const MINIMAP_PAD = 8;
 
+/** Approximate metrics for the minimap's 9px / 600 labels. */
+export const MINIMAP_LABEL_CHAR_W = 5.2;
+export const MINIMAP_LABEL_HEIGHT = 10;
+
+export type MinimapLabel = {
+    id: string;
+    kind: NavItemKind;
+    text: string;
+    x: number;
+    /** Text baseline; its estimated box extends 9px above and 1px below. */
+    y: number;
+    width: number;
+};
+
+/** Place content labels outside their map-space boxes, giving priority to parents. */
+export const layoutMinimapLabels = (
+    groups: { item: NavItem; rect: WorldRect }[],
+    frame: { width: number; height: number }
+): MinimapLabel[] => {
+    const labels: MinimapLabel[] = [];
+    const occupied: WorldRect[] = [];
+    const sorted = [...groups].sort(
+        (a, b) =>
+            a.item.depth - b.item.depth ||
+            b.rect.width * b.rect.height - a.rect.width * a.rect.height ||
+            a.item.label.localeCompare(b.item.label) ||
+            a.item.id.localeCompare(b.item.id)
+    );
+    for (const { item, rect } of sorted) {
+        const budget = Math.min(Math.max(rect.width, 48), 120, frame.width - 4);
+        const chars = Math.floor(budget / MINIMAP_LABEL_CHAR_W);
+        if (chars < 3 || !item.label) continue;
+        let text = item.label;
+        if (text.length > chars) {
+            if (chars - 1 < 3) continue;
+            text = `${text.slice(0, chars - 1)}…`;
+        }
+        const width = text.length * MINIMAP_LABEL_CHAR_W;
+        const x = Math.max(2, Math.min(frame.width - width - 2, rect.x));
+        for (const y of [rect.y - 2, rect.y + rect.height + 9]) {
+            const box = { x, y: y - 9, width, height: MINIMAP_LABEL_HEIGHT };
+            if (box.y < 0 || box.y + box.height > frame.height) continue;
+            if (occupied.some((other) => rectsIntersect(box, other))) continue;
+            labels.push({ id: item.id, kind: item.kind, text, x, y, width });
+            // Reserve a 2px gap on each side for the next label and its halo.
+            occupied.push({
+                x: box.x - 2,
+                y: box.y - 2,
+                width: box.width + 4,
+                height: box.height + 4
+            });
+            break;
+        }
+    }
+    return labels;
+};
+
 /** Content alone determines the map extent, so panning never rescales it. */
 export const minimapExtent = (items: NavItem[], floor = MIN_EXTENT): WorldRect => {
     const content = unionRect(items.map((item) => item.bounds));

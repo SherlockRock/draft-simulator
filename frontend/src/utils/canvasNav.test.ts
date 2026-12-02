@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
     MIN_EXTENT,
     MINIMAP_MAX_HEIGHT,
+    MINIMAP_LABEL_CHAR_W,
+    MINIMAP_LABEL_HEIGHT,
     MINIMAP_MIN_HEIGHT,
     MINIMAP_PAD,
     MINIMAP_WIDTH,
@@ -9,6 +11,7 @@ import {
     centreOn,
     clipToFrame,
     fitViewport,
+    layoutMinimapLabels,
     minimapExtent,
     minimapFrame,
     rectsIntersect,
@@ -21,6 +24,7 @@ import {
     unionRect,
     viewportRect,
     type MinimapFrame,
+    type MinimapLabel,
     type NavItem,
     type WorldRect
 } from "./canvasNav";
@@ -81,7 +85,10 @@ const item = (overrides: Partial<NavItem> = {}): NavItem => ({
     ...overrides
 });
 
-const expectInsideFrame = (frame: MinimapFrame, rect: WorldRect) => {
+const expectInsideFrame = (
+    frame: Pick<MinimapFrame, "width" | "height">,
+    rect: WorldRect
+) => {
     expect(rect.x).toBeGreaterThanOrEqual(0);
     expect(rect.y).toBeGreaterThanOrEqual(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(frame.width);
@@ -353,6 +360,164 @@ describe("rect helpers", () => {
         expect(rectsIntersect(a, { ...a, x: 9 })).toBe(true);
         expect(rectsIntersect(a, { ...a, x: 10 })).toBe(false);
         expect(rectsIntersect(a, { ...a, y: 11 })).toBe(false);
+    });
+});
+
+describe("layoutMinimapLabels", () => {
+    const frame = { width: 260, height: 160 };
+    const block = (id: string, rect: WorldRect, overrides: Partial<NavItem> = {}) => ({
+        item: item({ id, label: id, kind: "group", ...overrides }),
+        rect
+    });
+    const labelBox = (label: MinimapLabel): WorldRect => ({
+        x: label.x,
+        y: label.y - 9,
+        width: label.width,
+        height: MINIMAP_LABEL_HEIGHT
+    });
+
+    it("places a label just above the box's top-left edge when there is room", () => {
+        const [label] = layoutMinimapLabels(
+            [block("Scrims", { x: 20, y: 30, width: 80, height: 40 })],
+            frame
+        );
+        expect(label).toEqual({
+            id: "Scrims",
+            kind: "group",
+            text: "Scrims",
+            x: 20,
+            y: 28,
+            width: 6 * MINIMAP_LABEL_CHAR_W
+        });
+    });
+
+    it("falls below a box touching the frame top", () => {
+        const [label] = layoutMinimapLabels(
+            [block("Series", { x: 20, y: 0, width: 80, height: 40 }, { kind: "series" })],
+            frame
+        );
+        expect(label.y).toBe(49);
+        expect(label.kind).toBe("series");
+        expectInsideFrame(frame, labelBox(label));
+    });
+
+    it("skips the second close side-by-side label when both slots are blocked", () => {
+        const labels = layoutMinimapLabels(
+            [
+                block("Alpha", { x: 20, y: 40, width: 20, height: 4 }),
+                block("Bravo", { x: 30, y: 40, width: 20, height: 4 })
+            ],
+            { width: 260, height: 50 }
+        );
+        expect(labels.map((label) => label.id)).toEqual(["Alpha"]);
+    });
+
+    it("moves a nested child's colliding label below its box", () => {
+        const labels = layoutMinimapLabels(
+            [
+                block("Child", { x: 25, y: 32, width: 30, height: 20 }, { depth: 1 }),
+                block("Parent", { x: 20, y: 30, width: 100, height: 80 })
+            ],
+            frame
+        );
+        expect(labels.map((label) => [label.id, label.y])).toEqual([
+            ["Parent", 28],
+            ["Child", 61]
+        ]);
+        expect(rectsIntersect(labelBox(labels[0]), labelBox(labels[1]))).toBe(false);
+    });
+
+    it("truncates long names to the width budget with an ellipsis", () => {
+        const name = "A very long series name that cannot fit";
+        const [small] = layoutMinimapLabels(
+            [block(name, { x: 20, y: 30, width: 10, height: 20 })],
+            frame
+        );
+        expect(small.text).toBe(`${name.slice(0, 8)}…`);
+        expect(small.width).toBeLessThanOrEqual(48);
+        const [large] = layoutMinimapLabels(
+            [block(name, { x: 20, y: 30, width: 200, height: 20 })],
+            frame
+        );
+        expect(large.text.endsWith("…")).toBe(true);
+        expect(large.width).toBeLessThanOrEqual(120);
+    });
+
+    it("clamps labels to the frame and drops truncations with fewer than three name characters", () => {
+        const blocks = [
+            block("Long group name", { x: 250, y: 30, width: 100, height: 20 })
+        ];
+        const [label] = layoutMinimapLabels(blocks, { width: 30, height: 80 });
+        expect(label.text).toBe("Long…");
+        expect(label.x + label.width).toBe(28);
+        expectInsideFrame({ width: 30, height: 80 }, labelBox(label));
+        expect(layoutMinimapLabels(blocks, { width: 20, height: 80 })).toEqual([]);
+        const [left] = layoutMinimapLabels(
+            [block("Left", { x: -10, y: 30, width: 100, height: 20 })],
+            frame
+        );
+        expect(left.x).toBe(2);
+    });
+
+    it("orders by depth, descending area, then name, independently of input order", () => {
+        const blocks = [
+            block("Child", { x: 20, y: 120, width: 100, height: 80 }, { depth: 1 }),
+            block("Small", { x: 260, y: 30, width: 30, height: 20 }),
+            block("Zulu", { x: 140, y: 30, width: 80, height: 30 }),
+            block("Alpha", { x: 20, y: 30, width: 80, height: 30 })
+        ];
+        const before = blocks.slice();
+        const labels = layoutMinimapLabels(blocks, { width: 400, height: 220 });
+        expect(labels.map((label) => label.id)).toEqual([
+            "Alpha",
+            "Zulu",
+            "Small",
+            "Child"
+        ]);
+        expect(
+            layoutMinimapLabels([...blocks].reverse(), { width: 400, height: 220 })
+        ).toEqual(labels);
+        expect(blocks).toEqual(before);
+    });
+
+    it("keeps all labels inside the frame and separated in a fixed-seed 60-group fixture", () => {
+        let seed = 42;
+        const random = () => {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            return seed / 2 ** 32;
+        };
+        const blocks = Array.from({ length: 60 }, (_, index) =>
+            block(
+                `Group ${index} with a longer name`,
+                {
+                    x: random() * 300 - 20,
+                    y: random() * 190 - 15,
+                    width: 4 + random() * 120,
+                    height: 4 + random() * 60
+                },
+                { depth: index % 3 }
+            )
+        );
+        const labels = layoutMinimapLabels(blocks, frame);
+        expect(labels.length).toBeGreaterThan(4);
+        for (const [index, label] of labels.entries()) {
+            const box = labelBox(label);
+            expectInsideFrame(frame, box);
+            expect(label.width).toBeLessThanOrEqual(120);
+            for (const other of labels.slice(index + 1)) {
+                expect(
+                    rectsIntersect(
+                        {
+                            x: box.x - 2,
+                            y: box.y - 2,
+                            width: box.width + 4,
+                            height: box.height + 4
+                        },
+                        labelBox(other)
+                    )
+                ).toBe(false);
+            }
+        }
     });
 });
 

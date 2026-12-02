@@ -111,6 +111,68 @@ function setup(people: MinimapPerson[] = []) {
 }
 
 describe("CanvasMinimap", () => {
+    it("renders group and series labels above their boxes after draft blocks", () => {
+        const view = setup();
+        view.setItems(
+            items.map((item) =>
+                item.id === "nested" ? { ...item, kind: "series" } : item
+            )
+        );
+        const rects = view.svg.querySelectorAll("rect");
+        const labels = view.svg.querySelectorAll("text");
+        expect(labels).toHaveLength(2);
+        for (const [index, label] of Array.from(labels).entries()) {
+            expect(Number(label.getAttribute("y"))).toBeLessThan(
+                Number(rects[index].getAttribute("y"))
+            );
+            expect(label.getAttribute("font-size")).toBe("9");
+            expect(label.getAttribute("font-weight")).toBe("600");
+            expect(label.getAttribute("stroke-width")).toBe("3");
+            expect(label.getAttribute("paint-order")).toBe("stroke");
+            expect(label.style.pointerEvents).toBe("none");
+            expect(label.parentElement).toBe(view.svg);
+        }
+        expect(labels[0].getAttribute("fill")).toBe("#D8B8E8");
+        expect(labels[1].getAttribute("fill")).toBe("#F0A0A8");
+        expect(rects[2].nextElementSibling).toBe(labels[0]);
+        expect(labels[1].nextElementSibling).toBe(rects[3]);
+    });
+
+    it("leaves label nodes untouched when own and people viewports change", () => {
+        const view = setup();
+        const labels = Array.from(view.svg.querySelectorAll("text"));
+        const observer = new MutationObserver(() => {});
+        for (const label of labels)
+            observer.observe(label, {
+                attributes: true,
+                childList: true,
+                characterData: true,
+                subtree: true
+            });
+        try {
+            view.setViewport({ x: 10000, y: -10000, zoom: 0.1 });
+            view.setPeople([
+                {
+                    id: "coach",
+                    name: "Coach",
+                    color: "#123456",
+                    viewport: { x: 0, y: 0, zoom: 1 },
+                    live: true,
+                    note: "here now"
+                }
+            ]);
+            expect(labels.length).toBeGreaterThan(0);
+            const current = view.svg.querySelectorAll("text");
+            for (const [index, label] of labels.entries()) {
+                expect(label.isConnected).toBe(true);
+                expect(current[index]).toBe(label);
+            }
+            expect(observer.takeRecords()).toHaveLength(0);
+        } finally {
+            observer.disconnect();
+        }
+    });
+
     it("uses the content-only frame and leaves content nodes untouched during pan", () => {
         const view = setup();
         const rects = view.svg.querySelectorAll("rect");

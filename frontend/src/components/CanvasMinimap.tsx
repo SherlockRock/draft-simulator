@@ -11,6 +11,7 @@ import type { Viewport } from "../utils/schemas";
 import {
     centreOn,
     clipToFrame,
+    layoutMinimapLabels,
     minimapExtent,
     minimapFrame,
     rectToMap,
@@ -93,6 +94,7 @@ export const CanvasMinimap = (props: CanvasMinimapProps) => {
     const drafts = createMemo(() =>
         blocks().filter((block) => block.item.kind === "draft")
     );
+    const labels = createMemo(() => layoutMinimapLabels(groups(), frame()));
     const itemAt = (point: { x: number; y: number }): NavItem | null => {
         // Hit the rendered blocks, including the minimum-sized draft targets.
         const draft = drafts().findLast((block) => contains(block.rect, point));
@@ -248,26 +250,6 @@ export const CanvasMinimap = (props: CanvasMinimapProps) => {
                                                 : 1
                                         }
                                     />
-                                    <Show
-                                        when={
-                                            block().item.depth === 0 &&
-                                            block().rect.height >= 12 &&
-                                            block().rect.width >= 22
-                                        }
-                                    >
-                                        <text
-                                            x={block().rect.x + 3}
-                                            y={block().rect.y + 9}
-                                            font-size="9"
-                                            font-weight="600"
-                                            fill="#F0E8E0"
-                                        >
-                                            {truncate(
-                                                block().item.label,
-                                                block().rect.width - 6
-                                            )}
-                                        </text>
-                                    </Show>
                                 </g>
                             )}
                         </Index>
@@ -282,6 +264,26 @@ export const CanvasMinimap = (props: CanvasMinimapProps) => {
                                     }
                                     style={{ "pointer-events": "none" }}
                                 />
+                            )}
+                        </Index>
+                        <Index each={labels()}>
+                            {(label) => (
+                                <text
+                                    x={label().x}
+                                    y={label().y}
+                                    font-size="9"
+                                    font-weight="600"
+                                    fill={
+                                        label().kind === "series" ? "#F0A0A8" : "#D8B8E8"
+                                    }
+                                    stroke="#1a1018"
+                                    stroke-width={3}
+                                    paint-order="stroke"
+                                    stroke-linejoin="round"
+                                    style={{ "pointer-events": "none" }}
+                                >
+                                    {label().text}
+                                </text>
                             )}
                         </Index>
                         <Index each={props.people()}>
