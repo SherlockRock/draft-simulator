@@ -1453,9 +1453,12 @@ export const SelectionItemSchema = z.object({
 export const SelectionPresenceSchema = z.object({
   canvasId: z.string().min(1),
   items: z.array(SelectionItemSchema).max(MAX_SELECTION_PRESENCE_ITEMS),
+  reason: z.literal("leave").optional(),
 });
 
-export const SelectionPresenceEventSchema = SelectionPresenceSchema.extend({
+export const SelectionPresenceEventSchema = SelectionPresenceSchema.omit({
+  reason: true,
+}).extend({
   userId: z.string().min(1),
 });
 

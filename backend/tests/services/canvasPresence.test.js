@@ -68,6 +68,21 @@ describe("selection presence", () => {
     expect(store.selectionsSnapshot("c-1")).toEqual([]);
   });
 
+  it("view leave clears only the owner while both sockets stay present", () => {
+    store.join("c-1", ALICE, "s-1");
+    store.join("c-1", ALICE, "s-2");
+    store.setSelection("c-1", ALICE.userId, "s-1", [items[0]]);
+    store.setSelection("c-1", ALICE.userId, "s-2", items);
+    expect(store.clearSelection("c-1", ALICE.userId, "s-1")).toBe(false);
+    expect(store.selectionsSnapshot("c-1")).toEqual([{ userId: ALICE.userId, items }]);
+    expect(store.clearSelection("c-1", ALICE.userId, "s-2")).toBe(true);
+    expect(store.clearSelection("c-1", ALICE.userId, "s-2")).toBe(false);
+    expect(store.selectionsSnapshot("c-1")).toEqual([]);
+    expect(store.snapshot("c-1")).toEqual([ALICE_SNAP]);
+    expect(store.setSelection("c-1", ALICE.userId, "s-1", items)).toBe(true);
+    expect(store.setSelection("c-1", ALICE.userId, "s-2", items)).toBe(true);
+  });
+
   it("disconnect cleanup reports only owned selections across canvases", () => {
     store.join("c-1", ALICE, "s-1");
     store.join("c-2", ALICE, "s-1");

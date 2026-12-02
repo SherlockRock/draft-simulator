@@ -42,6 +42,8 @@ export type CanvasSocketContextValue = SocketContextValue & {
     pickSync: DraftPickSync;
     pickSyncVersion: () => number;
     presenceUsers: () => PresenceUser[];
+    // Advances only after a valid snapshot admits this socket to the current canvas.
+    admissionVersion: () => number;
     // Last-known viewport of another present user, undefined when they have
     // no live canvas viewport (never broadcast, in a draft view, or cleared).
     remoteViewportOf: (userId: string) => RemoteViewport | undefined;
@@ -71,6 +73,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
     const [reconnectAttempts, setReconnectAttempts] = createSignal(0);
     const [justReconnected, setJustReconnected] = createSignal(false);
     const [pickSyncVersion, setPickSyncVersion] = createSignal(0);
+    const [admissionVersion, setAdmissionVersion] = createSignal(0);
     const pickSync = createDraftPickSync({
         changed: () => setPickSyncVersion((version) => version + 1),
         send: (request, reply) => {
@@ -224,6 +227,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             viewportTracker.handleSnapshot(parsed.users);
             lockTracker.handleSnapshot(parsed.annotationLocks);
             selectionTracker.handleSnapshot(parsed.selections);
+            setAdmissionVersion((version) => version + 1);
         };
 
         const onJoin = (data: unknown) => {
@@ -353,6 +357,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         justReconnected,
         clearReconnected,
         presenceUsers: () => presence.users,
+        admissionVersion,
         remoteViewportOf: viewportTracker.viewportOf,
         annotationLockOf: lockTracker.lockedBy,
         remoteSelections: selectionTracker.selections

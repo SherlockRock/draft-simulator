@@ -93,6 +93,9 @@ describe("selectionPresence", () => {
     expect(MAX_SELECTION_PRESENCE_ITEMS).toBe(500);
     expect(SelectionItemSchema.parse(items[0])).toEqual(items[0]);
     expect(SelectionPresenceSchema.parse(event)).toEqual({ canvasId: "c-1", items });
+    expect(SelectionPresenceSchema.parse({ canvasId: "c-1", items: [], reason: "leave" }))
+      .toEqual({ canvasId: "c-1", items: [], reason: "leave" });
+    expect(SelectionPresenceSchema.safeParse({ ...event, reason: "other" }).success).toBe(false);
     expect(SelectionPresenceEventSchema.parse(event)).toEqual(event);
     expect(SelectionPresenceEventSchema.safeParse({ canvasId: "c-1", items }).success).toBe(false);
   });
@@ -153,6 +156,39 @@ describe("selectionPresence", () => {
       canvasId: "c-1", users: [ALICE_SNAPSHOT], annotationLocks: [],
       selections: [{ userId: "u-alice", items }],
     });
+  });
+
+  it("view leave clears and broadcasts only from the owning tab, while plain deselect is user-scoped", async () => {
+    const first = await joined({ id: "s-1" });
+    const second = await joined({ id: "s-2" }, first.store);
+    await first.handlers.get("selectionPresence")(event);
+    await second.handlers.get("selectionPresence")(event);
+    first.roomEmit.mockClear();
+    second.roomEmit.mockClear();
+    const leave = { canvasId: "c-1", items: [], reason: "leave" };
+    await first.handlers.get("selectionPresence")(leave);
+    expect(first.roomEmit).not.toHaveBeenCalled();
+    expect(first.store.selectionsSnapshot("c-1")).toEqual([{ userId: "u-alice", items }]);
+    await second.handlers.get("selectionPresence")(leave);
+    expect(second.roomEmit).toHaveBeenCalledExactlyOnceWith("selectionPresence", { ...event, items: [] });
+    expect(first.store.selectionsSnapshot("c-1")).toEqual([]);
+    second.roomEmit.mockClear();
+    await second.handlers.get("selectionPresence")(leave);
+    expect(second.roomEmit).not.toHaveBeenCalled();
+    await second.handlers.get("selectionPresence")(event);
+    first.roomEmit.mockClear();
+    await first.handlers.get("selectionPresence")({ canvasId: "c-1", items: [] });
+    expect(first.roomEmit).toHaveBeenCalledExactlyOnceWith("selectionPresence", { ...event, items: [] });
+    expect(first.store.selectionsSnapshot("c-1")).toEqual([]);
+  });
+
+  it("drops a leave reason carrying non-empty items", async () => {
+    const { handlers, roomEmit, store } = await joined();
+    await handlers.get("selectionPresence")(event);
+    roomEmit.mockClear();
+    await handlers.get("selectionPresence")({ ...event, reason: "leave" });
+    expect(roomEmit).not.toHaveBeenCalled();
+    expect(store.selectionsSnapshot("c-1")).toEqual([{ userId: "u-alice", items }]);
   });
 
   it.each(["leaveCanvas", "disconnecting"])("%s clears only the socket owning the last selection", async (departure) => {

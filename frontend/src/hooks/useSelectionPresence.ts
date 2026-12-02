@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup, type Accessor } from "solid-js";
+import { createEffect, createMemo, onCleanup, untrack, type Accessor } from "solid-js";
 import type { Socket } from "socket.io-client";
 import { MAX_SELECTION_PRESENCE_ITEMS } from "@draft-sim/shared-types";
 import { presenceColor, type PresenceUser } from "../utils/presence";
@@ -9,6 +9,7 @@ export const useSelectionPresence = (deps: {
     canvasId: Accessor<string>;
     socket: Accessor<Socket | undefined>;
     connected: Accessor<boolean>;
+    admissionVersion: Accessor<number>;
     isLocalMode: Accessor<boolean>;
     items: Accessor<SelectionItem[]>;
     remoteSelections: Accessor<RemoteSelection[]>;
@@ -39,10 +40,26 @@ export const useSelectionPresence = (deps: {
                 socket.emit("selectionPresence", { canvasId, items });
             }, 100);
         });
+        createEffect(() => {
+            if (!deps.admissionVersion()) return;
+            // Transport connect can precede room admission by more than the
+            // throttle window. Republish when the server confirms the join.
+            const currentItems = untrack(
+                () => JSON.parse(membership()) as SelectionItem[]
+            );
+            if (currentItems.length === 0) return;
+            clearTimeout(timer);
+            timer = undefined;
+            socket.emit("selectionPresence", { canvasId, items: currentItems });
+        });
         onCleanup(() => {
             clearTimeout(timer);
             if (socket.connected)
-                socket.emit("selectionPresence", { canvasId, items: [] });
+                socket.emit("selectionPresence", {
+                    canvasId,
+                    items: [],
+                    reason: "leave"
+                });
         });
     });
     const remoteSelectionRects = createMemo(() => {

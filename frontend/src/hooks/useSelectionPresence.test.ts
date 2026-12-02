@@ -17,6 +17,7 @@ const setup = (local = false) =>
         disposers.push(dispose);
         const [canvasId, setCanvasId] = createSignal("canvas");
         const [connected, setConnected] = createSignal(true);
+        const [admissionVersion, setAdmissionVersion] = createSignal(0);
         const [items, setItems] = createSignal<SelectionItem[]>([]);
         const [remote, setRemote] = createSignal<RemoteSelection[]>([]);
         const socket = { connected: true, emit: vi.fn() };
@@ -24,6 +25,7 @@ const setup = (local = false) =>
             canvasId,
             socket: () => socket as unknown as Socket,
             connected,
+            admissionVersion,
             isLocalMode: () => local,
             items,
             remoteSelections: remote,
@@ -35,6 +37,7 @@ const setup = (local = false) =>
             dispose,
             setCanvasId,
             setConnected,
+            setAdmissionVersion,
             setItems,
             setRemote,
             socket,
@@ -82,7 +85,8 @@ describe("selection presence wiring", () => {
         s.setCanvasId("next");
         expect(s.socket.emit).toHaveBeenCalledWith("selectionPresence", {
             canvasId: "canvas",
-            items: []
+            items: [],
+            reason: "leave"
         });
         s.setConnected(false);
         s.setConnected(true);
@@ -95,11 +99,64 @@ describe("selection presence wiring", () => {
         s.dispose();
         expect(s.socket.emit).toHaveBeenLastCalledWith("selectionPresence", {
             canvasId: "next",
-            items: []
+            items: [],
+            reason: "leave"
         });
         s.socket.emit.mockClear();
         vi.advanceTimersByTime(1000);
         expect(s.socket.emit).not.toHaveBeenCalled();
+    });
+
+    it("resends the latest non-empty selection on delayed admission and reconnect admission", () => {
+        vi.useFakeTimers();
+        const s = setup();
+        const first: SelectionItem = { kind: "draft", id: "a" };
+        const latest: SelectionItem = { kind: "pool", id: "p" };
+        s.setItems([first]);
+        vi.advanceTimersByTime(100);
+        s.socket.emit.mockClear();
+        // The first send occurred before joinCanvas's async access check finished.
+        vi.advanceTimersByTime(500);
+        s.setAdmissionVersion(1);
+        expect(s.socket.emit).toHaveBeenCalledExactlyOnceWith("selectionPresence", {
+            canvasId: "canvas",
+            items: [first]
+        });
+        // Membership changes still use the throttle after admission.
+        s.setItems([latest]);
+        expect(s.socket.emit).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(100);
+        s.setConnected(false);
+        s.setConnected(true);
+        vi.advanceTimersByTime(100);
+        s.socket.emit.mockClear();
+        s.setAdmissionVersion(2);
+        expect(s.socket.emit).toHaveBeenCalledExactlyOnceWith("selectionPresence", {
+            canvasId: "canvas",
+            items: [latest]
+        });
+        s.setItems([]);
+        vi.advanceTimersByTime(100);
+        s.socket.emit.mockClear();
+        s.setAdmissionVersion(3);
+        expect(s.socket.emit).not.toHaveBeenCalled();
+        s.dispose();
+        s.socket.emit.mockClear();
+        s.setAdmissionVersion(4);
+        expect(s.socket.emit).not.toHaveBeenCalled();
+    });
+
+    it("publishes the latest pending selection immediately on admission without a duplicate timer send", () => {
+        vi.useFakeTimers();
+        const s = setup();
+        s.setItems([{ kind: "group", id: "latest" }]);
+        s.setAdmissionVersion(1);
+        expect(s.socket.emit).toHaveBeenCalledExactlyOnceWith("selectionPresence", {
+            canvasId: "canvas",
+            items: [{ kind: "group", id: "latest" }]
+        });
+        vi.advanceTimersByTime(100);
+        expect(s.socket.emit).toHaveBeenCalledTimes(1);
     });
 
     it("never emits locally and resolves remote rectangles, names and colours", () => {

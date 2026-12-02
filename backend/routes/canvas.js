@@ -1367,17 +1367,7 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
 
     await touchCanvasTimestamp(canvasId);
 
-    // Pool positions already converge through canvasUpdate on the single-pool
-    // PATCH path. One snapshot covers the whole mixed batch, avoiding N full
-    // snapshots and redundant per-type events. Build before acknowledging.
-    const snapshot = pools.length > 0 ? await buildCanvasSnapshot(canvasId) : null;
-
     res.status(200).json({ success: true });
-
-    if (snapshot) {
-      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
-      return;
-    }
 
     // Group events go FIRST. A mixed commit tears for one frame either way, but
     // the two tears are not the same size: under ADR-0006 a Card's world
@@ -1399,6 +1389,16 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
         positions,
         annotations,
         group: result.updatedGroup ? result.updatedGroup.toJSON() : null,
+      });
+    }
+
+    // Row-level pool events preserve collaborators' in-flight drags through
+    // the same self-drag guard as the live pool relay.
+    for (const pool of pools) {
+      socketService.emitToRoom(canvasId, "poolMoved", {
+        placementId: pool.id,
+        positionX: pool.positionX,
+        positionY: pool.positionY,
       });
     }
   } catch (error) {

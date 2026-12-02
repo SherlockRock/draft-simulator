@@ -199,8 +199,13 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
     const user = getPresenceUser(socket);
     if (!user) return;
 
-    const { items } = parsed.data;
-    if (!store.setSelection(canvasId, user.userId, socket.id, items)) return;
+    const { items, reason } = parsed.data;
+    if (reason === "leave") {
+      if (
+        items.length > 0 ||
+        !store.clearSelection(canvasId, user.userId, socket.id)
+      ) return;
+    } else if (!store.setSelection(canvasId, user.userId, socket.id, items)) return;
     socket.to(canvasId).emit("selectionPresence", {
       canvasId,
       userId: user.userId,
