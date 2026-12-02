@@ -21,8 +21,45 @@ import {
 
 const d = (id: string): SelectionItem => ({ kind: "draft", id });
 const g = (id: string): SelectionItem => ({ kind: "group", id });
+const a = (id: string): SelectionItem => ({ kind: "annotation", id });
+const p = (id: string): SelectionItem => ({ kind: "pool", id });
 
 describe("selection set operations", () => {
+    it("keeps all four namespaces distinct across select, add, toggle and equality", () => {
+        const items = [g("same"), d("same"), a("same"), p("same")];
+        const selection = addItems(selectOnly(a("same")), [...items, p("same")]);
+        expect(selectionSize(selection)).toBe(4);
+        expect(selectionItems(selection)).toEqual(items);
+        for (const item of items) {
+            expect(isItemSelected(selection, item)).toBe(true);
+            expect(selectionItems(selectOnly(item))).toEqual([item]);
+            const toggled = toggleItem(selection, item);
+            expect(isItemSelected(toggled, item)).toBe(false);
+            expect(selectionSize(toggled)).toBe(3);
+            expect(sameSelection(toggled, selection)).toBe(false);
+            expect(sameSelection(toggleItem(toggled, item), selection)).toBe(true);
+        }
+        expect(sameSelection(selectionOf([...items].reverse()), selection)).toBe(true);
+        expect(sameSelection(selectOnly(a("same")), selectOnly(p("same")))).toBe(false);
+    });
+
+    it("prunes four kinds independently and retains identity when none are missing", () => {
+        const selection = selectionOf([d("x"), g("x"), a("x"), p("x")]);
+        const yes = () => true;
+        const no = () => false;
+        expect(pruneMissing(selection, yes, yes, yes, yes)).toBe(selection);
+        expect(selectionItems(pruneMissing(selection, yes, no, no, yes))).toEqual([
+            d("x"),
+            p("x")
+        ]);
+        expect(selectionItems(pruneMissing(selection, no, yes, yes, no))).toEqual([
+            g("x"),
+            a("x")
+        ]);
+        expect(selectionSize(pruneMissing(selection, no, no, no, no))).toBe(0);
+        expect(selectionSize(selection)).toBe(4);
+        expect(pruneMissing(selection, yes, yes)).toBe(selection);
+    });
     it("selects a single item and keeps the shared empty selection empty", () => {
         const selection = selectOnly(d("a"));
         expect(selectionSize(selection)).toBe(1);
@@ -106,6 +143,19 @@ describe("selection set operations", () => {
 });
 
 describe("geometry", () => {
+    it("marquees annotations and pools on the same touching rules as drafts and groups", () => {
+        expect(
+            marqueeHits(
+                [
+                    { item: a("edge"), rect: { x: 10, y: 0, width: 5, height: 5 } },
+                    { item: p("corner"), rect: { x: 10, y: 10, width: 5, height: 5 } },
+                    { item: a("outside"), rect: { x: 11, y: 0, width: 5, height: 5 } }
+                ],
+                { x: 0, y: 0, width: 10, height: 10 }
+            )
+        ).toEqual([a("edge"), p("corner")]);
+    });
+
     it("normalizes corners in any drag direction", () => {
         expect(rectFromCorners({ x: 10, y: 10 }, { x: 0, y: 4 })).toEqual({
             x: 0,
@@ -169,6 +219,26 @@ describe("geometry", () => {
 });
 
 describe("movableRoots", () => {
+    it("drops grouped notes riding with ancestors, and pins grid, locked and edited notes", () => {
+        const selection = selectionOf([
+            g("parent"),
+            a("child"),
+            a("grid"),
+            a("locked"),
+            a("editing"),
+            a("loose"),
+            p("pool")
+        ]);
+        const result = movableRoots(
+            selection,
+            (item) => (item.id === "child" ? ["nested", "parent"] : []),
+            (item) =>
+                item.kind === "annotation" &&
+                ["grid", "locked", "editing"].includes(item.id)
+        );
+        expect(result).toEqual([g("parent"), a("loose"), p("pool")]);
+        expect(selectionSize(selection)).toBe(7);
+    });
     const parents: Record<string, string[]> = {
         child: ["parent"],
         card: ["child", "parent"]

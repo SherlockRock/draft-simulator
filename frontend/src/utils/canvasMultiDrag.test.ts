@@ -17,6 +17,8 @@ import {
 
 const d = (id: string): SelectionItem => ({ kind: "draft", id });
 const g = (id: string): SelectionItem => ({ kind: "group", id });
+const a = (id: string): SelectionItem => ({ kind: "annotation", id });
+const p = (id: string): SelectionItem => ({ kind: "pool", id });
 
 const plan: MultiDragPlan = {
     items: [
@@ -172,7 +174,9 @@ describe("payloads", () => {
         });
         expect(frameUpdate(subtreePlan, { x: 10, y: -5 }, { x: 0, y: 0 })).toEqual({
             drafts: [],
-            groups: [{ id: "group", frameDx: 10, frameDy: -5 }]
+            groups: [{ id: "group", frameDx: 10, frameDy: -5 }],
+            annotations: [],
+            pools: []
         });
         expect(commitPayload(subtreePlan, current)).toEqual({
             positions: [],
@@ -216,7 +220,9 @@ it("treats an empty plan as a no-op for every helper", () => {
     const parentOf = vi.fn(() => null);
     expect(frameUpdate(empty, { x: 10, y: 20 }, { x: 2, y: 3 })).toEqual({
         drafts: [],
-        groups: []
+        groups: [],
+        annotations: [],
+        pools: []
     });
     expect(commitPayload(empty, { draft, group })).toEqual({ positions: [], groups: [] });
     expect(relayPayload(empty, { draft, group })).toEqual({ drafts: [], groups: [] });
@@ -224,4 +230,91 @@ it("treats an empty plan as a no-op for every helper", () => {
     expect(draft).not.toHaveBeenCalled();
     expect(group).not.toHaveBeenCalled();
     expect(parentOf).not.toHaveBeenCalled();
+});
+
+describe("annotation and pool drags", () => {
+    const extendedPlan: MultiDragPlan = {
+        items: [
+            ...plan.items,
+            { item: a("note"), originX: 8, originY: -2 },
+            { item: p("placement"), originX: -100, originY: 300 }
+        ]
+    };
+    const note = { positionX: 18, positionY: -7, group_id: "parent" };
+    const pool = { positionX: -90, positionY: 295, parentId: "ignored" };
+    const lookups: MultiDragCurrent = {
+        ...current,
+        annotation: (id) => (id === "note" ? note : null),
+        pool: (id) => (id === "placement" ? pool : null)
+    };
+
+    it("writes grouped notes in stored relative coordinates and pools absolutely on every frame", () => {
+        for (const delta of [
+            { x: 10, y: -5 },
+            { x: -3, y: 12 }
+        ]) {
+            const frame = frameUpdate(extendedPlan, delta, { x: 10, y: -5 });
+            expect(frame.annotations).toEqual([
+                { id: "note", positionX: 8 + delta.x, positionY: -2 + delta.y }
+            ]);
+            expect(frame.pools).toEqual([
+                { id: "placement", positionX: -100 + delta.x, positionY: 300 + delta.y }
+            ]);
+        }
+    });
+
+    it("uses exact commit and relay keys, without copying parent or unrelated fields", () => {
+        expect(commitPayload(extendedPlan, lookups)).toEqual({
+            ...commitPayload(plan, current),
+            annotations: [{ id: "note", positionX: 18, positionY: -7 }],
+            pools: [{ id: "placement", positionX: -90, positionY: 295 }]
+        });
+        expect(relayPayload(extendedPlan, lookups)).toEqual({
+            ...relayPayload(plan, current),
+            annotations: [{ annotationId: "note", positionX: 18, positionY: -7 }],
+            pools: [{ placementId: "placement", positionX: -90, positionY: 295 }]
+        });
+    });
+
+    it("skips deleted notes and placements, and emits empty new arrays for wired callers", () => {
+        const deleted: MultiDragCurrent = {
+            ...current,
+            annotation: () => null,
+            pool: () => null
+        };
+        expect(commitPayload(extendedPlan, deleted)).toEqual({
+            ...commitPayload(plan, current),
+            annotations: [],
+            pools: []
+        });
+        expect(relayPayload(extendedPlan, deleted)).toEqual({
+            ...relayPayload(plan, current),
+            annotations: [],
+            pools: []
+        });
+    });
+
+    it("plans only independent roots and refits a note's parent once", () => {
+        const selection = selectionOf([
+            g("group"),
+            a("child"),
+            a("note"),
+            p("placement")
+        ]);
+        const result = planMultiDrag(selection, {
+            ancestorGroupIds: (item) => (item.id === "child" ? ["group"] : []),
+            isPinned: () => false,
+            originOf: (item) =>
+                item.kind === "annotation" ? { x: 8, y: -2 } : { x: 0, y: 0 }
+        });
+        expect(result.items.map(({ item }) => item)).toEqual([
+            g("group"),
+            a("note"),
+            p("placement")
+        ]);
+        expect(result.items[1]).toEqual({ item: a("note"), originX: 8, originY: -2 });
+        expect(
+            parentsToRefit(result, (item) => (item.kind === "pool" ? null : "outer"))
+        ).toEqual(["outer"]);
+    });
 });

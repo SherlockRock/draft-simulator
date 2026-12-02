@@ -1,16 +1,17 @@
 /**
- * Pure canvas selection model for cards and groups. Draft ids are `Draft.id`
- * (the card's `data-draft-id`), and group ids are the group's `id`.
- * Annotations and pools keep their own single-item selection.
+ * Pure canvas selection model for every placeable kind. Draft ids are `Draft.id`
+ * (the card's `data-draft-id`); other kinds use their group, annotation or placement id.
  */
 
-export type SelectionKind = "draft" | "group";
+export type SelectionKind = "draft" | "group" | "annotation" | "pool";
 
 export type SelectionItem = { kind: SelectionKind; id: string };
 
 export type CanvasSelection = {
     drafts: ReadonlySet<string>;
     groups: ReadonlySet<string>;
+    annotations: ReadonlySet<string>;
+    pools: ReadonlySet<string>;
 };
 
 export type WorldRect = { x: number; y: number; width: number; height: number };
@@ -19,27 +20,44 @@ export type WorldPoint = { x: number; y: number };
 
 export const EMPTY_SELECTION: CanvasSelection = {
     drafts: new Set<string>(),
-    groups: new Set<string>()
+    groups: new Set<string>(),
+    annotations: new Set<string>(),
+    pools: new Set<string>()
 };
 
+const selectionKeys = {
+    draft: "drafts",
+    group: "groups",
+    annotation: "annotations",
+    pool: "pools"
+} as const;
+
 export const selectionSize = (selection: CanvasSelection): number =>
-    selection.drafts.size + selection.groups.size;
+    selection.drafts.size +
+    selection.groups.size +
+    selection.annotations.size +
+    selection.pools.size;
 
 export const isItemSelected = (
     selection: CanvasSelection,
     item: SelectionItem
-): boolean =>
-    item.kind === "draft" ? selection.drafts.has(item.id) : selection.groups.has(item.id);
+): boolean => selection[selectionKeys[item.kind]].has(item.id);
 
-/** Groups precede drafts; insertion order within each kind is preserved. */
+/** Groups, drafts, annotations, then pools; insertion order within each is preserved. */
 export const selectionItems = (selection: CanvasSelection): SelectionItem[] => [
     ...[...selection.groups].map((id): SelectionItem => ({ kind: "group", id })),
-    ...[...selection.drafts].map((id): SelectionItem => ({ kind: "draft", id }))
+    ...[...selection.drafts].map((id): SelectionItem => ({ kind: "draft", id })),
+    ...[...selection.annotations].map(
+        (id): SelectionItem => ({ kind: "annotation", id })
+    ),
+    ...[...selection.pools].map((id): SelectionItem => ({ kind: "pool", id }))
 ];
 
 export const selectionOf = (items: readonly SelectionItem[]): CanvasSelection => ({
     drafts: new Set(items.filter((i) => i.kind === "draft").map((i) => i.id)),
-    groups: new Set(items.filter((i) => i.kind === "group").map((i) => i.id))
+    groups: new Set(items.filter((i) => i.kind === "group").map((i) => i.id)),
+    annotations: new Set(items.filter((i) => i.kind === "annotation").map((i) => i.id)),
+    pools: new Set(items.filter((i) => i.kind === "pool").map((i) => i.id))
 });
 
 export const selectOnly = (item: SelectionItem): CanvasSelection => selectionOf([item]);
@@ -60,28 +78,38 @@ export const addItems = (
     items: readonly SelectionItem[]
 ): CanvasSelection => selectionOf([...selectionItems(selection), ...items]);
 
-/** Drop deleted ids, preserving object identity when nothing was dropped. */
+/** Drop deleted ids, preserving identity. Omitted predicates retain the new kinds for R1 callers. */
 export const pruneMissing = (
     selection: CanvasSelection,
     hasDraft: (id: string) => boolean,
-    hasGroup: (id: string) => boolean
+    hasGroup: (id: string) => boolean,
+    hasAnnotation: (id: string) => boolean = () => true,
+    hasPool: (id: string) => boolean = () => true
 ): CanvasSelection => {
     const drafts = [...selection.drafts].filter(hasDraft);
     const groups = [...selection.groups].filter(hasGroup);
+    const annotations = [...selection.annotations].filter(hasAnnotation);
+    const pools = [...selection.pools].filter(hasPool);
     if (
         drafts.length === selection.drafts.size &&
-        groups.length === selection.groups.size
+        groups.length === selection.groups.size &&
+        annotations.length === selection.annotations.size &&
+        pools.length === selection.pools.size
     ) {
         return selection;
     }
-    return { drafts: new Set(drafts), groups: new Set(groups) };
+    return {
+        drafts: new Set(drafts),
+        groups: new Set(groups),
+        annotations: new Set(annotations),
+        pools: new Set(pools)
+    };
 };
 
 export const sameSelection = (a: CanvasSelection, b: CanvasSelection): boolean =>
-    a.drafts.size === b.drafts.size &&
-    a.groups.size === b.groups.size &&
-    [...a.drafts].every((id) => b.drafts.has(id)) &&
-    [...a.groups].every((id) => b.groups.has(id));
+    Object.values(selectionKeys).every(
+        (key) => a[key].size === b[key].size && [...a[key]].every((id) => b[key].has(id))
+    );
 
 /** The rect spanned by two corners, whichever way the drag went. */
 export const rectFromCorners = (a: WorldPoint, b: WorldPoint): WorldRect => ({
@@ -116,7 +144,7 @@ export const marqueeHits = (
 
 /**
  * Selected descendants ride with a selected ancestor, avoiding a double delta.
- * Pinned items (series games and direct grid members) cannot move independently;
+ * Pinned items (series games, grid members and edited/locked notes) cannot move independently;
  * their container can still move with its subtree when selected.
  */
 export const movableRoots = (
