@@ -64,3 +64,13 @@ code {
 .animate-spin-slow {
     animation: spin-slow 1.4s linear infinite;
 }
+
+/* The navigation landing ring pulses, then fades. */
+@keyframes canvas-nav-flash {
+    0%, 40% { opacity: 1; }
+    20% { opacity: 0.45; }
+    100% { opacity: 0; }
+}
+.canvas-nav-flash {
+    animation: canvas-nav-flash 1.8s ease-out forwards;
+}
