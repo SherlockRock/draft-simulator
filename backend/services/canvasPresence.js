@@ -129,7 +129,13 @@ function createPresenceStore() {
       // viewport is the user's last-known canvas viewport (slice 4): null
       // until their client first broadcasts one, preserved while any of
       // their sockets remains, gone once they fully depart.
-      entry = { user, sockets: new Set(), viewport: null, selection: null };
+      entry = {
+        user,
+        sockets: new Set(),
+        viewport: null,
+        selection: null,
+        inputFocus: null,
+      };
       users.set(user.userId, entry);
     } else {
       entry.user = user;
@@ -148,6 +154,7 @@ function createPresenceStore() {
 
   function leave(canvasId, userId, socketId) {
     clearSelection(canvasId, userId, socketId);
+    clearInputFocus(canvasId, userId, socketId);
     const indexed = socketIndex.get(socketId);
     if (indexed) {
       indexed.canvasIds.delete(canvasId);
@@ -238,6 +245,42 @@ function createPresenceStore() {
       : []);
   }
 
+  // Champion-input focus: same user scoping and owner check as selection.
+  // A user has at most one focused input; the last tab to focus wins.
+  function setInputFocus(canvasId, userId, socketId, target) {
+    const entry = canvases.get(canvasId)?.get(userId);
+    if (!entry?.sockets.has(socketId)) return false;
+    entry.inputFocus = target ? { socketId, target: { ...target } } : null;
+    return true;
+  }
+
+  function clearInputFocus(canvasId, userId, socketId) {
+    const entry = canvases.get(canvasId)?.get(userId);
+    if (!entry?.inputFocus || entry.inputFocus.socketId !== socketId) return false;
+    entry.inputFocus = null;
+    return true;
+  }
+
+  function clearInputFocusesOf(socketId) {
+    const cleared = [];
+    for (const [canvasId, users] of canvases) {
+      for (const userId of users.keys()) {
+        if (clearInputFocus(canvasId, userId, socketId)) {
+          cleared.push({ canvasId, userId });
+        }
+      }
+    }
+    return cleared;
+  }
+
+  function inputFocusesSnapshot(canvasId) {
+    const users = canvases.get(canvasId);
+    if (!users) return [];
+    return [...users].flatMap(([userId, entry]) => entry.inputFocus
+      ? [{ userId, target: { ...entry.inputFocus.target } }]
+      : []);
+  }
+
   function snapshot(canvasId) {
     const users = canvases.get(canvasId);
     if (!users) return [];
@@ -258,6 +301,10 @@ function createPresenceStore() {
     clearSelection,
     clearSelectionsOf,
     selectionsSnapshot,
+    setInputFocus,
+    clearInputFocus,
+    clearInputFocusesOf,
+    inputFocusesSnapshot,
     snapshot,
     acquireAnnotationLock,
     releaseAnnotationLock,
