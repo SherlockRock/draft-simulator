@@ -17,11 +17,13 @@ import type { CardLayout } from "../utils/canvasCardLayout";
 import { getDraftWorldPosition } from "../utils/canvasWorldPosition";
 import { cardHeight, cardWidth } from "../utils/helpers";
 import { isGridGroup } from "../utils/gridLayout";
+import type { CanvasAnnotation, CanvasPoolPlacement } from "../utils/schemas";
 import {
     commitPayload,
     frameUpdate,
     parentsToRefit,
     planMultiDrag,
+    relayPayload,
     type MultiDragCommitPayload,
     type MultiDragPlan,
     type MultiDragRelayPayload
@@ -54,6 +56,10 @@ export type SelectionScreenRect = {
 
 type SelectionDeps = {
     tree: Accessor<CanvasTree>;
+    pools: Accessor<readonly CanvasPoolPlacement[]>;
+    annotationSize: (annotation: CanvasAnnotation) => { width: number; height: number };
+    poolSize: (id: string) => { width: number; height: number } | null;
+    isAnnotationPinned: (id: string) => boolean;
     cardLayout: Accessor<CardLayout>;
     viewport: Accessor<{ x: number; y: number; zoom: number }>;
     screenToWorld: (x: number, y: number) => WorldPoint;
@@ -61,12 +67,17 @@ type SelectionDeps = {
     isConnectionMode: Accessor<boolean>;
     isLocalMode: Accessor<boolean>;
     writeDraft: (id: string, position: { positionX: number; positionY: number }) => void;
+    writeAnnotation: (
+        id: string,
+        position: { positionX: number; positionY: number }
+    ) => void;
+    writePool: (id: string, position: { positionX: number; positionY: number }) => void;
     moveGroup: (id: string, dx: number, dy: number) => void;
     commit: (payload: MultiDragCommitPayload) => void;
     resyncGroupSize: (id: string) => void;
     // Rollbacks must bypass the frame throttle so observers cannot miss cancellation.
     emitSelectionMove: (payload: MultiDragRelayPayload, immediate?: boolean) => void;
-    onSelect: () => void;
+    onSelect?: () => void;
     onFirstMarquee: () => void;
 };
 
@@ -101,14 +112,24 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
     );
     const draft = (id: string) => draftsById().get(id);
     const group = (id: string) => groupsById().get(id);
+    const annotationsById = createMemo(
+        () => new Map(deps.tree().annotations.map((a) => [a.id, a]))
+    );
+    const poolsById = createMemo(() => new Map(deps.pools().map((p) => [p.id, p])));
+    const annotation = (id: string) => annotationsById().get(id);
+    const pool = (id: string) => poolsById().get(id);
     const selection = createMemo(() => {
         if (deps.isConnectionMode()) return EMPTY_SELECTION;
         const drafts = draftsById();
         const groups = groupsById();
+        const annotations = annotationsById();
+        const pools = poolsById();
         return pruneMissing(
             rawSelection(),
             (id) => drafts.has(id),
-            (id) => groups.has(id)
+            (id) => groups.has(id),
+            (id) => annotations.has(id),
+            (id) => pools.has(id)
         );
     });
     // Persist pruning so a later reuse of a deleted id cannot revive selection.
@@ -122,19 +143,40 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
     });
     const setSelection = (next: CanvasSelection) => {
         if (deps.isConnectionMode()) return;
-        if (selectionSize(next)) deps.onSelect();
+        if (selectionSize(next)) deps.onSelect?.();
         setRawSelection(next);
     };
     const clearSelection = () => setRawSelection(EMPTY_SELECTION);
     const parentOf = (item: SelectionItem): string | null =>
         item.kind === "draft"
             ? (draft(item.id)?.group_id ?? null)
-            : (group(item.id)?.parent_group_id ?? null);
+            : item.kind === "annotation"
+              ? (annotation(item.id)?.group_id ?? null)
+              : item.kind === "group"
+                ? (group(item.id)?.parent_group_id ?? null)
+                : null;
     const originOf = (item: SelectionItem): WorldPoint | null => {
-        const row = item.kind === "draft" ? draft(item.id) : group(item.id);
+        const row = current[item.kind](item.id);
         return row ? { x: row.positionX, y: row.positionY } : null;
     };
     const itemWorldRect = (item: SelectionItem): WorldRect | null => {
+        if (item.kind === "annotation") {
+            const row = annotation(item.id);
+            if (!row) return null;
+            const parent = row.group_id ? group(row.group_id) : undefined;
+            const { width, height } = deps.annotationSize(row);
+            return {
+                x: row.positionX + (parent?.positionX ?? 0),
+                y: row.positionY + (parent?.positionY ?? 0),
+                width,
+                height
+            };
+        }
+        if (item.kind === "pool") {
+            const row = pool(item.id);
+            const size = deps.poolSize(item.id);
+            return row && size ? { x: row.positionX, y: row.positionY, ...size } : null;
+        }
         if (item.kind === "draft") {
             const row = draft(item.id);
             if (!row) return null;
@@ -197,11 +239,13 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
     });
     const current = {
         draft: (id: string) => draft(id) ?? null,
-        group: (id: string) => group(id) ?? null
+        group: (id: string) => group(id) ?? null,
+        annotation: (id: string) => annotation(id) ?? null,
+        pool: (id: string) => pool(id) ?? null
     };
     const handleSelectPress = (item: SelectionItem, e: MouseEvent): boolean => {
         if (e.button !== 0 || deps.isConnectionMode()) return false;
-        deps.onSelect();
+        deps.onSelect?.();
         const selected = selection();
         if (e.shiftKey) {
             e.preventDefault();
@@ -232,6 +276,7 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
                 const parent = parentId ? group(parentId) : undefined;
                 return (
                     !deps.canEdit() ||
+                    (root.kind === "annotation" && deps.isAnnotationPinned(root.id)) ||
                     (!!parent &&
                         (isGridGroup(parent) ||
                             (root.kind === "draft" && parent.type === "series")))
@@ -251,7 +296,7 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
     const startMarquee = (e: MouseEvent) => {
         if (e.button !== 0 || deps.isConnectionMode()) return;
         e.preventDefault();
-        deps.onSelect();
+        deps.onSelect?.();
         const target = e.target instanceof Element ? e.target : null;
         const world = deps.screenToWorld(e.clientX, e.clientY);
         setMarquee({
@@ -284,7 +329,13 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
                 ).map((g): SelectionItem => ({ kind: "group", id: g.id })),
                 ...tree.drafts
                     .filter((d) => (d.group_id ?? null) === mq.scopeGroupId)
-                    .map((d): SelectionItem => ({ kind: "draft", id: d.Draft.id }))
+                    .map((d): SelectionItem => ({ kind: "draft", id: d.Draft.id })),
+                ...tree.annotations
+                    .filter((a) => (a.group_id ?? null) === mq.scopeGroupId)
+                    .map((a): SelectionItem => ({ kind: "annotation", id: a.id })),
+                ...(mq.scopeGroupId === null
+                    ? deps.pools().map((p): SelectionItem => ({ kind: "pool", id: p.id }))
+                    : [])
             ];
             for (const item of scoped) {
                 const rect = itemWorldRect(item);
@@ -313,7 +364,6 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         const world = deps.screenToWorld(e.clientX, e.clientY);
         const delta = { x: world.x - md.startWorld.x, y: world.y - md.startWorld.y };
         const frame = frameUpdate(md.plan, delta, md.applied);
-        const payload: MultiDragRelayPayload = { drafts: [], groups: [] };
         batch(() => {
             for (const row of frame.drafts)
                 if (draft(row.id)) {
@@ -321,26 +371,18 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
                         positionX: row.positionX,
                         positionY: row.positionY
                     });
-                    payload.drafts.push({
-                        draftId: row.id,
-                        positionX: row.positionX,
-                        positionY: row.positionY
-                    });
                 }
             for (const row of frame.groups) {
                 const stored = group(row.id);
                 if (!stored) continue;
-                payload.groups.push({
-                    groupId: row.id,
-                    positionX: stored.positionX + row.frameDx,
-                    positionY: stored.positionY + row.frameDy
-                });
                 deps.moveGroup(row.id, row.frameDx, row.frameDy);
             }
+            for (const row of frame.annotations)
+                if (annotation(row.id)) deps.writeAnnotation(row.id, row);
+            for (const row of frame.pools) if (pool(row.id)) deps.writePool(row.id, row);
             setMultiDrag({ ...md, applied: delta, moved: true });
         });
-        if (!deps.isLocalMode() && (payload.drafts.length || payload.groups.length))
-            deps.emitSelectionMove(payload);
+        if (!deps.isLocalMode()) deps.emitSelectionMove(relayPayload(md.plan, current));
         return true;
     };
     const finishGesture = (shiftKey = false): boolean => {
@@ -356,7 +398,12 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         if (!md.moved) setSelection(selectOnly(md.pressed));
         else if (deps.canEdit()) {
             const payload = commitPayload(md.plan, current);
-            if (payload.positions.length || payload.groups.length) {
+            if (
+                payload.positions.length ||
+                payload.groups.length ||
+                payload.annotations?.length ||
+                payload.pools?.length
+            ) {
                 deps.commit(payload);
                 for (const id of parentsToRefit(md.plan, parentOf))
                     deps.resyncGroupSize(id);
@@ -372,7 +419,6 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
     const cancelGesture = () => {
         const mq = marquee();
         const md = multiDrag();
-        const payload: MultiDragRelayPayload = { drafts: [], groups: [] };
         batch(() => {
             if (mq) setSelection(mq.base);
             if (md?.moved) {
@@ -382,15 +428,15 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
                             positionX: originX,
                             positionY: originY
                         });
-                        payload.drafts.push({
-                            draftId: item.id,
+                    } else if (item.kind === "group" && group(item.id)) {
+                        deps.moveGroup(item.id, -md.applied.x, -md.applied.y);
+                    } else if (item.kind === "annotation" && annotation(item.id)) {
+                        deps.writeAnnotation(item.id, {
                             positionX: originX,
                             positionY: originY
                         });
-                    } else if (item.kind === "group" && group(item.id)) {
-                        deps.moveGroup(item.id, -md.applied.x, -md.applied.y);
-                        payload.groups.push({
-                            groupId: item.id,
+                    } else if (item.kind === "pool" && pool(item.id)) {
+                        deps.writePool(item.id, {
                             positionX: originX,
                             positionY: originY
                         });
@@ -400,12 +446,8 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
             setMarquee(null);
             setMultiDrag(null);
         });
-        if (
-            deps.canEdit() &&
-            !deps.isLocalMode() &&
-            (payload.drafts.length || payload.groups.length)
-        )
-            deps.emitSelectionMove(payload, true);
+        if (deps.canEdit() && !deps.isLocalMode() && md?.moved && md.plan.items.length)
+            deps.emitSelectionMove(relayPayload(md.plan, current), true);
     };
     const isDragging = (item: SelectionItem): boolean => {
         const state = multiDrag();
@@ -421,6 +463,7 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         selectionItems: items,
         selectionWorldBounds,
         selectionScreenBounds,
+        worldRectOf: itemWorldRect,
         isGestureActive,
         setSelection,
         clearSelection,

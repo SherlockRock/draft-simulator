@@ -1,24 +1,9 @@
 import { createStore, produce } from "solid-js/store";
 import { z } from "zod";
+import { SelectionPresenceEventSchema } from "@draft-sim/shared-types";
 import { presenceLeaveSchema } from "./presence";
 
-// Local wire schema until shared-types gains the canonical SelectionPresenceEventSchema;
-// the controller will reconcile the two when the backend and frontend tasks meet.
-const selectionItemsSchema = z
-    .array(
-        z.object({
-            kind: z.enum(["draft", "group", "annotation", "pool"]),
-            id: z.string().min(1)
-        })
-    )
-    .max(500);
-const remoteSelectionSchema = z.object({
-    userId: z.string().min(1),
-    items: selectionItemsSchema
-});
-const selectionPresenceEventSchema = remoteSelectionSchema.extend({
-    canvasId: z.string().min(1)
-});
+const remoteSelectionSchema = SelectionPresenceEventSchema.omit({ canvasId: true });
 const selectionSnapshotSchema = z.array(remoteSelectionSchema);
 
 export type RemoteSelection = z.infer<typeof remoteSelectionSchema>;
@@ -46,7 +31,7 @@ export function createRemoteSelectionTracker(selfId: () => string | undefined) {
         },
 
         handleSelectionPresence(rawData: unknown, canvasId: string) {
-            const result = selectionPresenceEventSchema.safeParse(rawData);
+            const result = SelectionPresenceEventSchema.safeParse(rawData);
             if (!result.success || result.data.canvasId !== canvasId) return;
             const { userId, items } = result.data;
             if (userId === selfId()) return;

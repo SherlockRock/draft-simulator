@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SelectionPresenceEventSchema } from "@draft-sim/shared-types";
 
 export const presenceUserSchema = z.object({
     userId: z.string(),
@@ -34,7 +35,12 @@ export const presenceSnapshotSchema = z.object({
     // Like the per-user viewport above, one malformed lock must not be able
     // to drop presence for everyone: clients validate the whole snapshot at
     // once, so the lock collection degrades to empty instead.
-    annotationLocks: z.array(annotationLockSchema).catch([])
+    annotationLocks: z.array(annotationLockSchema).catch([]),
+    selections: z
+        .array(SelectionPresenceEventSchema.omit({ canvasId: true }))
+        .optional()
+        .default([])
+        .catch([])
 });
 
 export const presenceJoinSchema = z.object({

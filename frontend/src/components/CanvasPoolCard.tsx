@@ -1,4 +1,13 @@
-import { Component, For, Show, createMemo, createSignal } from "solid-js";
+import {
+    Component,
+    For,
+    Show,
+    createMemo,
+    createSignal,
+    onMount,
+    onCleanup
+} from "solid-js";
+import { scaledStrokePx } from "../utils/viewport";
 import { Pencil } from "lucide-solid";
 import type { CanvasPoolPlacement, Role } from "../utils/schemas";
 import { ROLES, ROLE_LABELS } from "../utils/championRoles";
@@ -13,9 +22,8 @@ import {
 } from "../utils/poolCard";
 
 type CanvasPoolCardProps = {
-    // No `zoom` prop on purpose: the card is pure world-space (§7) with no
-    // screen-constant chrome or LOD in v1 — an unread prop is an
-    // unimplemented branch, not future-proofing.
+    zoom?: () => number;
+    onMeasure?: (id: string, element: HTMLDivElement) => () => void;
     placement: CanvasPoolPlacement;
     canEdit: () => boolean;
     isSelected: () => boolean;
@@ -185,6 +193,11 @@ const DropCaret: Component = () => (
 );
 
 export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
+    let element!: HTMLDivElement;
+    onMount(() => {
+        const stop = props.onMeasure?.(props.placement.id, element);
+        if (stop) onCleanup(stop);
+    });
     const championById = createMemo(() => {
         const byId = new Map<string, { name: string; img: string }>();
         for (const c of championCatalog) byId.set(c.id, { name: c.name, img: c.img });
@@ -197,17 +210,20 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
 
     return (
         <div
+            ref={element}
             class="canvas-pool-card absolute rounded-lg border bg-darius-card shadow-lg"
             data-pool-id={props.placement.id}
             classList={{
                 "border-darius-border": !props.isSelected(),
-                "border-darius-purple-bright ring-2 ring-darius-purple-bright/40":
-                    props.isSelected()
+                "border-darius-purple-bright": props.isSelected()
             }}
             style={{
                 left: `${props.placement.positionX}px`,
                 top: `${props.placement.positionY}px`,
-                width: `${POOL_CARD_WIDTH}px`
+                width: `${POOL_CARD_WIDTH}px`,
+                "outline-style": props.isSelected() ? "solid" : undefined,
+                "outline-color": "rgb(155 80 192)",
+                "outline-width": `${scaledStrokePx(4, props.zoom?.() ?? 1)}px`
             }}
             onMouseDown={(e) => props.onMouseDown(e, props.placement)}
         >

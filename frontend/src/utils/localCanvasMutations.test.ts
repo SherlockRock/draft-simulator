@@ -370,6 +370,34 @@ describe("isLocalCanvasEmpty", () => {
 });
 
 describe("local pools", () => {
+    it("commits pools with the other placeable kinds in one position batch", () => {
+        const { placement } = localCreatePool({ positionX: 10, positionY: 20 });
+        const { annotation } = localCreateAnnotation({
+            positionX: 10,
+            positionY: 20,
+            width: 380,
+            height: 120,
+            group_id: null
+        });
+        localUpdateDraftPositions({
+            positions: [],
+            annotations: [{ id: annotation.id, positionX: 40, positionY: 50 }],
+            pools: [{ id: placement.id, positionX: 60, positionY: 70 }]
+        });
+        const canvas = getLocalCanvas();
+        expect(canvas?.pools[0]).toMatchObject({
+            id: placement.id,
+            positionX: 60,
+            positionY: 70,
+            Pool: placement.Pool
+        });
+        expect(canvas?.annotations[0]).toMatchObject({
+            id: annotation.id,
+            positionX: 40,
+            positionY: 50,
+            group_id: null
+        });
+    });
     it("creates one with the server's defaults", () => {
         const { placement } = localCreatePool({ positionX: 10, positionY: 20 });
 

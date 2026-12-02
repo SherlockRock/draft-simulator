@@ -5,7 +5,13 @@ import { createStore } from "solid-js/store";
 import { useCanvasSelection } from "./useCanvasSelection";
 import { selectionOf } from "../utils/canvasSelection";
 import { subtreeMoveWrites } from "../utils/groupSubtreeMove";
-import type { CanvasDraft, CanvasGroup } from "../utils/schemas";
+import type {
+    CanvasAnnotation,
+    CanvasPoolPlacement,
+    CanvasDraft,
+    CanvasGroup
+} from "../utils/schemas";
+import { CanvasPoolPlacementSchema } from "@draft-sim/shared-types";
 
 const card = (id: string, parent: string | null = null): CanvasDraft => ({
     draft_id: `placement-${id}`,
@@ -38,6 +44,34 @@ const mouse = (x = 0, y = 0, shiftKey = false) =>
     });
 const draftItem = (id: string) => ({ kind: "draft" as const, id });
 const groupItem = (id: string) => ({ kind: "group" as const, id });
+const noteItem = (id: string) => ({ kind: "annotation" as const, id });
+const poolItem = (id: string) => ({ kind: "pool" as const, id });
+const note = (id: string, parent: string | null = null): CanvasAnnotation => ({
+    id,
+    canvas_id: "canvas",
+    group_id: parent,
+    positionX: 10,
+    positionY: 20,
+    width: 380,
+    height: 120,
+    text: "",
+    color: "slate",
+    fontSize: "md"
+});
+const pool = (id: string): CanvasPoolPlacement =>
+    CanvasPoolPlacementSchema.parse({
+        id,
+        canvas_id: "canvas",
+        pool_id: id,
+        positionX: 10,
+        positionY: 20,
+        Pool: {
+            id: "5d68a407-7c26-4e65-9ac9-93c164325e69",
+            name: id,
+            champions: { top: [], jungle: [], mid: [], adc: [], support: [] },
+            version: 0
+        }
+    });
 const disposers: (() => void)[] = [];
 afterEach(() => {
     for (const dispose of disposers.splice(0)) dispose();
@@ -45,16 +79,39 @@ afterEach(() => {
 
 const setup = (
     initialDrafts = [card("a"), card("b")],
-    initialGroups: CanvasGroup[] = []
+    initialGroups: CanvasGroup[] = [],
+    initialAnnotations: CanvasAnnotation[] = [],
+    initialPools: CanvasPoolPlacement[] = []
 ) =>
     createRoot((dispose) => {
         disposers.push(dispose);
         const [drafts, setDrafts] = createStore(initialDrafts);
         const [groups, setGroups] = createStore(initialGroups);
+        const [annotations, setAnnotations] = createStore(initialAnnotations);
+        const [pools, setPools] = createStore(initialPools);
+        const [pinnedNotes, setPinnedNotes] = createSignal<string[]>([]);
         const [canEdit, setCanEdit] = createSignal(true);
         const [connection, setConnection] = createSignal(false);
         const [local, setLocal] = createSignal(false);
-        const tree = () => ({ drafts, groups, annotations: [] });
+        const tree = () => ({ drafts, groups, annotations });
+        const annotationSize = vi.fn((a: CanvasAnnotation) => ({
+            width: a.width,
+            height: a.height
+        }));
+        const writeAnnotation = vi.fn(
+            (id: string, p: { positionX: number; positionY: number }) =>
+                setAnnotations((a) => a.id === id, {
+                    positionX: p.positionX,
+                    positionY: p.positionY
+                })
+        );
+        const writePool = vi.fn(
+            (id: string, p: { positionX: number; positionY: number }) =>
+                setPools((a) => a.id === id, {
+                    positionX: p.positionX,
+                    positionY: p.positionY
+                })
+        );
         const writeDraft = vi.fn(
             (id: string, position: { positionX: number; positionY: number }) =>
                 setDrafts((d) => d.Draft.id === id, {
@@ -74,6 +131,12 @@ const setup = (
         const cardLayout = vi.fn(() => "wide" as const);
         const hook = useCanvasSelection({
             tree,
+            pools: () => pools,
+            annotationSize,
+            poolSize: () => ({ width: 440, height: 400 }),
+            isAnnotationPinned: (id) => pinnedNotes().includes(id),
+            writeAnnotation,
+            writePool,
             cardLayout,
             viewport: () => ({ x: 5, y: 10, zoom: 2 }),
             screenToWorld: (x, y) => ({ x: x / 2 + 5, y: y / 2 + 10 }),
@@ -92,6 +155,14 @@ const setup = (
             hook,
             drafts,
             groups,
+            annotations,
+            pools,
+            setAnnotations,
+            setPools,
+            setPinnedNotes,
+            annotationSize,
+            writeAnnotation,
+            writePool,
             setDrafts,
             setGroups,
             setCanEdit,
@@ -109,6 +180,124 @@ const setup = (
     });
 
 describe("useCanvasSelection", () => {
+    it("selects all four kinds, preserves single-drag fallback and prunes notes/pools", () => {
+        const s = setup(undefined, [], [note("note")], [pool("pool")]);
+        expect(s.hook.handleSelectPress(noteItem("note"), mouse())).toBe(false);
+        expect(s.hook.handleSelectPress(noteItem("note"), mouse())).toBe(false);
+        s.hook.handleSelectPress(poolItem("pool"), mouse(0, 0, true));
+        expect(s.hook.selectionItems()).toEqual([noteItem("note"), poolItem("pool")]);
+        s.hook.handleSelectPress(noteItem("note"), mouse());
+        s.hook.onMouseUp(mouse());
+        expect(s.hook.selectionItems()).toEqual([noteItem("note")]);
+        s.hook.setSelection(selectionOf([noteItem("note"), poolItem("pool")]));
+        s.setAnnotations([]);
+        s.setPools([]);
+        expect(s.hook.selectionItems()).toEqual([]);
+        s.setAnnotations([note("note")]);
+        s.setPools([pool("pool")]);
+        expect(s.hook.selectionItems()).toEqual([]);
+    });
+
+    it("uses snapped note dimensions and measured pool dimensions with scoped marquees", () => {
+        const s = setup(
+            [],
+            [group("parent")],
+            [note("root"), note("child", "parent")],
+            [pool("pool")]
+        );
+        s.annotationSize.mockReturnValue({ width: 700, height: 860 });
+        expect(s.hook.worldRectOf(noteItem("child"))).toEqual({
+            x: 110,
+            y: 220,
+            width: 700,
+            height: 860
+        });
+        expect(s.hook.worldRectOf(poolItem("pool"))).toEqual({
+            x: 10,
+            y: 20,
+            width: 440,
+            height: 400
+        });
+        expect(s.hook.worldRectOf(noteItem("deleted"))).toBeNull();
+        s.hook.startMarquee(mouse(0, 0));
+        s.hook.onMouseMove(mouse(40, 40));
+        expect(s.hook.selectionItems()).toEqual([noteItem("root"), poolItem("pool")]);
+        s.hook.onMouseUp(mouse());
+        const body = document.createElement("div");
+        body.dataset.groupId = "parent";
+        body.addEventListener("mousedown", s.hook.startMarquee);
+        body.dispatchEvent(mouse(210, 420));
+        s.hook.onMouseMove(mouse(220, 430));
+        expect(s.hook.selectionItems()).toEqual([noteItem("child")]);
+    });
+
+    it("moves all four kinds in one commit without regrouping and restores notes/pools on cancel", () => {
+        const s = setup(
+            [card("a")],
+            [group("g"), group("parent")],
+            [note("n", "parent")],
+            [pool("p")]
+        );
+        s.hook.setSelection(
+            selectionOf([draftItem("a"), groupItem("g"), noteItem("n"), poolItem("p")])
+        );
+        s.hook.handleSelectPress(poolItem("p"), mouse());
+        s.hook.onMouseMove(mouse(20, 40));
+        expect(s.emitSelectionMove.mock.lastCall?.[0]).toEqual({
+            drafts: [{ draftId: "a", positionX: 20, positionY: 40 }],
+            groups: [{ groupId: "g", positionX: 110, positionY: 220 }],
+            annotations: [{ annotationId: "n", positionX: 20, positionY: 40 }],
+            pools: [{ placementId: "p", positionX: 20, positionY: 40 }]
+        });
+        s.hook.onMouseUp(mouse());
+        expect(s.commit).toHaveBeenCalledExactlyOnceWith({
+            positions: [{ draft_id: "placement-a", positionX: 20, positionY: 40 }],
+            groups: [{ id: "g", positionX: 110, positionY: 220 }],
+            annotations: [{ id: "n", positionX: 20, positionY: 40 }],
+            pools: [{ id: "p", positionX: 20, positionY: 40 }]
+        });
+        expect(s.annotations[0].group_id).toBe("parent");
+        expect(s.resyncGroupSize).toHaveBeenCalledExactlyOnceWith("parent");
+        s.hook.handleSelectPress(noteItem("n"), mouse());
+        s.hook.onMouseMove(mouse(20, 40));
+        s.hook.cancelGesture();
+        expect(s.annotations[0].positionX).toBe(20);
+        expect(s.pools[0].positionY).toBe(40);
+        expect(s.emitSelectionMove.mock.lastCall?.[1]).toBe(true);
+        expect(s.hook.onMouseUp(mouse())).toBe(false);
+        expect(s.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it("pins grid, remotely locked and locally edited notes only during multi-drag", () => {
+        const grid = group("grid");
+        grid.metadata.layout = "grid";
+        const s = setup(
+            [],
+            [grid],
+            [note("grid-note", "grid"), note("locked"), note("editing"), note("free")],
+            [pool("p")]
+        );
+        s.setPinnedNotes(["locked", "editing"]);
+        s.hook.setSelection(
+            selectionOf([...s.annotations.map((a) => noteItem(a.id)), poolItem("p")])
+        );
+        s.hook.handleSelectPress(noteItem("locked"), mouse());
+        s.hook.onMouseMove(mouse(20, 40));
+        s.hook.onMouseUp(mouse());
+        expect(s.writeAnnotation).toHaveBeenCalledTimes(1);
+        expect(s.writeAnnotation.mock.calls[0][0]).toBe("free");
+        s.hook.clearSelection();
+        expect(s.hook.handleSelectPress(noteItem("locked"), mouse())).toBe(false);
+        s.setCanEdit(false);
+        expect(s.hook.handleSelectPress(poolItem("p"), mouse())).toBe(true);
+        s.hook.handleSelectPress(noteItem("free"), mouse(0, 0, true));
+        s.hook.handleSelectPress(poolItem("p"), mouse());
+        s.hook.onMouseMove(mouse(40, 80));
+        s.hook.onMouseUp(mouse());
+        expect(s.commit).toHaveBeenCalledTimes(1);
+        expect(s.writePool).toHaveBeenCalledTimes(1);
+    });
+
     it("selects, toggles, narrows on release and prunes deleted ids permanently", () => {
         const s = setup();
         expect(s.hook.handleSelectPress(draftItem("a"), mouse())).toBe(false);
@@ -197,12 +386,16 @@ describe("useCanvasSelection", () => {
         ]);
         expect(s.emitSelectionMove).toHaveBeenLastCalledWith({
             drafts: [{ draftId: "a", positionX: 20, positionY: 40 }],
-            groups: [{ groupId: "moving", positionX: 110, positionY: 220 }]
+            groups: [{ groupId: "moving", positionX: 110, positionY: 220 }],
+            annotations: [],
+            pools: []
         });
         s.hook.onMouseUp(mouse(20, 40));
         expect(s.commit).toHaveBeenCalledExactlyOnceWith({
             positions: [{ draft_id: "placement-a", positionX: 20, positionY: 40 }],
-            groups: [{ id: "moving", positionX: 110, positionY: 220 }]
+            groups: [{ id: "moving", positionX: 110, positionY: 220 }],
+            annotations: [],
+            pools: []
         });
         expect(s.resyncGroupSize).toHaveBeenCalledExactlyOnceWith("parent");
         expect(s.hook.isDragging(draftItem("a"))).toBe(false);
@@ -307,7 +500,9 @@ describe("useCanvasSelection", () => {
                     { draft_id: "placement-a", positionX: 20, positionY: 40 },
                     { draft_id: "placement-b", positionX: 20, positionY: 40 }
                 ],
-                groups: []
+                groups: [],
+                annotations: [],
+                pools: []
             });
             expect(s.resyncGroupSize).toHaveBeenCalledExactlyOnceWith("parent");
             expect(s.hook.isGestureActive()).toBe(false);
@@ -356,7 +551,9 @@ describe("useCanvasSelection", () => {
                 positionX: 30,
                 positionY: 60
             })),
-            groups: []
+            groups: [],
+            annotations: [],
+            pools: []
         });
         expect(s.hook.selectionScreenBounds()).toBeNull();
         expect(s.cardLayout).not.toHaveBeenCalled();
@@ -367,7 +564,9 @@ describe("useCanvasSelection", () => {
                 positionX: 30,
                 positionY: 60
             })),
-            groups: []
+            groups: [],
+            annotations: [],
+            pools: []
         });
         expect(s.hook.selectionWorldBounds()).toMatchObject({ x: 30, y: 60 });
         expect(s.hook.selectionScreenBounds()).toMatchObject({ left: 50, top: 100 });
@@ -426,7 +625,9 @@ describe("useCanvasSelection", () => {
         expect(s.emitSelectionMove).toHaveBeenCalledExactlyOnceWith(
             {
                 drafts: [{ draftId: "a", positionX: 10, positionY: 20 }],
-                groups: [{ groupId: "moving", positionX: 100, positionY: 200 }]
+                groups: [{ groupId: "moving", positionX: 100, positionY: 200 }],
+                annotations: [],
+                pools: []
             },
             true
         );

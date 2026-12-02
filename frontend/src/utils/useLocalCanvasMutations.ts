@@ -794,6 +794,7 @@ export const localUpdateDraftGroup = (data: {
 export const localUpdateDraftPositions = (data: {
     positions: DraftPositionUpdate[];
     annotations?: AnnotationPositionUpdate[];
+    pools?: { id: string; positionX: number; positionY: number }[];
     /**
      * Group rows to move and/or reparent, absolute world (ADR-0006).
      *
@@ -853,6 +854,12 @@ export const localUpdateDraftPositions = (data: {
             annotation.positionX = entry.positionX;
             annotation.positionY = entry.positionY;
             if (entry.group_id !== undefined) annotation.group_id = entry.group_id;
+        }
+        for (const entry of data.pools ?? []) {
+            const pool = canvas.pools.find((item) => item.id === entry.id);
+            if (!pool) continue;
+            pool.positionX = entry.positionX;
+            pool.positionY = entry.positionY;
         }
         if (data.group) {
             const group = canvas.groups.find((g) => g.id === data.group?.id);
