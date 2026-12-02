@@ -56,6 +56,8 @@ const initialViewport = { x: 0, y: 0, zoom: 0.5 };
 
 function setup(people: MinimapPerson[] = []) {
     const [viewport, setViewport] = createSignal(initialViewport);
+    const [currentItems, setItems] = createSignal(items);
+    const [currentPeople, setPeople] = createSignal(people);
     let itemReads = 0;
     const onPan = vi.fn(setViewport);
     const onPanEnd = vi.fn();
@@ -66,9 +68,9 @@ function setup(people: MinimapPerson[] = []) {
         <CanvasMinimap
             items={() => {
                 itemReads++;
-                return items;
+                return currentItems();
             }}
-            people={() => people}
+            people={currentPeople}
             viewport={viewport}
             container={() => containerSize}
             onPan={onPan}
@@ -97,6 +99,8 @@ function setup(people: MinimapPerson[] = []) {
         svg,
         pointer,
         setViewport,
+        setItems,
+        setPeople,
         reads: () => itemReads,
         onPan,
         onPanEnd,
@@ -122,6 +126,43 @@ describe("CanvasMinimap", () => {
         expect(view.svg.querySelectorAll("rect")[2]).toBe(block);
         expect(rects[3].getAttribute("x")).not.toBe(ownX);
         expect(view.svg.getAttribute("height")).toBe(String(frame.height));
+    });
+
+    it("reuses group, draft and people rects when their objects are replaced", () => {
+        const person: MinimapPerson = {
+            id: "coach",
+            name: "Coach",
+            color: "#123456",
+            viewport: { x: 0, y: 0, zoom: 1 },
+            live: true,
+            note: "here now"
+        };
+        const view = setup([person]);
+        const rects = Array.from(view.svg.querySelectorAll("rect"));
+        const originalXs = rects.map((rect) => rect.getAttribute("x"));
+        view.setItems(
+            items.map((item) => ({
+                ...item,
+                bounds: {
+                    ...item.bounds,
+                    x: item.bounds.x + (item.kind === "draft" ? 100 : 0),
+                    width: item.bounds.width + (item.id === "group" ? 100 : 0)
+                }
+            }))
+        );
+        view.setPeople([{ ...person, viewport: { ...person.viewport, x: 100 } }]);
+        const updatedRects = view.svg.querySelectorAll("rect");
+        expect(updatedRects).toHaveLength(rects.length);
+        for (const [index, rect] of rects.entries()) {
+            expect(rect.isConnected).toBe(true);
+            expect(updatedRects[index]).toBe(rect);
+            expect(rect.getAttribute("x")).not.toBe(originalXs[index]);
+        }
+        const personRect = rects[3];
+        const personX = personRect.getAttribute("x");
+        view.setPeople([{ ...person, viewport: { ...person.viewport, x: 200 } }]);
+        expect(view.svg.querySelectorAll("rect")[3]).toBe(personRect);
+        expect(personRect.getAttribute("x")).not.toBe(personX);
     });
 
     it("hits minimum-sized drafts before the deepest group for hover and click", () => {

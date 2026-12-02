@@ -5,6 +5,7 @@ import {
     createMemo,
     createSignal,
     createUniqueId,
+    on,
     onCleanup,
     onMount,
     untrack,
@@ -59,10 +60,7 @@ export const CanvasGoToPalette = (props: CanvasGoToPaletteProps) => {
     });
     const flat = createMemo(() => indexedSections().flatMap((section) => section.rows));
     const activeIndex = () => (selected() < flat().length ? selected() : -1);
-    createEffect(() => {
-        flat();
-        setSelected(-1);
-    });
+    createEffect(on(query, () => setSelected(-1), { defer: true }));
 
     const cancel = () => props.onCancel(moved ? origin : null);
     const select = (index: number) => {

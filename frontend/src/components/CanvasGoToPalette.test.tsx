@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { CanvasGoToPalette } from "./CanvasGoToPalette";
 import type { NavItem } from "../utils/canvasNav";
 
@@ -36,6 +37,12 @@ const game = item("Game 1", {
 const origin = { x: 900, y: 800, zoom: 0.5 };
 
 const setup = (leadingSections?: { title: string; rows: NavItem[] }[]) => {
+    const [items, setItems] = createSignal([
+        beta,
+        game,
+        alpha,
+        item("Nested", { depth: 1 })
+    ]);
     const onPreview = vi.fn();
     const onHover = vi.fn();
     const onCommit = vi.fn();
@@ -43,7 +50,7 @@ const setup = (leadingSections?: { title: string; rows: NavItem[] }[]) => {
     const currentViewport = { ...origin };
     const view = render(() => (
         <CanvasGoToPalette
-            items={() => [beta, game, alpha, item("Nested", { depth: 1 })]}
+            items={items}
             viewport={() => currentViewport}
             onPreview={onPreview}
             onHover={onHover}
@@ -59,6 +66,7 @@ const setup = (leadingSections?: { title: string; rows: NavItem[] }[]) => {
         ...view,
         input,
         key,
+        setItems,
         onPreview,
         onHover,
         onCommit,
@@ -97,6 +105,26 @@ describe("CanvasGoToPalette", () => {
         view.currentViewport.x = 5000;
         view.key("Escape");
         expect(view.onCancel).toHaveBeenCalledWith(origin);
+    });
+
+    it("keeps selection when items are replaced and resets it when typing", () => {
+        const view = setup();
+        view.key("ArrowDown");
+        const activeId = view.input.getAttribute("aria-activedescendant");
+        expect(activeId).toBe(view.getAllByRole("option")[0].id);
+        view.setItems((items) =>
+            items.map((row) => ({
+                ...row,
+                bounds: { ...row.bounds, x: row.bounds.x + 100 }
+            }))
+        );
+        expect(view.input.getAttribute("aria-activedescendant")).toBe(activeId);
+        expect(view.getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
+        fireEvent.input(view.input, { target: { value: "Alpha" } });
+        expect(view.input.getAttribute("aria-activedescendant")).toBeNull();
+        expect(view.getAllByRole("option")[0].getAttribute("aria-selected")).toBe(
+            "false"
+        );
     });
 
     it("hover rings without flying; Escape without preview does not restore", () => {

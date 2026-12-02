@@ -1,4 +1,11 @@
-import { For, Show, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
+import {
+    Index,
+    Show,
+    createMemo,
+    createSignal,
+    onCleanup,
+    type Accessor
+} from "solid-js";
 import { ChevronDown, ChevronUp } from "lucide-solid";
 import type { Viewport } from "../utils/schemas";
 import {
@@ -217,62 +224,67 @@ export const CanvasMinimap = (props: CanvasMinimapProps) => {
                             if (!press) clearHover();
                         }}
                     >
-                        <For each={groups()}>
-                            {({ item, rect }) => (
+                        <Index each={groups()}>
+                            {(block) => (
                                 <g style={{ "pointer-events": "none" }}>
                                     <rect
-                                        {...rect}
+                                        {...block().rect}
                                         rx={2}
                                         fill={
-                                            item.kind === "series"
+                                            block().item.kind === "series"
                                                 ? "rgba(224,56,72,0.16)"
                                                 : "rgba(155,80,192,0.14)"
                                         }
                                         stroke={
-                                            props.markedGroups?.().has(item.id)
+                                            props.markedGroups?.().has(block().item.id)
                                                 ? "#F06830"
-                                                : item.kind === "series"
+                                                : block().item.kind === "series"
                                                   ? "rgba(224,56,72,0.6)"
                                                   : "rgba(155,80,192,0.55)"
                                         }
                                         stroke-width={
-                                            props.markedGroups?.().has(item.id) ? 1.5 : 1
+                                            props.markedGroups?.().has(block().item.id)
+                                                ? 1.5
+                                                : 1
                                         }
                                     />
                                     <Show
                                         when={
-                                            item.depth === 0 &&
-                                            rect.height >= 12 &&
-                                            rect.width >= 22
+                                            block().item.depth === 0 &&
+                                            block().rect.height >= 12 &&
+                                            block().rect.width >= 22
                                         }
                                     >
                                         <text
-                                            x={rect.x + 3}
-                                            y={rect.y + 9}
+                                            x={block().rect.x + 3}
+                                            y={block().rect.y + 9}
                                             font-size="9"
                                             font-weight="600"
                                             fill="#F0E8E0"
                                         >
-                                            {truncate(item.label, rect.width - 6)}
+                                            {truncate(
+                                                block().item.label,
+                                                block().rect.width - 6
+                                            )}
                                         </text>
                                     </Show>
                                 </g>
                             )}
-                        </For>
-                        <For each={drafts()}>
-                            {({ item, rect }) => (
+                        </Index>
+                        <Index each={drafts()}>
+                            {(block) => (
                                 <rect
-                                    {...rect}
+                                    {...block().rect}
                                     fill={
-                                        props.markedIds?.().has(item.id)
+                                        props.markedIds?.().has(block().item.id)
                                             ? "#F06830"
                                             : "rgba(184,168,176,0.5)"
                                     }
                                     style={{ "pointer-events": "none" }}
                                 />
                             )}
-                        </For>
-                        <For each={props.people()}>
+                        </Index>
+                        <Index each={props.people()}>
                             {(person) => {
                                 const clipped = createMemo(() =>
                                     clipToFrame(
@@ -280,81 +292,88 @@ export const CanvasMinimap = (props: CanvasMinimapProps) => {
                                         rectToMap(
                                             frame(),
                                             viewportRect(
-                                                person.viewport,
+                                                person().viewport,
                                                 props.container()
                                             )
                                         )
                                     )
                                 );
+                                const marker = createMemo(() => {
+                                    const clip = clipped();
+                                    return clip.kind === "outside" ? clip.marker : null;
+                                });
+                                const visibleRect = createMemo(() => {
+                                    const clip = clipped();
+                                    return clip.kind === "outside" ? null : clip.rect;
+                                });
                                 return (
                                     <g style={{ "pointer-events": "none" }}>
                                         <title>
-                                            {person.name} · {person.note}
+                                            {person().name} · {person().note}
                                         </title>
-                                        <Show when={clipped()} keyed>
-                                            {(clip) =>
-                                                clip.kind === "outside" ? (
-                                                    <circle
-                                                        cx={clip.marker.x}
-                                                        cy={clip.marker.y}
-                                                        r={3}
-                                                        fill={person.color}
+                                        <Show when={marker()}>
+                                            {(point) => (
+                                                <circle
+                                                    cx={point().x}
+                                                    cy={point().y}
+                                                    r={3}
+                                                    fill={person().color}
+                                                />
+                                            )}
+                                        </Show>
+                                        <Show when={visibleRect()}>
+                                            {(rect) => (
+                                                <>
+                                                    <rect
+                                                        {...rect()}
+                                                        fill={
+                                                            person().live
+                                                                ? person().color
+                                                                : "none"
+                                                        }
+                                                        fill-opacity={0.1}
+                                                        stroke={person().color}
+                                                        stroke-width={1.5}
+                                                        stroke-dasharray={
+                                                            person().live
+                                                                ? undefined
+                                                                : "3 2"
+                                                        }
+                                                        opacity={person().live ? 1 : 0.75}
                                                     />
-                                                ) : (
-                                                    <>
-                                                        <rect
-                                                            {...clip.rect}
-                                                            fill={
-                                                                person.live
-                                                                    ? person.color
-                                                                    : "none"
-                                                            }
-                                                            fill-opacity={0.1}
-                                                            stroke={person.color}
-                                                            stroke-width={1.5}
-                                                            stroke-dasharray={
-                                                                person.live
-                                                                    ? undefined
-                                                                    : "3 2"
-                                                            }
-                                                            opacity={
-                                                                person.live ? 1 : 0.75
-                                                            }
-                                                        />
-                                                        <text
-                                                            x={Math.max(
-                                                                2,
-                                                                Math.min(
-                                                                    frame().width - 100,
-                                                                    clip.rect.x + 2
-                                                                )
-                                                            )}
-                                                            y={Math.max(
-                                                                10,
-                                                                Math.min(
-                                                                    frame().height - 3,
-                                                                    clip.rect.y +
-                                                                        clip.rect.height +
-                                                                        9
-                                                                )
-                                                            )}
-                                                            font-size="9"
-                                                            font-weight="600"
-                                                            fill={person.color}
-                                                        >
-                                                            {truncate(
-                                                                `${person.name.split(" ")[0]} · ${person.note}`,
-                                                                100
-                                                            )}
-                                                        </text>
-                                                    </>
-                                                )
-                                            }
+                                                    <text
+                                                        x={Math.max(
+                                                            2,
+                                                            Math.min(
+                                                                frame().width - 100,
+                                                                rect().x + 2
+                                                            )
+                                                        )}
+                                                        y={Math.max(
+                                                            10,
+                                                            Math.min(
+                                                                frame().height - 3,
+                                                                rect().y +
+                                                                    rect().height +
+                                                                    9
+                                                            )
+                                                        )}
+                                                        font-size="9"
+                                                        font-weight="600"
+                                                        fill={person().color}
+                                                    >
+                                                        {truncate(
+                                                            `${person().name.split(" ")[0]} · ${person().note}`,
+                                                            100
+                                                        )}
+                                                    </text>
+                                                </>
+                                            )}
                                         </Show>
                                     </g>
                                 );
                             }}
-                        </For>
+                        </Index>
                         <rect
                             {...own()}
                             fill="rgba(240,232,224,0.06)"
