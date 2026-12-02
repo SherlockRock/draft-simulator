@@ -1405,6 +1405,33 @@ export const GroupResizedSchema = z.object({
   positionX: z.number().optional(),
 });
 
+export const MAX_SELECTION_RELAY_ITEMS = 500;
+
+// Live multi-drag roots only. Receivers fan group positions out to subtrees;
+// the final persisted positions still arrive through the existing commit path.
+export const SelectionMovedSchema = z.object({
+  drafts: z.array(z.object({
+    draftId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })),
+  groups: z.array(z.object({
+    groupId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })),
+}).refine(
+  ({ drafts, groups }) => {
+    const count = drafts.length + groups.length;
+    return count > 0 && count <= MAX_SELECTION_RELAY_ITEMS;
+  },
+  { message: `Selection move needs 1–${MAX_SELECTION_RELAY_ITEMS} items` },
+);
+
+export const SelectionMoveSchema = SelectionMovedSchema.safeExtend({
+  canvasId: z.string(),
+});
+
 // =============================================================================
 // Socket Event Schemas - General
 // =============================================================================
@@ -1502,6 +1529,8 @@ export type CanvasObjectMoved = z.infer<typeof CanvasObjectMovedSchema>;
 export type VertexMoved = z.infer<typeof VertexMovedSchema>;
 export type GroupMoved = z.infer<typeof GroupMovedSchema>;
 export type GroupResized = z.infer<typeof GroupResizedSchema>;
+export type SelectionMove = z.infer<typeof SelectionMoveSchema>;
+export type SelectionMoved = z.infer<typeof SelectionMovedSchema>;
 export type Heartbeat = z.infer<typeof HeartbeatSchema>;
 export type RoleAvailable = z.infer<typeof RoleAvailableSchema>;
 
