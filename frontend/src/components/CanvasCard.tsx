@@ -29,6 +29,7 @@ import { CanvasCardMosaic } from "./CanvasCardMosaic";
 import { scaledStrokePx, screenConstantPx } from "../utils/viewport";
 
 type CanvasCardProps = {
+    isSelected?: () => boolean;
     canvasId: string;
     canvasDraft: CanvasDraft;
     addBox: (fromBox: CanvasDraft) => void;
@@ -291,7 +292,9 @@ export const CanvasCard = (props: CanvasCardProps) => {
     const highlightOutline = createMemo((): JSX.CSSProperties => {
         const color = selected()
             ? "rgb(240 104 48)" // darius-ember
-            : props.isConnectionMode || (props.searchSelected?.() ?? false)
+            : props.isSelected?.() ||
+                props.isConnectionMode ||
+                (props.searchSelected?.() ?? false)
               ? "rgb(155 80 192)" // darius-purple-bright
               : null;
         if (color === null) return {};
@@ -687,10 +690,8 @@ export const CanvasCard = (props: CanvasCardProps) => {
                         : "move"
             }}
             onMouseDown={(e) => {
-                if (
-                    !props.isConnectionMode &&
-                    (!props.isGrouped || props.groupType === "custom")
-                ) {
+                if (!props.isConnectionMode) {
+                    if (e.button === 0) e.stopPropagation();
                     props.onBoxMouseDown(props.canvasDraft.Draft.id, e);
                 }
             }}
