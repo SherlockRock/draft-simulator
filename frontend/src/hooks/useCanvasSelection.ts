@@ -1,6 +1,12 @@
-import { batch, createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 import {
-    ancestorsOf,
+    batch,
+    createEffect,
+    createMemo,
+    createSignal,
+    onCleanup,
+    type Accessor
+} from "solid-js";
+import {
     childCardsOf,
     childGroupsOf,
     nodeSize,
@@ -16,7 +22,6 @@ import {
     frameUpdate,
     parentsToRefit,
     planMultiDrag,
-    relayPayload,
     type MultiDragCommitPayload,
     type MultiDragPlan,
     type MultiDragRelayPayload
@@ -59,7 +64,8 @@ type SelectionDeps = {
     moveGroup: (id: string, dx: number, dy: number) => void;
     commit: (payload: MultiDragCommitPayload) => void;
     resyncGroupSize: (id: string) => void;
-    emitSelectionMove: (payload: MultiDragRelayPayload) => void;
+    // Rollbacks must bypass the frame throttle so observers cannot miss cancellation.
+    emitSelectionMove: (payload: MultiDragRelayPayload, immediate?: boolean) => void;
     onSelect: () => void;
     onFirstMarquee: () => void;
 };
@@ -87,8 +93,14 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         createSignal<CanvasSelection>(EMPTY_SELECTION);
     const [marquee, setMarquee] = createSignal<Marquee | null>(null);
     const [multiDrag, setMultiDrag] = createSignal<MultiDrag | null>(null);
-    const draft = (id: string) => deps.tree().drafts.find((d) => d.Draft.id === id);
-    const group = (id: string) => deps.tree().groups.find((g) => g.id === id);
+    const draftsById = createMemo(
+        () => new Map(deps.tree().drafts.map((d) => [d.Draft.id, d]))
+    );
+    const groupsById = createMemo(
+        () => new Map(deps.tree().groups.map((g) => [g.id, g]))
+    );
+    const draft = (id: string) => draftsById().get(id);
+    const group = (id: string) => groupsById().get(id);
     const selection = createMemo(() =>
         deps.isConnectionMode()
             ? EMPTY_SELECTION
@@ -130,7 +142,7 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
                 ...getDraftWorldPosition(
                     row,
                     parent,
-                    parent ? childCardsOf(deps.tree(), parent.id) : [],
+                    parent?.type === "series" ? childCardsOf(deps.tree(), parent.id) : [],
                     deps.cardLayout()
                 ),
                 width: cardWidth(deps.cardLayout()),
@@ -160,13 +172,17 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         };
     };
     const items = createMemo(() => selectionItems(selection()));
+    const isGestureActive = () => marquee() !== null || multiDrag() !== null;
+    // Toolbar seam: bounds are unavailable during gestures, when the toolbar hides.
     const selectionWorldBounds = createMemo(() =>
-        unionRect(
-            items().flatMap((item) => {
-                const rect = itemWorldRect(item);
-                return rect ? [rect] : [];
-            })
-        )
+        isGestureActive()
+            ? null
+            : unionRect(
+                  items().flatMap((item) => {
+                      const rect = itemWorldRect(item);
+                      return rect ? [rect] : [];
+                  })
+              )
     );
     const selectionScreenBounds = createMemo(() => {
         const rect = selectionWorldBounds();
@@ -200,10 +216,15 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         const plan = planMultiDrag(selected, {
             originOf,
             ancestorGroupIds: (root) => {
-                const parent = parentOf(root);
-                return parent
-                    ? [parent, ...ancestorsOf(deps.tree(), parent).map((g) => g.id)]
-                    : [];
+                const ancestors: string[] = [];
+                const seen = new Set<string>();
+                let parent = parentOf(root);
+                while (parent && !seen.has(parent)) {
+                    ancestors.push(parent);
+                    seen.add(parent);
+                    parent = group(parent)?.parent_group_id ?? null;
+                }
+                return ancestors;
             },
             isPinned: (root) => {
                 const parentId = parentOf(root);
@@ -243,6 +264,7 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         });
     };
     const onMouseMove = (e: MouseEvent): boolean => {
+        if (isGestureActive() && (e.buttons & 1) === 0) return finishGesture(e.shiftKey);
         const mq = marquee();
         if (mq) {
             if (
@@ -290,30 +312,41 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         const world = deps.screenToWorld(e.clientX, e.clientY);
         const delta = { x: world.x - md.startWorld.x, y: world.y - md.startWorld.y };
         const frame = frameUpdate(md.plan, delta, md.applied);
+        const payload: MultiDragRelayPayload = { drafts: [], groups: [] };
         batch(() => {
             for (const row of frame.drafts)
-                if (draft(row.id))
+                if (draft(row.id)) {
                     deps.writeDraft(row.id, {
                         positionX: row.positionX,
                         positionY: row.positionY
                     });
-            for (const row of frame.groups)
-                if (group(row.id)) deps.moveGroup(row.id, row.frameDx, row.frameDy);
+                    payload.drafts.push({
+                        draftId: row.id,
+                        positionX: row.positionX,
+                        positionY: row.positionY
+                    });
+                }
+            for (const row of frame.groups) {
+                const stored = group(row.id);
+                if (!stored) continue;
+                payload.groups.push({
+                    groupId: row.id,
+                    positionX: stored.positionX + row.frameDx,
+                    positionY: stored.positionY + row.frameDy
+                });
+                deps.moveGroup(row.id, row.frameDx, row.frameDy);
+            }
             setMultiDrag({ ...md, applied: delta, moved: true });
         });
-        if (!deps.isLocalMode()) {
-            const payload = relayPayload(md.plan, current);
-            if (payload.drafts.length || payload.groups.length)
-                deps.emitSelectionMove(payload);
-        }
+        if (!deps.isLocalMode() && (payload.drafts.length || payload.groups.length))
+            deps.emitSelectionMove(payload);
         return true;
     };
-    const onMouseUp = (e: MouseEvent): boolean => {
-        if (e.button !== 0) return false;
+    const finishGesture = (shiftKey = false): boolean => {
         const mq = marquee();
         if (mq) {
             setMarquee(null);
-            if (!mq.active && !e.shiftKey) clearSelection();
+            if (!mq.active && !shiftKey) clearSelection();
             return true;
         }
         const md = multiDrag();
@@ -330,6 +363,49 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         }
         return true;
     };
+    const onMouseUp = (e: MouseEvent): boolean =>
+        e.button === 0 ? finishGesture(e.shiftKey) : false;
+    const onBlur = () => finishGesture();
+    window.addEventListener("blur", onBlur);
+    onCleanup(() => window.removeEventListener("blur", onBlur));
+    const cancelGesture = () => {
+        const mq = marquee();
+        const md = multiDrag();
+        const payload: MultiDragRelayPayload = { drafts: [], groups: [] };
+        batch(() => {
+            if (mq) setSelection(mq.base);
+            if (md?.moved) {
+                for (const { item, originX, originY } of md.plan.items) {
+                    if (item.kind === "draft" && draft(item.id)) {
+                        deps.writeDraft(item.id, {
+                            positionX: originX,
+                            positionY: originY
+                        });
+                        payload.drafts.push({
+                            draftId: item.id,
+                            positionX: originX,
+                            positionY: originY
+                        });
+                    } else if (item.kind === "group" && group(item.id)) {
+                        deps.moveGroup(item.id, -md.applied.x, -md.applied.y);
+                        payload.groups.push({
+                            groupId: item.id,
+                            positionX: originX,
+                            positionY: originY
+                        });
+                    }
+                }
+            }
+            setMarquee(null);
+            setMultiDrag(null);
+        });
+        if (
+            deps.canEdit() &&
+            !deps.isLocalMode() &&
+            (payload.drafts.length || payload.groups.length)
+        )
+            deps.emitSelectionMove(payload, true);
+    };
     const isDragging = (item: SelectionItem): boolean => {
         const state = multiDrag();
         return (
@@ -344,9 +420,10 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         selectionItems: items,
         selectionWorldBounds,
         selectionScreenBounds,
-        isGestureActive: () => marquee() !== null || multiDrag() !== null,
+        isGestureActive,
         setSelection,
         clearSelection,
+        cancelGesture,
         handleSelectPress,
         startMarquee,
         onMouseMove,

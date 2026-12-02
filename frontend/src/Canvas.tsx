@@ -99,8 +99,10 @@ import { validateSocketEvent } from "./utils/socketValidation";
 import { CanvasCard } from "./components/CanvasCard";
 import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
 import { useCanvasSelection } from "./hooks/useCanvasSelection";
+import type { MultiDragRelayPayload } from "./utils/canvasMultiDrag";
 import { markPanHintShown, shouldShowPanHint } from "./utils/canvasPanHint";
 import {
+    MAX_SELECTION_RELAY_ITEMS,
     SelectionMovedSchema,
     type CanvasObjectMoved,
     type GroupMoved
@@ -4148,13 +4150,26 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const isInteractiveCardTarget = (target: EventTarget | null) => {
         return (
-            target instanceof HTMLElement &&
+            target instanceof Element &&
             !!target.closest(
                 '[data-canvas-slot-root="true"], input, button, select, textarea, [contenteditable="true"]'
             )
         );
     };
 
+    const emitSelectionMove = (payload: MultiDragRelayPayload) => {
+        if (isLocalMode() || !canEdit()) return;
+        const entries = [...payload.drafts, ...payload.groups];
+        for (let i = 0; i < entries.length; i += MAX_SELECTION_RELAY_ITEMS) {
+            const packet = entries.slice(i, i + MAX_SELECTION_RELAY_ITEMS);
+            socketAccessor()?.emit("selectionMove", {
+                canvasId: canvasId(),
+                drafts: packet.filter((row) => "draftId" in row),
+                groups: packet.filter((row) => "groupId" in row)
+            });
+        }
+    };
+    const throttledSelectionMove = debounce(emitSelectionMove, 25);
     const canvasSelection = useCanvasSelection({
         tree: canvasTree,
         cardLayout: () => props.cardLayout(),
@@ -4177,13 +4192,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 updateDraftPositionsMutation.mutate({ canvasId: canvasId(), ...payload });
         },
         resyncGroupSize: (id) => resyncGroupSize(id),
-        emitSelectionMove: debounce((payload) => {
-            if (!isLocalMode() && canEdit())
-                socketAccessor()?.emit("selectionMove", {
-                    canvasId: canvasId(),
-                    ...payload
-                });
-        }, 25),
+        emitSelectionMove: (payload, immediate) =>
+            (immediate ? emitSelectionMove : throttledSelectionMove)(payload),
         onSelect: () => {
             setSelectedAnnotationId(null);
             setSelectedPoolId(null);
@@ -4654,8 +4664,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         if (e.button !== 0) return;
         canvasContext.closeSharePopper();
         if (isConnectionMode()) return;
-        const target = e.target as HTMLElement;
-        if (target.closest("button")) return;
+        const target = e.target;
+        if (target instanceof Element && target.closest("button")) return;
         if (canvasSelection.handleSelectPress({ kind: "group", id: groupId }, e)) return;
         if (!canEdit()) return;
 
@@ -6489,6 +6499,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 !isFocusedInteractiveTarget(e.target) &&
                 !document.querySelector('[data-modal-overlay="true"]')
             ) {
+                canvasSelection.cancelGesture();
                 canvasSelection.clearSelection();
             }
         };
