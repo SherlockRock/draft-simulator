@@ -101,15 +101,16 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
     );
     const draft = (id: string) => draftsById().get(id);
     const group = (id: string) => groupsById().get(id);
-    const selection = createMemo(() =>
-        deps.isConnectionMode()
-            ? EMPTY_SELECTION
-            : pruneMissing(
-                  rawSelection(),
-                  (id) => !!draft(id),
-                  (id) => !!group(id)
-              )
-    );
+    const selection = createMemo(() => {
+        if (deps.isConnectionMode()) return EMPTY_SELECTION;
+        const drafts = draftsById();
+        const groups = groupsById();
+        return pruneMissing(
+            rawSelection(),
+            (id) => drafts.has(id),
+            (id) => groups.has(id)
+        );
+    });
     // Persist pruning so a later reuse of a deleted id cannot revive selection.
     createEffect(() => {
         const next = selection();
