@@ -3054,7 +3054,14 @@ router.get("/:canvasId/users", protect, async (req, res) => {
           model: User,
           attributes: ["id", "name", "picture", "display_name"],
           through: {
-            attributes: ["permissions", "lastAccessedAt", "createdAt"],
+            attributes: [
+              "permissions",
+              "lastAccessedAt",
+              "createdAt",
+              "lastViewportX",
+              "lastViewportY",
+              "lastZoomLevel",
+            ],
           },
         },
       ],
@@ -3082,6 +3089,17 @@ router.get("/:canvasId/users", protect, async (req, res) => {
       display_name: user.display_name,
       permissions: user.UserCanvas.permissions,
       lastAccessedAt: user.UserCanvas.lastAccessedAt,
+      // The minimap uses last-known viewports to place offline coaches.
+      lastViewport:
+        user.UserCanvas.lastViewportX === null ||
+        user.UserCanvas.lastViewportY === null ||
+        user.UserCanvas.lastZoomLevel === null
+          ? null
+          : {
+              x: user.UserCanvas.lastViewportX,
+              y: user.UserCanvas.lastViewportY,
+              zoom: user.UserCanvas.lastZoomLevel,
+            },
       isOwner: user.id === ownerId,
     }));
 

@@ -103,6 +103,7 @@ import { PoolOverlayEditor } from "./components/PoolOverlayEditor";
 import { NewPoolFromSavedDialog } from "./components/NewPoolFromSavedDialog";
 import { createSavedPool } from "./utils/savedPoolsApi";
 import { CanvasSearchPanel } from "./components/CanvasSearchPanel";
+import { CanvasNavigation } from "./components/CanvasNavigation";
 import {
     computeMatchupScopeHint,
     computeSearchResults,
@@ -7509,6 +7510,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         </button>
                     </div>
                 </Show>
+                <CanvasNavigation
+                    canvasId={canvasId}
+                    tree={canvasTree}
+                    cardLayout={props.cardLayout}
+                    viewport={props.viewport}
+                    setViewport={(viewport) => props.setViewport(viewport)}
+                    persistViewport={(viewport) => viewportSaver.send(viewport)}
+                    flyTo={jumpToViewport}
+                    selfId={() => currentUser()?.id}
+                    isLocalMode={isLocalMode}
+                />
                 <Show when={props.isFetching}>
                     <div class="absolute right-4 top-16 z-40 rounded border border-darius-purple-bright/40 bg-darius-card px-3 py-1 text-sm text-darius-purple-bright shadow">
                         Syncing...

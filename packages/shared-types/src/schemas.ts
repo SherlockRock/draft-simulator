@@ -736,6 +736,11 @@ export const CanvasUserSchema = z.object({
   display_name: z.string().nullable(),
   permissions: z.enum(["view", "edit", "admin"]),
   lastAccessedAt: z.string(),
+  lastViewport: z
+    .object({ x: z.number(), y: z.number(), zoom: z.number().positive() })
+    .nullable()
+    .optional()
+    .catch(null),
   isOwner: z.boolean(),
 });
 
