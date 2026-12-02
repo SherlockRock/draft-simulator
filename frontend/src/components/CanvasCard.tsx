@@ -15,6 +15,7 @@ import { AnchorPoints } from "./AnchorPoints";
 import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
 import { CanvasSlot, type SlotDisplayMode } from "./CanvasSlot";
 import { PickerTarget } from "./CanvasChampionPicker";
+import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
 import { CUSTOM_GROUP_HEADER_HEIGHT } from "./CustomGroupContainer";
 import {
     CardLayout,
@@ -47,6 +48,8 @@ type CanvasCardProps = {
     connectionSource: () => string | null;
     sourceAnchor: () => { type: AnchorType } | null;
     pickerTarget: () => PickerTarget | null;
+    /** Co-coach champion-input focus on this card's slots (presence). */
+    remoteSlotFocus?: (draftId: string, pickIndex: number) => RemoteSlotFocus | null;
     onSlotOpen: (draftId: string, pickIndex: number) => void;
     canEdit: () => boolean;
     isGrouped?: boolean;
@@ -234,6 +237,13 @@ export const CanvasCard = (props: CanvasCardProps) => {
         );
     };
 
+    const slotRemoteFocus = (pickIndex: number) =>
+        props.remoteSlotFocus?.(props.canvasDraft.Draft.id, pickIndex) ?? null;
+    // Counter-scales the tag against zoom-out (capped), like the co-coach
+    // selection tags. A plain getter: only a shown tag reads zoom, so cards
+    // nobody is picking on don't subscribe to every zoom frame.
+    const remoteFocusTagScale = () => Math.min(2.5, Math.max(1, 1 / props.zoom()));
+
     const sectionPanelClass =
         "rounded-xl border border-darius-border/80 bg-darius-card/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]";
     const slotLabels = createMemo(() => getIndexToShorthandForLayout(props.cardLayout()));
@@ -383,6 +393,8 @@ export const CanvasCard = (props: CanvasCardProps) => {
             }
             disabled={slotDisabled()}
             isPickerTarget={isSlotTargeted(pickIndex)}
+            remoteFocus={slotRemoteFocus(pickIndex)}
+            remoteFocusTagScale={remoteFocusTagScale()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}
             onClear={() =>
@@ -957,6 +969,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                             picks={props.canvasDraft.Draft.picks}
                             searchSlotPhase={props.searchSlotPhase}
                             isPickerTarget={isSlotTargeted}
+                            remoteFocus={slotRemoteFocus}
                         />
                     </div>
                 </Show>

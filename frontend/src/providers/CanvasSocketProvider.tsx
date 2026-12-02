@@ -35,6 +35,10 @@ import {
     createRemoteSelectionTracker,
     type RemoteSelection
 } from "../utils/remoteSelections";
+import {
+    createRemoteInputFocusTracker,
+    type RemoteInputFocus
+} from "../utils/remoteInputFocus";
 import { CanvasDraftUpdateSchema, DraftPickAckSchema } from "@draft-sim/shared-types";
 import { createDraftPickSync, type DraftPickSync } from "../utils/draftPickSync";
 
@@ -49,6 +53,7 @@ export type CanvasSocketContextValue = SocketContextValue & {
     remoteViewportOf: (userId: string) => RemoteViewport | undefined;
     annotationLockOf: (annotationId: string) => string | undefined;
     remoteSelections: () => RemoteSelection[];
+    remoteInputFocuses: () => RemoteInputFocus[];
 };
 
 const CanvasSocketContext = createContext<CanvasSocketContextValue>();
@@ -209,6 +214,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
     const viewportTracker = createRemoteViewportTracker(() => user()?.id);
     const lockTracker = createAnnotationLockTracker(() => user()?.id);
     const selectionTracker = createRemoteSelectionTracker(() => user()?.id);
+    const inputFocusTracker = createRemoteInputFocusTracker(() => user()?.id);
 
     createEffect(() => {
         const sock = socket();
@@ -227,6 +233,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             viewportTracker.handleSnapshot(parsed.users);
             lockTracker.handleSnapshot(parsed.annotationLocks);
             selectionTracker.handleSnapshot(parsed.selections);
+            inputFocusTracker.handleSnapshot(parsed.inputFocuses ?? []);
             setAdmissionVersion((version) => version + 1);
         };
 
@@ -254,6 +261,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             // A fully departed user's viewport is no longer jumpable.
             viewportTracker.handleViewportLeave(data, parsed.canvasId);
             selectionTracker.handlePresenceLeave(data, parsed.canvasId);
+            inputFocusTracker.handlePresenceLeave(data, parsed.canvasId);
         };
 
         // Viewport broadcast (slice 4): same quiet validation policy as
@@ -278,6 +286,11 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         const onSelectionPresence = (data: unknown) => {
             const canvasId = presenceCanvasId();
             if (canvasId) selectionTracker.handleSelectionPresence(data, canvasId);
+        };
+
+        const onInputFocusPresence = (data: unknown) => {
+            const canvasId = presenceCanvasId();
+            if (canvasId) inputFocusTracker.handleInputFocusPresence(data, canvasId);
         };
 
         const onAnnotationLockDenied = (data: unknown) => {
@@ -306,6 +319,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
 
         sock.on("presenceSnapshot", onSnapshot);
         sock.on("selectionPresence", onSelectionPresence);
+        sock.on("inputFocusPresence", onInputFocusPresence);
         sock.on("presenceJoin", onJoin);
         sock.on("presenceLeave", onLeave);
         sock.on("viewportMove", onViewportMove);
@@ -316,6 +330,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         onCleanup(() => {
             sock.off("presenceSnapshot", onSnapshot);
             sock.off("selectionPresence", onSelectionPresence);
+            sock.off("inputFocusPresence", onInputFocusPresence);
             sock.off("presenceJoin", onJoin);
             sock.off("presenceLeave", onLeave);
             sock.off("viewportMove", onViewportMove);
@@ -341,6 +356,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             viewportTracker.reset();
             lockTracker.reset();
             selectionTracker.reset();
+            inputFocusTracker.reset();
             if (sock.connected) {
                 sock.emit("leaveCanvas", { canvasId });
             }
@@ -360,7 +376,8 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         admissionVersion,
         remoteViewportOf: viewportTracker.viewportOf,
         annotationLockOf: lockTracker.lockedBy,
-        remoteSelections: selectionTracker.selections
+        remoteSelections: selectionTracker.selections,
+        remoteInputFocuses: inputFocusTracker.focuses
     };
 
     // For anonymous users (local mode), skip the connection banner

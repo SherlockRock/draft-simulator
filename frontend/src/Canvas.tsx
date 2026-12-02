@@ -100,6 +100,7 @@ import { CanvasCard } from "./components/CanvasCard";
 import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
 import { useCanvasSelection } from "./hooks/useCanvasSelection";
 import { useSelectionPresence } from "./hooks/useSelectionPresence";
+import { useInputFocusPresence } from "./hooks/useInputFocusPresence";
 import { usePoolSelectionSizes } from "./hooks/usePoolSelectionSizes";
 import { RemoteSelectionOverlay } from "./components/RemoteSelectionOverlay";
 import { selectOnly, selectionSize } from "./utils/canvasSelection";
@@ -391,6 +392,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         presenceUsers,
         admissionVersion,
         remoteSelections,
+        remoteInputFocuses,
         annotationLockOf,
         pickSync,
         pickSyncVersion
@@ -4257,6 +4259,27 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         users: presenceUsers,
         worldRectOf: canvasSelection.worldRectOf
     });
+    // Co-coach champion-input focus: publishes which slot our picker is open
+    // on, and resolves co-coaches' open slots for the cards to ring.
+    const { slotFocusOf } = useInputFocusPresence({
+        canvasId,
+        socket: socketAccessor,
+        connected: () => connectionStatus() === "connected",
+        admissionVersion,
+        isLocalMode,
+        target: () => {
+            const target = pickerTarget();
+            return target
+                ? {
+                      kind: "draftSlot",
+                      draftId: target.draftId,
+                      pickIndex: target.pickIndex
+                  }
+                : null;
+        },
+        remoteFocuses: remoteInputFocuses,
+        users: presenceUsers
+    });
 
     const onBoxMouseDown = (draftId: string, e: MouseEvent) => {
         if (e.button !== 0) return;
@@ -7873,6 +7896,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                     }
                                                     sourceAnchor={sourceAnchor}
                                                     pickerTarget={pickerTarget}
+                                                    remoteSlotFocus={slotFocusOf}
                                                     onSlotOpen={openPicker}
                                                     canEdit={canEdit}
                                                     isGrouped={true}
@@ -8047,6 +8071,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 connectionSource={draftConnectionSource}
                                                 sourceAnchor={sourceAnchor}
                                                 pickerTarget={pickerTarget}
+                                                remoteSlotFocus={slotFocusOf}
                                                 onSlotOpen={openPicker}
                                                 canEdit={canEdit}
                                                 isGrouped={true}
@@ -8208,6 +8233,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 connectionSource={draftConnectionSource}
                                 sourceAnchor={sourceAnchor}
                                 pickerTarget={pickerTarget}
+                                remoteSlotFocus={slotFocusOf}
                                 onSlotOpen={openPicker}
                                 canEdit={canEdit}
                                 editingDraftId={editingDraftId}
