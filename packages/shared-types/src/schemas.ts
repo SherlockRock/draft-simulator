@@ -1420,9 +1420,19 @@ export const SelectionMovedSchema = z.object({
     positionX: z.number().finite(),
     positionY: z.number().finite(),
   })),
+  annotations: z.array(z.object({
+    annotationId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })).default([]),
+  pools: z.array(z.object({
+    placementId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })).default([]),
 }).refine(
-  ({ drafts, groups }) => {
-    const count = drafts.length + groups.length;
+  ({ drafts, groups, annotations, pools }) => {
+    const count = drafts.length + groups.length + annotations.length + pools.length;
     return count > 0 && count <= MAX_SELECTION_RELAY_ITEMS;
   },
   { message: `Selection move needs 1–${MAX_SELECTION_RELAY_ITEMS} items` },
@@ -1430,6 +1440,23 @@ export const SelectionMovedSchema = z.object({
 
 export const SelectionMoveSchema = SelectionMovedSchema.safeExtend({
   canvasId: z.string(),
+});
+
+export const MAX_SELECTION_PRESENCE_ITEMS = 500;
+
+export const SelectionItemSchema = z.object({
+  kind: z.enum(["draft", "group", "annotation", "pool"]),
+  id: z.string().min(1),
+});
+
+// Session ephemera: room membership is the ACL and the server stamps userId.
+export const SelectionPresenceSchema = z.object({
+  canvasId: z.string().min(1),
+  items: z.array(SelectionItemSchema).max(MAX_SELECTION_PRESENCE_ITEMS),
+});
+
+export const SelectionPresenceEventSchema = SelectionPresenceSchema.extend({
+  userId: z.string().min(1),
 });
 
 // =============================================================================
@@ -1531,6 +1558,9 @@ export type GroupMoved = z.infer<typeof GroupMovedSchema>;
 export type GroupResized = z.infer<typeof GroupResizedSchema>;
 export type SelectionMove = z.infer<typeof SelectionMoveSchema>;
 export type SelectionMoved = z.infer<typeof SelectionMovedSchema>;
+export type SelectionItem = z.infer<typeof SelectionItemSchema>;
+export type SelectionPresence = z.infer<typeof SelectionPresenceSchema>;
+export type SelectionPresenceEvent = z.infer<typeof SelectionPresenceEventSchema>;
 export type Heartbeat = z.infer<typeof HeartbeatSchema>;
 export type RoleAvailable = z.infer<typeof RoleAvailableSchema>;
 

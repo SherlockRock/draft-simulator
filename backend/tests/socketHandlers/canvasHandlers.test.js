@@ -166,11 +166,15 @@ describe("setupCanvasHandlers", () => {
     const { socket, handlers, gate } = installHandlers();
     const drafts = [{ draftId: "d-1", positionX: 5, positionY: 6 }];
     const groups = [{ groupId: "g-1", positionX: -10, positionY: 20 }];
+    const annotations = [{ annotationId: "a-1", positionX: 1, positionY: 2 }];
+    const pools = [{ placementId: "pl-1", positionX: 3, positionY: 4 }];
 
     await handlers.get("selectionMove")({
       canvasId: "c-1",
       drafts,
       groups,
+      annotations,
+      pools,
       actor: { userId: "spoofed", socketId: "spoofed" },
     });
 
@@ -179,6 +183,8 @@ describe("setupCanvasHandlers", () => {
       canvasId: "c-1",
       drafts,
       groups,
+      annotations,
+      pools,
     });
     expect(socket.emit).not.toHaveBeenCalled();
   });
@@ -209,6 +215,8 @@ describe("setupCanvasHandlers", () => {
       canvasId: undefined,
       drafts: undefined,
       groups: undefined,
+      annotations: undefined,
+      pools: undefined,
     });
   });
 

@@ -420,9 +420,9 @@ function createCanvasMutationGate({ io }) {
       .emit("groupMoved", { groupId, positionX, positionY, subtree: true });
   }
 
-  async function relaySelectionMove({ actor, canvasId, drafts, groups }) {
+  async function relaySelectionMove({ actor, canvasId, drafts, groups, annotations, pools }) {
     await assertCanvasAccess({ userId: actor.userId, canvasId, level: "edit" });
-    const parsed = SelectionMoveSchema.safeParse({ canvasId, drafts, groups });
+    const parsed = SelectionMoveSchema.safeParse({ canvasId, drafts, groups, annotations, pools });
     if (!parsed.success) {
       throw new InvalidMutationError("Invalid selection move payload");
     }
@@ -431,6 +431,8 @@ function createCanvasMutationGate({ io }) {
       .emit("selectionMoved", {
         drafts: parsed.data.drafts,
         groups: parsed.data.groups,
+        annotations: parsed.data.annotations,
+        pools: parsed.data.pools,
       });
   }
 

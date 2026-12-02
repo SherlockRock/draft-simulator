@@ -319,6 +319,107 @@ const mockCanvasGroups = (rows) => {
 const putGroups = (body) =>
   request(buildApp()).put("/api/canvas/c1/draft-positions").send(body);
 
+describe("PUT /:canvasId/draft-positions — pools[]", () => {
+  const pool = { id: "pl-1", positionX: -12.5, positionY: 84 };
+
+  beforeEach(() => {
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
+  });
+
+  function mockSnapshot(pools = []) {
+    vi.spyOn(Canvas, "findByPk").mockResolvedValue({
+      changed: vi.fn(), save: vi.fn().mockResolvedValue(undefined),
+      toJSON: () => ({ id: "c1" }),
+    });
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasConnection, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasAnnotation, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasPoolPlacement, "findAll").mockImplementation(async (options) =>
+      options.lock ? pools : pools.map((p) => ({ toJSON: () => ({ ...pool, id: p.id }) })));
+  }
+
+  it("accepts a pools-only commit in one transaction and broadcasts one canonical canvasUpdate snapshot", async () => {
+    const t = mockTransaction();
+    const row = { id: pool.id, update: vi.fn().mockResolvedValue(undefined) };
+    mockSnapshot([row]);
+    const res = await putGroups({ pools: [pool] });
+    expect(res.status).toBe(200);
+    expect(CanvasPoolPlacement.findAll).toHaveBeenCalledWith({
+      where: { canvas_id: "c1", id: [pool.id] },
+      order: [["id", "ASC"]], lock: true, transaction: t,
+    });
+    expect(row.update).toHaveBeenCalledExactlyOnceWith(
+      { positionX: pool.positionX, positionY: pool.positionY }, { transaction: t },
+    );
+    expect(t.commit).toHaveBeenCalledOnce();
+    expect(t.rollback).not.toHaveBeenCalled();
+    expect(socketService.emitToRoom).toHaveBeenCalledExactlyOnceWith("c1", "canvasUpdate", {
+      canvas: { id: "c1" }, drafts: [], connections: [], groups: [], annotations: [], pools: [pool],
+    });
+    expect(t.commit.mock.invocationCallOrder[0]).toBeLessThan(socketService.emitToRoom.mock.invocationCallOrder[0]);
+  });
+
+  it("writes pools and cards through the same transaction after locking all referenced rows", async () => {
+    const t = mockTransaction();
+    const row = { id: pool.id, update: vi.fn().mockResolvedValue(undefined) };
+    mockSnapshot([row]);
+    const card = cardRow("d1");
+    CanvasDraft.findAll.mockImplementation(async (options) => options.lock ? [card] : []);
+    const res = await putGroups({ positions: [BODY.positions[0]], pools: [pool] });
+    expect(res.status).toBe(200);
+    expect(card.update).toHaveBeenCalledWith({ positionX: 16, positionY: 64 }, { transaction: t });
+    expect(row.update).toHaveBeenCalledWith(expect.anything(), { transaction: t });
+    expect(CanvasPoolPlacement.findAll.mock.invocationCallOrder[0]).toBeLessThan(card.update.mock.invocationCallOrder[0]);
+    expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["non-array", {}], ["null", null], ["null entry", [null]],
+    ["empty id", [{ ...pool, id: "" }]], ["non-string id", [{ ...pool, id: 2 }]],
+    ["missing coordinate", [{ id: "pl-1", positionX: 1 }]],
+    ["string coordinate", [{ ...pool, positionY: "1" }]],
+    ["null coordinate", [{ ...pool, positionX: null }]],
+    ["duplicates", [pool, { ...pool, positionX: 1 }]],
+  ])("rejects %s before opening a transaction", async (_label, pools) => {
+    const transaction = vi.spyOn(Canvas.sequelize, "transaction");
+    const res = await putGroups({ pools });
+    expect(res.status).toBe(400);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-finite JSON number before opening a transaction", async () => {
+    const transaction = vi.spyOn(Canvas.sequelize, "transaction");
+    const res = await request(buildApp()).put("/api/canvas/c1/draft-positions")
+      .set("Content-Type", "application/json")
+      .send('{"pools":[{"id":"pl-1","positionX":1e999,"positionY":0}]}');
+    expect(res.status).toBe(400);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing", "foreign"])("rejects a %s placement before any batch writes", async (id) => {
+    const t = mockTransaction();
+    const cards = mockCanvasDrafts(["d1"]);
+    vi.spyOn(CanvasPoolPlacement, "findAll").mockResolvedValue([]);
+    const res = await putGroups({ positions: [BODY.positions[0]], pools: [{ ...pool, id }] });
+    expect(res.status).toBe(404);
+    expect(CanvasPoolPlacement.findAll).toHaveBeenCalledWith(expect.objectContaining({
+      where: { canvas_id: "c1", id: [id] }, transaction: t,
+    }));
+    expect(cards.get("d1").update).not.toHaveBeenCalled();
+    expect(t.rollback).toHaveBeenCalledOnce();
+    expect(t.commit).not.toHaveBeenCalled();
+    expect(socketService.emitToRoom).not.toHaveBeenCalled();
+  });
+
+  it("rejects a pools-only batch for view-only users", async () => {
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "view" });
+    const transaction = vi.spyOn(Canvas.sequelize, "transaction");
+    expect((await putGroups({ pools: [pool] })).status).toBe(403);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+});
+
 describe("PUT /:canvasId/draft-positions — groups[]", () => {
   beforeEach(() => {
     vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });

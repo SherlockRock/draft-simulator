@@ -601,7 +601,9 @@ describe("ephemeral relays — authorize → broadcast only", () => {
 describe("relaySelectionMove — authorized, validated batch relay", () => {
   const draft = { draftId: "d-1", positionX: -12.5, positionY: 0 };
   const group = { groupId: "g-1", positionX: 100, positionY: 200.25 };
-  const payload = { drafts: [draft], groups: [group] };
+  const annotation = { annotationId: "a-1", positionX: 1, positionY: -2 };
+  const pool = { placementId: "pl-1", positionX: 3, positionY: 4 };
+  const payload = { drafts: [draft], groups: [group], annotations: [annotation], pools: [pool] };
 
   it.each(["edit", "admin"])("broadcasts one batch to the canvas except the sender for %s access", async (permission) => {
     mockPermissions({ "c-1": permission });
@@ -640,6 +642,12 @@ describe("relaySelectionMove — authorized, validated batch relay", () => {
   it.each([
     ["one draft", { drafts: [draft], groups: [] }],
     ["one group", { drafts: [], groups: [group] }],
+    ["one annotation", { drafts: [], groups: [], annotations: [annotation] }],
+    ["one pool", { drafts: [], groups: [], pools: [pool] }],
+    ["500 items across all four arrays", {
+      drafts: Array(125).fill(draft), groups: Array(125).fill(group),
+      annotations: Array(125).fill(annotation), pools: Array(125).fill(pool),
+    }],
     ["500 mixed items", {
       drafts: Array.from({ length: 250 }, (_, i) => ({ ...draft, draftId: `d-${i}` })),
       groups: Array.from({ length: 250 }, (_, i) => ({ ...group, groupId: `g-${i}` })),
@@ -650,7 +658,9 @@ describe("relaySelectionMove — authorized, validated batch relay", () => {
 
     await gate.relaySelectionMove({ actor: ACTOR, canvasId: "c-1", ...batch });
 
-    expect(exceptEmit).toHaveBeenCalledExactlyOnceWith("selectionMoved", batch);
+    expect(exceptEmit).toHaveBeenCalledExactlyOnceWith("selectionMoved", {
+      annotations: [], pools: [], ...batch,
+    });
     expect(SelectionMoveSchema.safeParse({ canvasId: "c-1", ...batch }).success).toBe(true);
     expect(SelectionMovedSchema.safeParse(batch).success).toBe(true);
   });
@@ -662,6 +672,14 @@ describe("relaySelectionMove — authorized, validated batch relay", () => {
     ["non-array groups", { drafts: [], groups: "groups" }],
     ["null arrays", { drafts: null, groups: null }],
     ["empty batch", { drafts: [], groups: [] }],
+    ["non-array annotations", { drafts: [], groups: [], annotations: {} }],
+    ["null pools", { drafts: [], groups: [], pools: null }],
+    ["missing annotation id", { drafts: [], groups: [], annotations: [{ positionX: 1, positionY: 2 }] }],
+    ["non-string pool id", { drafts: [], groups: [], pools: [{ ...pool, placementId: 1 }] }],
+    ["501 items across all four arrays", {
+      drafts: Array(125).fill(draft), groups: Array(125).fill(group),
+      annotations: Array(125).fill(annotation), pools: Array(126).fill(pool),
+    }],
     ["null draft", { drafts: [null], groups: [] }],
     ["null group", { drafts: [], groups: [null] }],
     ["non-string draft id", { drafts: [{ ...draft, draftId: 1 }], groups: [] }],
@@ -675,7 +693,7 @@ describe("relaySelectionMove — authorized, validated batch relay", () => {
       groups: Array.from({ length: 251 }, (_, i) => ({ ...group, groupId: `g-${i}` })),
     }],
   ];
-  for (const [arrayKey, entry] of [["drafts", draft], ["groups", group]]) {
+  for (const [arrayKey, entry] of [["drafts", draft], ["groups", group], ["annotations", annotation], ["pools", pool]]) {
     for (const coordinate of ["positionX", "positionY"]) {
       for (const value of [NaN, Infinity, -Infinity, "10", null, undefined]) {
         invalidBatches.push([

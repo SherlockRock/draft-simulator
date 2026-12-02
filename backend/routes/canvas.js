@@ -862,6 +862,7 @@ async function commitDraftPositions({
   canvasId,
   positions,
   annotations,
+  pools,
   groups,
   group,
 }) {
@@ -879,7 +880,7 @@ async function commitDraftPositions({
     // COMMIT_RETRIES only masked it.
     //
     // The rule, in full:
-    //   1. one fixed TYPE order — Group, then Card, then annotation;
+    //   1. one fixed TYPE order — Group, then Card, annotation, pool placement;
     //   2. ids deduped and sorted ASCENDING within each type;
     //   3. every referenced row validated before the first write;
     //   4. Groups locked canvas-wide whenever ancestry can change.
@@ -1023,6 +1024,25 @@ async function commitDraftPositions({
       }
     }
 
+    // --- Type 4: pool placements (always top-level) ---
+    const poolIds = sortedUnique(pools.map((p) => p.id));
+    const lockedPoolById = new Map();
+    if (poolIds.length > 0) {
+      const rows = await CanvasPoolPlacement.findAll({
+        where: { canvas_id: canvasId, id: poolIds },
+        order: [["id", "ASC"]],
+        lock: true,
+        transaction: t,
+      });
+      for (const row of rows) lockedPoolById.set(row.id, row);
+      for (const poolId of poolIds) {
+        if (!lockedPoolById.has(poolId)) {
+          await t.rollback();
+          return { status: 404, error: `Pool ${poolId} not found on canvas` };
+        }
+      }
+    }
+
     // An imported series' names, length and draft type are esclub's (S3 D9),
     // as in the group PUT: those keys are dropped here, before any write. Read
     // after every lock above, with no lock of its own.
@@ -1111,6 +1131,13 @@ async function commitDraftPositions({
       await lockedAnnotationById.get(a.id).update(updates, { transaction: t });
     }
 
+    for (const p of pools) {
+      await lockedPoolById.get(p.id).update(
+        { positionX: p.positionX, positionY: p.positionY },
+        { transaction: t },
+      );
+    }
+
     let updatedGroup = null;
     if (standaloneGroupId) {
       // ALWAYS the locked instance — the `?? await CanvasGroup.findOne(...)`
@@ -1156,8 +1183,8 @@ async function commitDraftPositions({
 }
 
 // Batch position commit: grid snap/swap, arrange-as-grid, and container moves.
-// Updates all drafts, any moved Groups plus their descendants, and optionally
-// one group's metadata/dimensions in a single transaction, then broadcasts.
+// Updates drafts, annotations, pools, any moved Groups plus their descendants,
+// and optionally one group's metadata/dimensions in one transaction, then broadcasts.
 router.put("/:canvasId/draft-positions", protect, async (req, res) => {
   try {
     const { canvasId } = req.params;
@@ -1264,6 +1291,30 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
         .json({ error: "annotations must not contain the same id twice" });
     }
 
+    const rawPools = req.body.pools;
+    if (rawPools !== undefined && !Array.isArray(rawPools)) {
+      return res.status(400).json({
+        error: "pools must be an array of {id, positionX, positionY}",
+      });
+    }
+    const pools = rawPools ?? [];
+    const validPools = pools.every(
+      (p) =>
+        p &&
+        typeof p.id === "string" &&
+        p.id.length > 0 &&
+        Number.isFinite(p.positionX) &&
+        Number.isFinite(p.positionY),
+    );
+    if (!validPools) {
+      return res.status(400).json({
+        error: "pools must be an array of {id, positionX, positionY}",
+      });
+    }
+    if (new Set(pools.map((p) => p.id)).size !== pools.length) {
+      return res.status(400).json({ error: "pools must not contain the same id twice" });
+    }
+
     // Emptiness is validated separately from shape: an empty group has no
     // cards to place, so "Arrange as grid" legitimately sends positions: []
     // with only the group's layout/dimensions. Requiring a non-empty
@@ -1282,11 +1333,12 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
       positions.length === 0 &&
       groups.length === 0 &&
       annotations.length === 0 &&
+      pools.length === 0 &&
       !groupCarriesWork
     ) {
       return res.status(400).json({
         error:
-          "Nothing to update: provide positions, annotations, groups, or a group with width/height/metadata",
+          "Nothing to update: provide positions, annotations, pools, groups, or a group with width/height/metadata",
       });
     }
 
@@ -1297,6 +1349,7 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
           canvasId,
           positions,
           annotations,
+          pools,
           groups,
           group,
         });
@@ -1314,7 +1367,17 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
 
     await touchCanvasTimestamp(canvasId);
 
+    // Pool positions already converge through canvasUpdate on the single-pool
+    // PATCH path. One snapshot covers the whole mixed batch, avoiding N full
+    // snapshots and redundant per-type events. Build before acknowledging.
+    const snapshot = pools.length > 0 ? await buildCanvasSnapshot(canvasId) : null;
+
     res.status(200).json({ success: true });
+
+    if (snapshot) {
+      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      return;
+    }
 
     // Group events go FIRST. A mixed commit tears for one frame either way, but
     // the two tears are not the same size: under ADR-0006 a Card's world

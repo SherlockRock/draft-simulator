@@ -118,6 +118,8 @@ function setupCanvasHandlers(socket, gate, wrapSocketHandler) {
       canvasId: data.canvasId,
       drafts: data.drafts,
       groups: data.groups,
+      annotations: data.annotations,
+      pools: data.pools,
     }),
   );
 

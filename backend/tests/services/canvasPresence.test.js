@@ -18,6 +18,70 @@ beforeEach(() => {
   store = createPresenceStore();
 });
 
+describe("selection presence", () => {
+  const items = [{ kind: "annotation", id: "a-1" }, { kind: "pool", id: "pl-1" }];
+
+  it("stores one last-tab selection per user per canvas and omits socket ownership from snapshots", () => {
+    store.join("c-1", ALICE, "s-1");
+    store.join("c-1", ALICE, "s-2");
+    store.join("c-1", BOB, "s-bob");
+    store.join("c-2", ALICE, "s-1");
+    expect(store.setSelection("c-1", ALICE.userId, "s-1", items)).toBe(true);
+    expect(store.setSelection("c-1", ALICE.userId, "s-2", [items[1]])).toBe(true);
+    store.setSelection("c-1", BOB.userId, "s-bob", [items[0]]);
+    expect(store.selectionsSnapshot("c-1")).toEqual([
+      { userId: ALICE.userId, items: [items[1]] },
+      { userId: BOB.userId, items: [items[0]] },
+    ]);
+    expect(store.selectionsSnapshot("c-2")).toEqual([]);
+    expect(store.selectionsSnapshot("missing")).toEqual([]);
+  });
+
+  it("ignores unknown users/sockets and copies stored and returned items", () => {
+    expect(store.setSelection("missing", ALICE.userId, "s-1", items)).toBe(false);
+    store.join("c-1", ALICE, "s-1");
+    expect(store.setSelection("c-1", BOB.userId, "s-1", items)).toBe(false);
+    expect(store.setSelection("c-1", ALICE.userId, "unknown", items)).toBe(false);
+    const input = items.map((item) => ({ ...item }));
+    store.setSelection("c-1", ALICE.userId, "s-1", input);
+    input[0].id = "changed";
+    store.selectionsSnapshot("c-1")[0].items[0].id = "also changed";
+    expect(store.selectionsSnapshot("c-1")).toEqual([{ userId: ALICE.userId, items }]);
+  });
+
+  it("clears on explicit empty selection, including from another tab", () => {
+    store.join("c-1", ALICE, "s-1");
+    store.join("c-1", ALICE, "s-2");
+    store.setSelection("c-1", ALICE.userId, "s-1", items);
+    expect(store.setSelection("c-1", ALICE.userId, "s-2", [])).toBe(true);
+    expect(store.selectionsSnapshot("c-1")).toEqual([]);
+  });
+
+  it("leave clears only the owning socket's selection while another tab remains", () => {
+    store.join("c-1", ALICE, "s-1");
+    store.join("c-1", ALICE, "s-2");
+    store.setSelection("c-1", ALICE.userId, "s-2", items);
+    store.leave("c-1", ALICE.userId, "s-1");
+    expect(store.selectionsSnapshot("c-1")).toHaveLength(1);
+    store.join("c-1", ALICE, "s-1");
+    store.leave("c-1", ALICE.userId, "s-2");
+    expect(store.selectionsSnapshot("c-1")).toEqual([]);
+  });
+
+  it("disconnect cleanup reports only owned selections across canvases", () => {
+    store.join("c-1", ALICE, "s-1");
+    store.join("c-2", ALICE, "s-1");
+    store.join("c-2", ALICE, "s-2");
+    store.setSelection("c-1", ALICE.userId, "s-1", items);
+    store.setSelection("c-2", ALICE.userId, "s-2", items);
+    expect(store.clearSelectionsOf("s-1")).toEqual([{ canvasId: "c-1", userId: ALICE.userId }]);
+    expect(store.clearSelectionsOf("s-1")).toEqual([]);
+    expect(store.selectionsSnapshot("c-2")).toHaveLength(1);
+    store.leaveAll("s-2");
+    expect(store.selectionsSnapshot("c-2")).toEqual([]);
+  });
+});
+
 describe("createPresenceStore", () => {
   it("join reports a newly present user and snapshot lists them", () => {
     const joined = store.join("c-1", ALICE, "sock-1");
