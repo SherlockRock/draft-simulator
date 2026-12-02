@@ -97,6 +97,22 @@ import {
 } from "./utils/poolDropResolver";
 import { validateSocketEvent } from "./utils/socketValidation";
 import { CanvasCard } from "./components/CanvasCard";
+import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
+import { useCanvasSelection } from "./hooks/useCanvasSelection";
+import { useSelectionPresence } from "./hooks/useSelectionPresence";
+import { usePoolSelectionSizes } from "./hooks/usePoolSelectionSizes";
+import { RemoteSelectionOverlay } from "./components/RemoteSelectionOverlay";
+import { selectOnly, selectionSize } from "./utils/canvasSelection";
+import type { MultiDragRelayPayload } from "./utils/canvasMultiDrag";
+import { selectionRelayPackets } from "./utils/selectionRelayPackets";
+import { markPanHintShown, shouldShowPanHint } from "./utils/canvasPanHint";
+import {
+    SelectionMovedSchema,
+    type CanvasObjectMoved,
+    type AnnotationMoved,
+    type PoolMoved,
+    type GroupMoved
+} from "@draft-sim/shared-types";
 import { CanvasPoolCard } from "./components/CanvasPoolCard";
 import { PoolChampionPicker } from "./components/PoolChampionPicker";
 import { PoolOverlayEditor } from "./components/PoolOverlayEditor";
@@ -373,6 +389,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         justReconnected,
         clearReconnected,
         presenceUsers,
+        admissionVersion,
+        remoteSelections,
         annotationLockOf,
         pickSync,
         pickSyncVersion
@@ -433,8 +451,15 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const [canvasGroups, setCanvasGroups] = createStore<CanvasGroup[]>([]);
     const [annotations, setAnnotations] = createStore<CanvasAnnotation[]>([]);
     const [canvasPools, setCanvasPools] = createStore<CanvasPoolPlacement[]>([]);
-    // Read by CanvasPoolCard's isSelected prop below.
-    const [selectedPoolId, setSelectedPoolId] = createSignal<string | null>(null);
+    const selectedPoolId = () =>
+        canvasSelection.selectionItems().length === 1
+            ? (canvasSelection.selectionItems().find((item) => item.kind === "pool")
+                  ?.id ?? null)
+            : null;
+    const setSelectedPoolId = (id: string | null) =>
+        id
+            ? canvasSelection.setSelection(selectOnly({ kind: "pool", id }))
+            : canvasSelection.clearSelection();
     // Set by createPoolMutation.onSuccess so a freshly created pool opens
     // straight into its name field; read by CanvasPoolCard's isRenaming prop,
     // which mounts the rename input.
@@ -680,13 +705,15 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         draft: CanvasDraft;
         position: { x: number; y: number };
     } | null>(null);
-    // Selection is annotation-local and deliberately NOT a general selection
-    // model: D2 puts multi-select in Grid Layout slice 2, and building an
-    // annotation-flavoured one here would guarantee two selection models meet
-    // badly later. One id, cleared on background mousedown.
-    const [selectedAnnotationId, setSelectedAnnotationId] = createSignal<string | null>(
-        null
-    );
+    const selectedAnnotationId = () =>
+        selectionSize(canvasSelection.selection()) === 1
+            ? (canvasSelection.selectionItems().find((item) => item.kind === "annotation")
+                  ?.id ?? null)
+            : null;
+    const setSelectedAnnotationId = (id: string | null) =>
+        id
+            ? canvasSelection.setSelection(selectOnly({ kind: "annotation", id }))
+            : canvasSelection.clearSelection();
     const [editingAnnotationId, setEditingAnnotationId] = createSignal<string | null>(
         null
     );
@@ -3304,14 +3331,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             );
         };
         socket.on("draftUpdate", onDraftUpdate);
-        socket.on("canvasObjectMoved", (rawData: unknown) => {
-            const data = validateSocketEvent(
-                "canvasObjectMoved",
-                rawData,
-                CanvasObjectMovedSchema
-            );
-            if (!data) return;
-            if (dragState().activeBoxId !== data.draftId) {
+        const applyDraftMove = (data: CanvasObjectMoved) => {
+            if (
+                dragState().activeBoxId !== data.draftId &&
+                !canvasSelection.isDragging({ kind: "draft", id: data.draftId })
+            ) {
                 // A live mid-drag frame from another client. Mark it in-flight
                 // BEFORE the store write, so no row derivation this tick sees
                 // the arbitrary y as a settled row.
@@ -3321,15 +3345,20 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     positionY: data.positionY
                 });
             }
-        });
-        socket.on("annotationMoved", (rawData: unknown) => {
+        };
+        socket.on("canvasObjectMoved", (rawData: unknown) => {
             const data = validateSocketEvent(
-                "annotationMoved",
+                "canvasObjectMoved",
                 rawData,
-                AnnotationMovedSchema
+                CanvasObjectMovedSchema
             );
-            if (!data) return;
-            if (draggedAnnotationId() !== data.annotationId) {
+            if (data) applyDraftMove(data);
+        });
+        const applyAnnotationMove = (data: AnnotationMoved) => {
+            if (
+                draggedAnnotationId() !== data.annotationId &&
+                !canvasSelection.isDragging({ kind: "annotation", id: data.annotationId })
+            ) {
                 // Mark in-flight BEFORE the store write, so no row derivation
                 // this tick sees the arbitrary mid-gesture y as a settled row.
                 markRelayedDrag(data.annotationId);
@@ -3338,6 +3367,14 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     positionY: data.positionY
                 });
             }
+        };
+        socket.on("annotationMoved", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "annotationMoved",
+                rawData,
+                AnnotationMovedSchema
+            );
+            if (data) applyAnnotationMove(data);
         });
         socket.on("annotationResized", (rawData: unknown) => {
             const data = validateSocketEvent(
@@ -3390,15 +3427,20 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             pendingPoolOps.set(data.placementId, remaining);
             setCanvasPools((p) => p.id === data.placementId, "Pool", reconcile(pool));
         });
-        socket.on("poolMoved", (rawData: unknown) => {
-            const data = validateSocketEvent("poolMoved", rawData, PoolMovedSchema);
-            if (!data) return;
-            if (draggedPoolId() !== data.placementId) {
+        const applyPoolMove = (data: PoolMoved) => {
+            if (
+                draggedPoolId() !== data.placementId &&
+                !canvasSelection.isDragging({ kind: "pool", id: data.placementId })
+            ) {
                 setCanvasPools((p) => p.id === data.placementId, {
                     positionX: data.positionX,
                     positionY: data.positionY
                 });
             }
+        };
+        socket.on("poolMoved", (rawData: unknown) => {
+            const data = validateSocketEvent("poolMoved", rawData, PoolMovedSchema);
+            if (data) applyPoolMove(data);
         });
         socket.on(
             "canvasMutationError",
@@ -3544,11 +3586,12 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 );
             }
         );
-        socket.on("groupMoved", (rawData: unknown) => {
-            const data = validateSocketEvent("groupMoved", rawData, GroupMovedSchema);
-            if (!data) return;
+        const applyGroupMove = (data: GroupMoved) => {
             const gState = groupDragState();
-            if (gState.activeGroupId !== data.groupId) {
+            if (
+                gState.activeGroupId !== data.groupId &&
+                !canvasSelection.isDragging({ kind: "group", id: data.groupId })
+            ) {
                 // A live mid-drag frame from another client — see relayedDrags.
                 markRelayedDrag(data.groupId);
                 // LIVE events only (A3 revised). `subtree` is set by
@@ -3590,7 +3633,28 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         : {})
                 });
             }
+        };
+        socket.on("groupMoved", (rawData: unknown) => {
+            const data = validateSocketEvent("groupMoved", rawData, GroupMovedSchema);
+            if (data) applyGroupMove(data);
         });
+        const onSelectionMoved = (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "selectionMoved",
+                rawData,
+                SelectionMovedSchema
+            );
+            if (!data) return;
+            batch(() => {
+                for (const draft of data.drafts) applyDraftMove(draft);
+                for (const group of data.groups)
+                    applyGroupMove({ ...group, subtree: true });
+                for (const annotation of data.annotations)
+                    applyAnnotationMove(annotation);
+                for (const pool of data.pools) applyPoolMove(pool);
+            });
+        };
+        socket.on("selectionMoved", onSelectionMoved);
         socket.on("groupResized", (rawData: unknown) => {
             const data = validateSocketEvent("groupResized", rawData, GroupResizedSchema);
             if (!data) return;
@@ -3641,6 +3705,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             socket.off("vertexUpdated");
             socket.off("vertexDeleted");
             socket.off("groupMoved");
+            socket.off("selectionMoved");
             socket.off("groupResized");
         });
     });
@@ -4116,22 +4181,95 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const isInteractiveCardTarget = (target: EventTarget | null) => {
         return (
-            target instanceof HTMLElement &&
+            target instanceof Element &&
             !!target.closest(
                 '[data-canvas-slot-root="true"], input, button, select, textarea, [contenteditable="true"]'
             )
         );
     };
 
+    const emitSelectionMove = (payload: MultiDragRelayPayload) => {
+        if (isLocalMode() || !canEdit()) return;
+        for (const packet of selectionRelayPackets(payload)) {
+            socketAccessor()?.emit("selectionMove", {
+                canvasId: canvasId(),
+                ...packet
+            });
+        }
+    };
+    const throttledSelectionMove = debounce(emitSelectionMove, 25);
+    const poolSelectionSizes = usePoolSelectionSizes();
+    const canvasSelection = useCanvasSelection({
+        tree: canvasTree,
+        pools: () => canvasPools,
+        annotationSize: annotationRenderRect,
+        poolSize: poolSelectionSizes.sizeOf,
+        isAnnotationPinned: (id) =>
+            !!annotationLockOf(id) || editingAnnotationId() === id,
+        cardLayout: () => props.cardLayout(),
+        viewport: () => props.viewport(),
+        screenToWorld,
+        canEdit,
+        isConnectionMode,
+        isLocalMode,
+        writeDraft: (id, position) => setCanvasDrafts((d) => d.Draft.id === id, position),
+        writeAnnotation: (id, position) => setAnnotations((a) => a.id === id, position),
+        writePool: (id, position) => setCanvasPools((p) => p.id === id, position),
+        moveGroup: (id, dx, dy) =>
+            applyGroupPositionWrites(subtreeMoveWrites(canvasTree(), id, dx, dy)),
+        commit: (payload) => {
+            if (isLocalMode()) {
+                localUpdateDraftPositions({
+                    ...payload,
+                    groups: payload.groups.flatMap((g) => subtreeRows(canvasTree(), g.id))
+                });
+                refreshFromLocal();
+            } else
+                updateDraftPositionsMutation.mutate({ canvasId: canvasId(), ...payload });
+        },
+        resyncGroupSize: (id) => resyncGroupSize(id),
+        emitSelectionMove: (payload, immediate) =>
+            (immediate ? emitSelectionMove : throttledSelectionMove)(payload),
+        onFirstMarquee: () => {
+            let storage = null;
+            try {
+                storage = window.localStorage;
+            } catch {
+                /* Storage may be disabled. */
+            }
+            if (shouldShowPanHint(storage)) {
+                markPanHintShown(storage);
+                toast(
+                    "Left-drag now selects. To pan, drag with the right or middle mouse button."
+                );
+            }
+        }
+    });
+    const { selection } = canvasSelection;
+    const remoteSelectionRects = useSelectionPresence({
+        canvasId,
+        socket: socketAccessor,
+        connected: () => connectionStatus() === "connected",
+        admissionVersion,
+        isLocalMode,
+        items: canvasSelection.selectionItems,
+        remoteSelections,
+        users: presenceUsers,
+        worldRectOf: canvasSelection.worldRectOf
+    });
+
     const onBoxMouseDown = (draftId: string, e: MouseEvent) => {
         if (e.button !== 0) return;
         canvasContext.closeSharePopper();
         if (isConnectionMode()) return;
-        if (!canEdit()) return;
-
         if (isInteractiveCardTarget(e.target)) {
             return;
         }
+        if (canvasSelection.handleSelectPress({ kind: "draft", id: draftId }, e)) return;
+        if (!canEdit()) return;
+        const pressed = canvasDrafts.find((d) => d.Draft.id === draftId);
+        if (canvasGroups.some((g) => g.id === pressed?.group_id && g.type === "series"))
+            return;
         e.preventDefault();
         const cd = canvasDrafts.find((b) => b.Draft.id === draftId);
         if (cd) {
@@ -4167,12 +4305,18 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const onAnnotationMouseDown = (e: MouseEvent, annotation: CanvasAnnotation) => {
         if (e.button !== 0) return;
         canvasContext.closeSharePopper();
-        if (isConnectionMode() || !canEdit()) return;
+        if (isConnectionMode()) return;
         if (isInteractiveCardTarget(e.target)) return;
-        e.preventDefault();
         e.stopPropagation();
-        setSelectedAnnotationId(annotation.id);
-        setSelectedPoolId(null);
+        if (
+            canvasSelection.handleSelectPress(
+                { kind: "annotation", id: annotation.id },
+                e
+            )
+        )
+            return;
+        if (!canEdit()) return;
+        e.preventDefault();
         const worldCoords = screenToWorld(e.clientX, e.clientY);
         const group = annotation.group_id
             ? canvasGroups.find((entry) => entry.id === annotation.group_id)
@@ -4198,19 +4342,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         });
     };
 
-    // Gate mirrors onAnnotationMouseDown's (~3695) — pool selection is
-    // pool-local like annotation selection (design §6.3). Pools carry no
-    // `group_id`, so the grab offset is plain world-space math (no
-    // group-relative conversion to fold in) — see `poolGrabOffset`.
+    // Pools have no group-relative conversion in their single-drag grab offset.
     const onPoolMouseDown = (e: MouseEvent, placement: CanvasPoolPlacement) => {
         if (e.button !== 0) return;
         canvasContext.closeSharePopper();
-        if (isConnectionMode() || !canEdit()) return;
+        if (isConnectionMode()) return;
         if (isInteractiveCardTarget(e.target)) return;
-        e.preventDefault();
         e.stopPropagation();
-        setSelectedPoolId(placement.id);
-        setSelectedAnnotationId(null);
+        if (canvasSelection.handleSelectPress({ kind: "pool", id: placement.id }, e))
+            return;
+        if (!canEdit()) return;
+        e.preventDefault();
         const worldCoords = screenToWorld(e.clientX, e.clientY);
         const { offsetX, offsetY } = poolGrabOffset(
             placement,
@@ -4325,15 +4467,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const onBackgroundMouseDown = (e: MouseEvent) => {
         if (e.button !== 0) return;
         canvasContext.closeSharePopper();
-        setSelectedAnnotationId(null);
         setEditingAnnotationId(null);
-        setSelectedPoolId(null);
 
         if (isConnectionMode()) {
             clearConnectionSelection();
         }
 
         const target = e.target instanceof HTMLElement ? e.target : null;
+        if (!isConnectionMode() && target && canvasContainerRef?.contains(target)) {
+            canvasSelection.startMarquee(e);
+            return;
+        }
         if (
             target &&
             (target === canvasContainerRef || canvasContainerRef?.contains(target))
@@ -4562,10 +4706,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         if (e.button !== 0) return;
         canvasContext.closeSharePopper();
         if (isConnectionMode()) return;
+        const target = e.target;
+        if (target instanceof Element && target.closest("button")) return;
+        if (canvasSelection.handleSelectPress({ kind: "group", id: groupId }, e)) return;
         if (!canEdit()) return;
-
-        const target = e.target as HTMLElement;
-        if (target.closest("button")) return;
 
         e.preventDefault();
         const group = canvasGroups.find((g) => g.id === groupId);
@@ -6361,6 +6505,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     document.querySelector('[data-modal-overlay="true"]') !== null
             });
             if (annotationShortcut === "start-editing") {
+                if (!canEdit()) return;
                 e.preventDefault();
                 setEditingAnnotationId(selectedAnnotationId());
                 return;
@@ -6390,6 +6535,15 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 setIsConnectionMode(false);
                 clearConnectionSelection();
                 setSelectedVertexForConnection(null);
+            }
+            if (
+                e.key === "Escape" &&
+                !isConnectionMode() &&
+                !isFocusedInteractiveTarget(e.target) &&
+                !document.querySelector('[data-modal-overlay="true"]')
+            ) {
+                canvasSelection.cancelGesture();
+                canvasSelection.clearSelection();
             }
         };
 
@@ -6437,6 +6591,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 setPreviewMousePos(screenToWorld(e.clientX, e.clientY));
             }
 
+            if (canvasSelection.onMouseMove(e)) return;
             const vState = vertexDragState();
             if (vState.connectionId && vState.vertexId) {
                 const worldCoords = screenToWorld(e.clientX, e.clientY);
@@ -6918,6 +7073,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         };
 
         const onWindowMouseUp = (e: MouseEvent) => {
+            if (canvasSelection.onMouseUp(e)) return;
             if (e.button === 2) {
                 // The contextmenu event consumes the flag (it fires after
                 // mouseup on Windows/macOS); this deferred clear only covers
@@ -7451,6 +7607,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 onContextMenu={handleCanvasContextMenu}
                 onMouseMove={onCursorMouseMove}
             >
+                <CanvasSelectionOverlay bounds={canvasSelection.marqueeScreenBounds} />
                 <CanvasSidebar
                     icon={props.canvasData?.icon}
                     name={props.canvasData?.name}
@@ -7609,6 +7766,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         "transform-origin": "0 0"
                     }}
                 >
+                    <RemoteSelectionOverlay
+                        selections={remoteSelectionRects}
+                        zoom={viewportZoom}
+                    />
                     {/* Render Groups, parent-then-subtree (decision 12).
 
                         Pre-order DFS, NOT a depth sort: a depth sort paints
@@ -7644,6 +7805,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                         }
                                         zoom={viewportZoom}
                                         isPanning={dragState().isPanning}
+                                        isSelected={() =>
+                                            selection().groups.has(group.id)
+                                        }
                                         onGroupMouseDown={onGroupMouseDown}
                                         onBodyMouseDown={onBackgroundMouseDown}
                                         onDeleteGroup={handleDeleteGroup}
@@ -7695,6 +7859,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                     handlePickChange={handlePickChange}
                                                     zoom={viewportZoom}
                                                     lodActive={lodActive}
+                                                    isSelected={() =>
+                                                        selection().drafts.has(
+                                                            cd.Draft.id
+                                                        )
+                                                    }
                                                     onBoxMouseDown={onBoxMouseDown}
                                                     cardLayout={props.cardLayout}
                                                     isConnectionMode={isConnectionMode()}
@@ -7788,6 +7957,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                         selectedAnnotationId() ===
                                                         annotation.id
                                                     }
+                                                    isSelectionHighlighted={() =>
+                                                        selection().annotations.has(
+                                                            annotation.id
+                                                        )
+                                                    }
                                                     editingAnnotationId={
                                                         editingAnnotationId
                                                     }
@@ -7837,6 +8011,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     drafts={getDraftsForGroup(group.id)}
                                     zoom={viewportZoom}
                                     isPanning={dragState().isPanning}
+                                    isSelected={() => selection().groups.has(group.id)}
                                     onGroupMouseDown={onGroupMouseDown}
                                     onBodyMouseDown={onBackgroundMouseDown}
                                     onDeleteGroup={handleDeleteGroup}
@@ -7862,6 +8037,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 handlePickChange={handlePickChange}
                                                 zoom={viewportZoom}
                                                 lodActive={lodActive}
+                                                isSelected={() =>
+                                                    selection().drafts.has(cd.Draft.id)
+                                                }
                                                 onBoxMouseDown={onBoxMouseDown}
                                                 cardLayout={props.cardLayout}
                                                 isConnectionMode={isConnectionMode()}
@@ -8022,6 +8200,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 handlePickChange={handlePickChange}
                                 zoom={viewportZoom}
                                 lodActive={lodActive}
+                                isSelected={() => selection().drafts.has(cd.Draft.id)}
                                 onBoxMouseDown={onBoxMouseDown}
                                 cardLayout={props.cardLayout}
                                 isConnectionMode={isConnectionMode()}
@@ -8078,6 +8257,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 isSelected={() =>
                                     selectedAnnotationId() === annotation.id
                                 }
+                                isSelectionHighlighted={() =>
+                                    selection().annotations.has(annotation.id)
+                                }
                                 editingAnnotationId={editingAnnotationId}
                                 lockedByName={() => annotationLockedByName(annotation.id)}
                                 onBlockedByLock={toastAnnotationLocked}
@@ -8107,9 +8289,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     <For each={canvasPools}>
                         {(pool) => (
                             <CanvasPoolCard
+                                zoom={viewportZoom}
+                                onMeasure={poolSelectionSizes.observe}
                                 placement={pool}
                                 canEdit={canEdit}
-                                isSelected={() => selectedPoolId() === pool.id}
+                                isSelected={() => selection().pools.has(pool.id)}
                                 isRenaming={() => renamingPoolId() === pool.id}
                                 onStartRename={(placementId) =>
                                     setRenamingPoolId(placementId)

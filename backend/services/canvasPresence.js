@@ -129,7 +129,7 @@ function createPresenceStore() {
       // viewport is the user's last-known canvas viewport (slice 4): null
       // until their client first broadcasts one, preserved while any of
       // their sockets remains, gone once they fully depart.
-      entry = { user, sockets: new Set(), viewport: null };
+      entry = { user, sockets: new Set(), viewport: null, selection: null };
       users.set(user.userId, entry);
     } else {
       entry.user = user;
@@ -147,6 +147,7 @@ function createPresenceStore() {
   }
 
   function leave(canvasId, userId, socketId) {
+    clearSelection(canvasId, userId, socketId);
     const indexed = socketIndex.get(socketId);
     if (indexed) {
       indexed.canvasIds.delete(canvasId);
@@ -199,6 +200,44 @@ function createPresenceStore() {
     if (entry) entry.viewport = null;
   }
 
+  // User-scoped, last tab wins. Only the socket that last set a selection
+  // may clear it on departure; another tab leaving must not erase it.
+  function setSelection(canvasId, userId, socketId, items) {
+    const entry = canvases.get(canvasId)?.get(userId);
+    if (!entry?.sockets.has(socketId)) return false;
+    entry.selection = items.length > 0
+      ? { socketId, items: items.map((item) => ({ ...item })) }
+      : null;
+    return true;
+  }
+
+  function clearSelection(canvasId, userId, socketId) {
+    const entry = canvases.get(canvasId)?.get(userId);
+    if (!entry?.selection || entry.selection.socketId !== socketId) return false;
+    entry.selection = null;
+    return true;
+  }
+
+  function clearSelectionsOf(socketId) {
+    const cleared = [];
+    for (const [canvasId, users] of canvases) {
+      for (const userId of users.keys()) {
+        if (clearSelection(canvasId, userId, socketId)) {
+          cleared.push({ canvasId, userId });
+        }
+      }
+    }
+    return cleared;
+  }
+
+  function selectionsSnapshot(canvasId) {
+    const users = canvases.get(canvasId);
+    if (!users) return [];
+    return [...users].flatMap(([userId, entry]) => entry.selection
+      ? [{ userId, items: entry.selection.items.map((item) => ({ ...item })) }]
+      : []);
+  }
+
   function snapshot(canvasId) {
     const users = canvases.get(canvasId);
     if (!users) return [];
@@ -215,6 +254,10 @@ function createPresenceStore() {
     socketsOf,
     setViewport,
     clearViewport,
+    setSelection,
+    clearSelection,
+    clearSelectionsOf,
+    selectionsSnapshot,
     snapshot,
     acquireAnnotationLock,
     releaseAnnotationLock,

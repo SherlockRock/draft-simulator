@@ -16,6 +16,7 @@ const {
   RolePoolMapSchema,
   RoleSchema,
   DraftPickMutationSchema,
+  SelectionMoveSchema,
 } = require("@draft-sim/shared-types");
 
 // Canvas Mutation Gate (see CONTEXT.md): the single seam for "may this actor
@@ -419,6 +420,22 @@ function createCanvasMutationGate({ io }) {
       .emit("groupMoved", { groupId, positionX, positionY, subtree: true });
   }
 
+  async function relaySelectionMove({ actor, canvasId, drafts, groups, annotations, pools }) {
+    await assertCanvasAccess({ userId: actor.userId, canvasId, level: "edit" });
+    const parsed = SelectionMoveSchema.safeParse({ canvasId, drafts, groups, annotations, pools });
+    if (!parsed.success) {
+      throw new InvalidMutationError("Invalid selection move payload");
+    }
+    io.to(canvasId)
+      .except(actor.socketId)
+      .emit("selectionMoved", {
+        drafts: parsed.data.drafts,
+        groups: parsed.data.groups,
+        annotations: parsed.data.annotations,
+        pools: parsed.data.pools,
+      });
+  }
+
   async function relayGroupResize({ actor, canvasId, groupId, width, height, positionX }) {
     await assertCanvasAccess({ userId: actor.userId, canvasId });
     io.to(canvasId)
@@ -565,6 +582,7 @@ function createCanvasMutationGate({ io }) {
     relayAnnotationResize,
     relayVertexMove,
     relayGroupMove,
+    relaySelectionMove,
     relayGroupResize,
     applyPoolAddChampion,
     applyPoolRemoveChampion,

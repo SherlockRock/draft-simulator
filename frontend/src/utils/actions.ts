@@ -276,6 +276,7 @@ export const updateCanvasDraftPositions = async (data: {
     canvasId: string;
     positions: DraftPositionUpdate[];
     annotations?: AnnotationPositionUpdate[];
+    pools?: { id: string; positionX: number; positionY: number }[];
     /**
      * Group rows to move and/or reparent, absolute world (ADR-0006). The server
      * fans a container's delta out over its descendants, so a subtree move
@@ -296,6 +297,7 @@ export const updateCanvasDraftPositions = async (data: {
         {
             positions: data.positions,
             ...(data.annotations ? { annotations: data.annotations } : {}),
+            ...(data.pools ? { pools: data.pools } : {}),
             ...(data.groups ? { groups: data.groups } : {}),
             group: data.group
         },

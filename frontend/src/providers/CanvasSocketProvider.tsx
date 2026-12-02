@@ -31,6 +31,10 @@ import {
 } from "../utils/presence";
 import { RemoteViewport, createRemoteViewportTracker } from "../utils/remoteViewports";
 import { createAnnotationLockTracker } from "../utils/annotationLocks";
+import {
+    createRemoteSelectionTracker,
+    type RemoteSelection
+} from "../utils/remoteSelections";
 import { CanvasDraftUpdateSchema, DraftPickAckSchema } from "@draft-sim/shared-types";
 import { createDraftPickSync, type DraftPickSync } from "../utils/draftPickSync";
 
@@ -38,10 +42,13 @@ export type CanvasSocketContextValue = SocketContextValue & {
     pickSync: DraftPickSync;
     pickSyncVersion: () => number;
     presenceUsers: () => PresenceUser[];
+    // Advances only after a valid snapshot admits this socket to the current canvas.
+    admissionVersion: () => number;
     // Last-known viewport of another present user, undefined when they have
     // no live canvas viewport (never broadcast, in a draft view, or cleared).
     remoteViewportOf: (userId: string) => RemoteViewport | undefined;
     annotationLockOf: (annotationId: string) => string | undefined;
+    remoteSelections: () => RemoteSelection[];
 };
 
 const CanvasSocketContext = createContext<CanvasSocketContextValue>();
@@ -66,6 +73,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
     const [reconnectAttempts, setReconnectAttempts] = createSignal(0);
     const [justReconnected, setJustReconnected] = createSignal(false);
     const [pickSyncVersion, setPickSyncVersion] = createSignal(0);
+    const [admissionVersion, setAdmissionVersion] = createSignal(0);
     const pickSync = createDraftPickSync({
         changed: () => setPickSyncVersion((version) => version + 1),
         send: (request, reply) => {
@@ -200,6 +208,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
     // an always-on listener is cheap. State machine is unit-tested.
     const viewportTracker = createRemoteViewportTracker(() => user()?.id);
     const lockTracker = createAnnotationLockTracker(() => user()?.id);
+    const selectionTracker = createRemoteSelectionTracker(() => user()?.id);
 
     createEffect(() => {
         const sock = socket();
@@ -217,6 +226,8 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             setPresence("users", reconcile(parsed.users, { key: "userId" }));
             viewportTracker.handleSnapshot(parsed.users);
             lockTracker.handleSnapshot(parsed.annotationLocks);
+            selectionTracker.handleSnapshot(parsed.selections);
+            setAdmissionVersion((version) => version + 1);
         };
 
         const onJoin = (data: unknown) => {
@@ -242,6 +253,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             );
             // A fully departed user's viewport is no longer jumpable.
             viewportTracker.handleViewportLeave(data, parsed.canvasId);
+            selectionTracker.handlePresenceLeave(data, parsed.canvasId);
         };
 
         // Viewport broadcast (slice 4): same quiet validation policy as
@@ -262,6 +274,10 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             const canvasId = presenceCanvasId();
             if (!canvasId) return;
             lockTracker.handleLockChanged(data, canvasId);
+        };
+        const onSelectionPresence = (data: unknown) => {
+            const canvasId = presenceCanvasId();
+            if (canvasId) selectionTracker.handleSelectionPresence(data, canvasId);
         };
 
         const onAnnotationLockDenied = (data: unknown) => {
@@ -289,6 +305,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         };
 
         sock.on("presenceSnapshot", onSnapshot);
+        sock.on("selectionPresence", onSelectionPresence);
         sock.on("presenceJoin", onJoin);
         sock.on("presenceLeave", onLeave);
         sock.on("viewportMove", onViewportMove);
@@ -298,6 +315,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         sock.on("canvasAccessRevoked", onAccessRevoked);
         onCleanup(() => {
             sock.off("presenceSnapshot", onSnapshot);
+            sock.off("selectionPresence", onSelectionPresence);
             sock.off("presenceJoin", onJoin);
             sock.off("presenceLeave", onLeave);
             sock.off("viewportMove", onViewportMove);
@@ -322,6 +340,7 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
             setPresence("users", reconcile([], { key: "userId" }));
             viewportTracker.reset();
             lockTracker.reset();
+            selectionTracker.reset();
             if (sock.connected) {
                 sock.emit("leaveCanvas", { canvasId });
             }
@@ -338,8 +357,10 @@ export function CanvasSocketProvider(props: { children: JSX.Element }) {
         justReconnected,
         clearReconnected,
         presenceUsers: () => presence.users,
+        admissionVersion,
         remoteViewportOf: viewportTracker.viewportOf,
-        annotationLockOf: lockTracker.lockedBy
+        annotationLockOf: lockTracker.lockedBy,
+        remoteSelections: selectionTracker.selections
     };
 
     // For anonymous users (local mode), skip the connection banner

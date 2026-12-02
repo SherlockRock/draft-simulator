@@ -1410,6 +1410,63 @@ export const GroupResizedSchema = z.object({
   positionX: z.number().optional(),
 });
 
+export const MAX_SELECTION_RELAY_ITEMS = 500;
+
+// Live multi-drag roots only. Receivers fan group positions out to subtrees;
+// the final persisted positions still arrive through the existing commit path.
+export const SelectionMovedSchema = z.object({
+  drafts: z.array(z.object({
+    draftId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })),
+  groups: z.array(z.object({
+    groupId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })),
+  annotations: z.array(z.object({
+    annotationId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })).default([]),
+  pools: z.array(z.object({
+    placementId: z.string(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+  })).default([]),
+}).refine(
+  ({ drafts, groups, annotations, pools }) => {
+    const count = drafts.length + groups.length + annotations.length + pools.length;
+    return count > 0 && count <= MAX_SELECTION_RELAY_ITEMS;
+  },
+  { message: `Selection move needs 1–${MAX_SELECTION_RELAY_ITEMS} items` },
+);
+
+export const SelectionMoveSchema = SelectionMovedSchema.safeExtend({
+  canvasId: z.string(),
+});
+
+export const MAX_SELECTION_PRESENCE_ITEMS = 500;
+
+export const SelectionItemSchema = z.object({
+  kind: z.enum(["draft", "group", "annotation", "pool"]),
+  id: z.string().min(1),
+});
+
+// Session ephemera: room membership is the ACL and the server stamps userId.
+export const SelectionPresenceSchema = z.object({
+  canvasId: z.string().min(1),
+  items: z.array(SelectionItemSchema).max(MAX_SELECTION_PRESENCE_ITEMS),
+  reason: z.literal("leave").optional(),
+});
+
+export const SelectionPresenceEventSchema = SelectionPresenceSchema.omit({
+  reason: true,
+}).extend({
+  userId: z.string().min(1),
+});
+
 // =============================================================================
 // Socket Event Schemas - General
 // =============================================================================
@@ -1507,6 +1564,11 @@ export type CanvasObjectMoved = z.infer<typeof CanvasObjectMovedSchema>;
 export type VertexMoved = z.infer<typeof VertexMovedSchema>;
 export type GroupMoved = z.infer<typeof GroupMovedSchema>;
 export type GroupResized = z.infer<typeof GroupResizedSchema>;
+export type SelectionMove = z.infer<typeof SelectionMoveSchema>;
+export type SelectionMoved = z.infer<typeof SelectionMovedSchema>;
+export type SelectionItem = z.infer<typeof SelectionItemSchema>;
+export type SelectionPresence = z.infer<typeof SelectionPresenceSchema>;
+export type SelectionPresenceEvent = z.infer<typeof SelectionPresenceEventSchema>;
 export type Heartbeat = z.infer<typeof HeartbeatSchema>;
 export type RoleAvailable = z.infer<typeof RoleAvailableSchema>;
 

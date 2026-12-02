@@ -30,8 +30,10 @@ import { sortedSeriesDrafts } from "../utils/canvasWorldPosition";
 import { GroupAnchorPoints } from "./CustomGroupContainer";
 import { GameTypeChip } from "./GameTypeChip";
 import type { CardLayout } from "../utils/canvasCardLayout";
+import { scaledStrokePx } from "../utils/viewport";
 
 type SeriesGroupContainerProps = {
+    isSelected?: () => boolean;
     group: CanvasGroup;
     drafts: CanvasDraft[];
     zoom: Accessor<number>;
@@ -189,7 +191,10 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                 // otherwise widen this shrink-to-fit frame past what
                 // getSeriesGroupDimensions reports, and footprintOf would then
                 // allocate the series too few columns — a silent overlap.
-                width: `${groupDimensions().width}px`
+                width: `${groupDimensions().width}px`,
+                outline: props.isSelected?.()
+                    ? `${scaledStrokePx(3, props.zoom())}px solid rgb(155 80 192)`
+                    : undefined
             }}
         >
             {/* Header */}

@@ -47,6 +47,7 @@ let socket: FakeSocket;
 let user: () => { id: string } | undefined;
 vi.mock("./socketUtils", () => ({ createAuthenticatedSocket: () => socket }));
 vi.mock("../userProvider", () => ({ useUser: () => () => [user] }));
+vi.mock("../ConnectionBanner", () => ({ default: () => null }));
 vi.mock("@solidjs/router", () => ({
     useParams: () => ({ id: "canvas" }),
     useNavigate: () => vi.fn()
@@ -97,6 +98,23 @@ afterEach(() => {
 });
 
 describe("Canvas socket recovery", () => {
+    it("signals admission only for valid snapshots of the current canvas, including reconnects", () => {
+        const app = setup();
+        socket.connect();
+        expect(app.ctx.admissionVersion()).toBe(0);
+        socket.emit("presenceSnapshot", { canvasId: "other", users: [] });
+        expect(app.ctx.admissionVersion()).toBe(0);
+        socket.emit("presenceSnapshot", { canvasId: "canvas", users: "invalid" });
+        expect(app.ctx.admissionVersion()).toBe(0);
+        socket.emit("presenceSnapshot", { canvasId: "canvas", users: [] });
+        expect(app.ctx.admissionVersion()).toBe(1);
+        socket.disconnect();
+        socket.connect();
+        expect(app.ctx.admissionVersion()).toBe(1);
+        socket.emit("presenceSnapshot", { canvasId: "canvas", users: [] });
+        expect(app.ctx.admissionVersion()).toBe(2);
+    });
+
     it("waits for namespace connection and requests exactly one reload", () => {
         const app = setup();
         socket.connect();

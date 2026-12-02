@@ -6,6 +6,7 @@ const { setupCanvasHandlers } = require("../../socketHandlers/canvasHandlers");
 const {
   NotAuthorizedError,
   DraftLockedError,
+  InvalidMutationError,
 } = require("../../services/canvasMutations");
 
 function buildFakeSocket(overrides = {}) {
@@ -31,6 +32,7 @@ function buildFakeGate() {
     relayAnnotationResize: vi.fn().mockResolvedValue(undefined),
     relayVertexMove: vi.fn().mockResolvedValue(undefined),
     relayGroupMove: vi.fn().mockResolvedValue(undefined),
+    relaySelectionMove: vi.fn().mockResolvedValue(undefined),
     relayGroupResize: vi.fn().mockResolvedValue(undefined),
     applyPoolAddChampion: vi.fn().mockResolvedValue(undefined),
     applyPoolRemoveChampion: vi.fn().mockResolvedValue(undefined),
@@ -70,6 +72,7 @@ describe("setupCanvasHandlers", () => {
       "poolRemoveChampion",
       "poolReorderRole",
       "poolReplace",
+      "selectionMove",
       "updateDraftPicks",
       "vertexMove",
     ]);
@@ -156,6 +159,64 @@ describe("setupCanvasHandlers", () => {
       event: "groupMove",
       code: "NOT_AUTHORIZED",
       message: "Not authorized",
+    });
+  });
+
+  it("selectionMove maps the batch onto the gate call with the socket actor", async () => {
+    const { socket, handlers, gate } = installHandlers();
+    const drafts = [{ draftId: "d-1", positionX: 5, positionY: 6 }];
+    const groups = [{ groupId: "g-1", positionX: -10, positionY: 20 }];
+    const annotations = [{ annotationId: "a-1", positionX: 1, positionY: 2 }];
+    const pools = [{ placementId: "pl-1", positionX: 3, positionY: 4 }];
+
+    await handlers.get("selectionMove")({
+      canvasId: "c-1",
+      drafts,
+      groups,
+      annotations,
+      pools,
+      actor: { userId: "spoofed", socketId: "spoofed" },
+    });
+
+    expect(gate.relaySelectionMove).toHaveBeenCalledExactlyOnceWith({
+      actor: { userId: "user-1", socketId: "sock-1" },
+      canvasId: "c-1",
+      drafts,
+      groups,
+      annotations,
+      pools,
+    });
+    expect(socket.emit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new NotAuthorizedError(), "NOT_AUTHORIZED", "Not authorized"],
+    [new InvalidMutationError("Invalid selection move payload"), "INVALID_MUTATION", "Invalid selection move payload"],
+  ])("selectionMove reports typed gate errors (%s)", async (error, code, message) => {
+    const { socket, handlers, gate } = installHandlers();
+    gate.relaySelectionMove.mockRejectedValue(error);
+
+    await handlers.get("selectionMove")({ canvasId: "c-1", drafts: [], groups: [] });
+
+    expect(socket.emit).toHaveBeenCalledExactlyOnceWith("canvasMutationError", {
+      event: "selectionMove",
+      code,
+      message,
+    });
+  });
+
+  it("selectionMove forwards missing fields to the gate for validation", async () => {
+    const { handlers, gate } = installHandlers();
+
+    await handlers.get("selectionMove")(null);
+
+    expect(gate.relaySelectionMove).toHaveBeenCalledExactlyOnceWith({
+      actor: { userId: "user-1", socketId: "sock-1" },
+      canvasId: undefined,
+      drafts: undefined,
+      groups: undefined,
+      annotations: undefined,
+      pools: undefined,
     });
   });
 

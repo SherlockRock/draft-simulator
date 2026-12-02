@@ -1,3 +1,4 @@
+const { SelectionPresenceSchema } = require("@draft-sim/shared-types");
 const {
   assertCanvasAccess,
   CanvasMutationError,
@@ -62,9 +63,10 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
       }
       socket.emit("presenceSnapshot", {
         canvasId,
-        // Relays only reach sockets already in the room; locks must ride the
-        // snapshot so a client joining mid-edit sees the current holder.
+        // Relays only reach sockets already in the room; locks and selections
+        // ride the snapshot so late joiners see the current session state.
         annotationLocks: store.annotationLocksSnapshot(canvasId),
+        selections: store.selectionsSnapshot(canvasId),
         users: store.snapshot(canvasId),
       });
     } catch (err) {
@@ -88,6 +90,14 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
     socket.leave(canvasId);
     const user = getPresenceUser(socket);
     if (!user) return;
+
+    if (store.clearSelection(canvasId, user.userId, socket.id)) {
+      socket.to(canvasId).emit("selectionPresence", {
+        canvasId,
+        userId: user.userId,
+        items: [],
+      });
+    }
 
     if (store.leave(canvasId, user.userId, socket.id)) {
       socket.to(canvasId).emit("presenceLeave", {
@@ -176,6 +186,30 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
     socket.to(canvasId).emit("viewportLeave", {
       canvasId,
       userId: user.userId,
+    });
+  });
+
+  // Selection is session ephemera, using the same room-membership trust
+  // model as cursorMove. Invalid packets are quietly dropped as a whole.
+  wrapSocketHandler(socket, "selectionPresence", async (data) => {
+    const canvasId = data?.canvasId;
+    if (typeof canvasId !== "string" || !socket.rooms.has(canvasId)) return;
+    const parsed = SelectionPresenceSchema.safeParse(data);
+    if (!parsed.success) return;
+    const user = getPresenceUser(socket);
+    if (!user) return;
+
+    const { items, reason } = parsed.data;
+    if (reason === "leave") {
+      if (
+        items.length > 0 ||
+        !store.clearSelection(canvasId, user.userId, socket.id)
+      ) return;
+    } else if (!store.setSelection(canvasId, user.userId, socket.id, items)) return;
+    socket.to(canvasId).emit("selectionPresence", {
+      canvasId,
+      userId: user.userId,
+      items,
     });
   });
 
@@ -281,6 +315,9 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
   });
 
   socket.on("disconnecting", () => {
+    for (const { canvasId, userId } of store.clearSelectionsOf(socket.id)) {
+      socket.to(canvasId).emit("selectionPresence", { canvasId, userId, items: [] });
+    }
     for (const { canvasId, annotationId } of store.releaseLocksOf(socket.id)) {
       socket.to(canvasId).emit("annotationLockChanged", {
         canvasId,

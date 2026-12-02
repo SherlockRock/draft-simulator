@@ -112,6 +112,17 @@ function setupCanvasHandlers(socket, gate, wrapSocketHandler) {
     }),
   );
 
+  handle("selectionMove", (data, actor) =>
+    gate.relaySelectionMove({
+      actor,
+      canvasId: data.canvasId,
+      drafts: data.drafts,
+      groups: data.groups,
+      annotations: data.annotations,
+      pools: data.pools,
+    }),
+  );
+
   handle("groupResize", (data, actor) =>
     gate.relayGroupResize({
       actor,

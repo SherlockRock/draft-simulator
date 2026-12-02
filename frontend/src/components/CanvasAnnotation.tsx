@@ -48,6 +48,7 @@ type CanvasAnnotationProps = {
     sourceAnchor: () => { type: AnchorType } | null;
     snappedSize: () => { width: number; height: number } | null;
     isSelected: () => boolean;
+    isSelectionHighlighted?: () => boolean;
     editingAnnotationId: () => string | null;
     lockedByName: () => string | null;
     /** Feedback for a double-click declined because someone else holds the note. */
@@ -509,8 +510,7 @@ export const CanvasAnnotation = (props: CanvasAnnotationProps) => {
             class="canvas-annotation absolute select-none rounded-md border-2 transition-colors"
             classList={{
                 [annotationSurfaceClass(props.annotation.color)]: true,
-                "cursor-grab": props.canEdit() && !props.isConnectionMode,
-                "ring-2 ring-darius-purple-bright": props.isSelected()
+                "cursor-grab": props.canEdit() && !props.isConnectionMode
             }}
             style={{
                 left: `${props.annotation.positionX}px`,
@@ -527,7 +527,13 @@ export const CanvasAnnotation = (props: CanvasAnnotationProps) => {
                 // 56px, so screenConstantPx(2) at MIN_ZOOM would be ~20 world px
                 // of border swallowing the whole box. This scales with the
                 // content and holds at a floor instead of rasterising away.
-                "border-width": `${scaledStrokePx(2, props.zoom())}px`
+                "border-width": `${scaledStrokePx(2, props.zoom())}px`,
+                "outline-style":
+                    (props.isSelectionHighlighted?.() ?? props.isSelected())
+                        ? "solid"
+                        : undefined,
+                "outline-color": "rgb(155 80 192)",
+                "outline-width": `${scaledStrokePx(4, props.zoom())}px`
             }}
             onMouseDown={(e) => props.onMouseDown(e, props.annotation)}
             onDblClick={(e) => {

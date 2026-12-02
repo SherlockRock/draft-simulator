@@ -30,6 +30,7 @@ import { cardWidth } from "../utils/helpers";
 import type { CardLayout } from "../utils/canvasCardLayout";
 
 type CustomGroupContainerProps = {
+    isSelected?: () => boolean;
     group: CanvasGroup;
     drafts: CanvasDraft[];
     /**
@@ -273,16 +274,18 @@ export const CustomGroupContainer = (props: CustomGroupContainerProps) => {
     // Resize-clamped wins over drag-target, matching the order the two ring-2
     // classList entries used to resolve in.
     const highlightOutline = createMemo((): JSX.CSSProperties => {
-        const color = isResizeClamped()
-            ? "rgb(239 68 68 / 0.3)" // red-500/30
-            : props.isDragTarget
-              ? "rgb(155 80 192 / 0.3)" // purple-bright/30
-              : null;
+        const color = props.isSelected?.()
+            ? "rgb(155 80 192)"
+            : isResizeClamped()
+              ? "rgb(239 68 68 / 0.3)" // red-500/30
+              : props.isDragTarget
+                ? "rgb(155 80 192 / 0.3)" // purple-bright/30
+                : null;
         if (color === null) return {};
         return {
             "outline-style": "solid",
             "outline-color": color,
-            "outline-width": `${scaledStrokePx(2, props.zoom())}px`
+            "outline-width": `${scaledStrokePx(props.isSelected?.() ? 3 : 2, props.zoom())}px`
         };
     });
 

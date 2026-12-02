@@ -5,6 +5,12 @@ const require = createRequire(import.meta.url);
 const { UserCanvas } = require("../../models/Canvas");
 const { setupPresenceHandlers } = require("../../socketHandlers/presenceHandlers");
 const { createPresenceStore } = require("../../services/canvasPresence");
+const {
+  SelectionItemSchema,
+  SelectionPresenceSchema,
+  SelectionPresenceEventSchema,
+  MAX_SELECTION_PRESENCE_ITEMS,
+} = require("@draft-sim/shared-types");
 
 const ALICE_ROW = {
   id: "u-alice",
@@ -70,6 +76,153 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("selectionPresence", () => {
+  const items = ["draft", "group", "annotation", "pool"].map((kind) => ({ kind, id: `${kind}-1` }));
+  const event = { canvasId: "c-1", userId: "u-alice", items };
+
+  async function joined(overrides = {}, store = createPresenceStore()) {
+    const installed = installHandlers(overrides, store);
+    await installed.handlers.get("joinCanvas")({ canvasId: "c-1" });
+    installed.socket.emit.mockClear();
+    installed.socket.to.mockClear();
+    installed.roomEmit.mockClear();
+    return installed;
+  }
+
+  it("exports canonical schemas and the 500-item presence limit", () => {
+    expect(MAX_SELECTION_PRESENCE_ITEMS).toBe(500);
+    expect(SelectionItemSchema.parse(items[0])).toEqual(items[0]);
+    expect(SelectionPresenceSchema.parse(event)).toEqual({ canvasId: "c-1", items });
+    expect(SelectionPresenceSchema.parse({ canvasId: "c-1", items: [], reason: "leave" }))
+      .toEqual({ canvasId: "c-1", items: [], reason: "leave" });
+    expect(SelectionPresenceSchema.safeParse({ ...event, reason: "other" }).success).toBe(false);
+    expect(SelectionPresenceEventSchema.parse(event)).toEqual(event);
+    expect(SelectionPresenceEventSchema.safeParse({ canvasId: "c-1", items }).success).toBe(false);
+  });
+
+  it("broadcasts to the room except sender with server-stamped userId, without a new ACL lookup", async () => {
+    const { socket, handlers, roomEmit, store } = await joined();
+    UserCanvas.findOne.mockClear();
+    await handlers.get("selectionPresence")({ ...event, userId: "spoofed" });
+    expect(socket.to).toHaveBeenCalledExactlyOnceWith("c-1");
+    expect(roomEmit).toHaveBeenCalledExactlyOnceWith("selectionPresence", event);
+    expect(socket.emit).not.toHaveBeenCalled();
+    expect(UserCanvas.findOne).not.toHaveBeenCalled();
+    expect(store.selectionsSnapshot("c-1")).toEqual([{ userId: "u-alice", items }]);
+  });
+
+  it("ignores non-members and unauthenticated sockets", async () => {
+    for (const overrides of [{}, { user: null }]) {
+      const { socket, handlers, roomEmit, store } = installHandlers(overrides);
+      if (overrides.user === null) socket.rooms.add("c-1");
+      await handlers.get("selectionPresence")(event);
+      expect(roomEmit).not.toHaveBeenCalled();
+      expect(store.selectionsSnapshot("c-1")).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["missing", undefined], ["null", null], ["non-array", {}],
+    ["null item", [null]], ["invalid kind", [{ kind: "connection", id: "x" }]],
+    ["empty id", [{ kind: "draft", id: "" }]],
+    ["non-string id", [{ kind: "pool", id: 1 }]], ["missing kind", [{ id: "x" }]],
+    ["mixed valid/invalid", [items[0], { kind: "draft", id: "" }]],
+    ["501 items", Array(501).fill(items[0])],
+  ])("drops %s without changing stored selection", async (_label, invalid) => {
+    const { socket, handlers, roomEmit, store } = await joined();
+    await handlers.get("selectionPresence")(event);
+    roomEmit.mockClear();
+    await handlers.get("selectionPresence")({ canvasId: "c-1", items: invalid });
+    expect(roomEmit).not.toHaveBeenCalled();
+    expect(socket.emit).not.toHaveBeenCalled();
+    expect(store.selectionsSnapshot("c-1")).toEqual([{ userId: "u-alice", items }]);
+  });
+
+  it("accepts exactly 500 and broadcasts an explicit empty clear", async () => {
+    const { handlers, roomEmit, store } = await joined();
+    await handlers.get("selectionPresence")({ canvasId: "c-1", items: Array(500).fill(items[0]) });
+    expect(store.selectionsSnapshot("c-1")[0].items).toHaveLength(500);
+    await handlers.get("selectionPresence")({ canvasId: "c-1", items: [] });
+    expect(roomEmit).toHaveBeenLastCalledWith("selectionPresence", { ...event, items: [] });
+    expect(store.selectionsSnapshot("c-1")).toEqual([]);
+  });
+
+  it("carries current selections in a late joiner's snapshot", async () => {
+    const first = await joined();
+    await first.handlers.get("selectionPresence")(event);
+    const second = installHandlers({ id: "s-2" }, first.store);
+    await second.handlers.get("joinCanvas")({ canvasId: "c-1" });
+    expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
+      canvasId: "c-1", users: [ALICE_SNAPSHOT], annotationLocks: [],
+      selections: [{ userId: "u-alice", items }],
+    });
+  });
+
+  it("view leave clears and broadcasts only from the owning tab, while plain deselect is user-scoped", async () => {
+    const first = await joined({ id: "s-1" });
+    const second = await joined({ id: "s-2" }, first.store);
+    await first.handlers.get("selectionPresence")(event);
+    await second.handlers.get("selectionPresence")(event);
+    first.roomEmit.mockClear();
+    second.roomEmit.mockClear();
+    const leave = { canvasId: "c-1", items: [], reason: "leave" };
+    await first.handlers.get("selectionPresence")(leave);
+    expect(first.roomEmit).not.toHaveBeenCalled();
+    expect(first.store.selectionsSnapshot("c-1")).toEqual([{ userId: "u-alice", items }]);
+    await second.handlers.get("selectionPresence")(leave);
+    expect(second.roomEmit).toHaveBeenCalledExactlyOnceWith("selectionPresence", { ...event, items: [] });
+    expect(first.store.selectionsSnapshot("c-1")).toEqual([]);
+    second.roomEmit.mockClear();
+    await second.handlers.get("selectionPresence")(leave);
+    expect(second.roomEmit).not.toHaveBeenCalled();
+    await second.handlers.get("selectionPresence")(event);
+    first.roomEmit.mockClear();
+    await first.handlers.get("selectionPresence")({ canvasId: "c-1", items: [] });
+    expect(first.roomEmit).toHaveBeenCalledExactlyOnceWith("selectionPresence", { ...event, items: [] });
+    expect(first.store.selectionsSnapshot("c-1")).toEqual([]);
+  });
+
+  it("drops a leave reason carrying non-empty items", async () => {
+    const { handlers, roomEmit, store } = await joined();
+    await handlers.get("selectionPresence")(event);
+    roomEmit.mockClear();
+    await handlers.get("selectionPresence")({ ...event, reason: "leave" });
+    expect(roomEmit).not.toHaveBeenCalled();
+    expect(store.selectionsSnapshot("c-1")).toEqual([{ userId: "u-alice", items }]);
+  });
+
+  it.each(["leaveCanvas", "disconnecting"])("%s clears only the socket owning the last selection", async (departure) => {
+    const store = createPresenceStore();
+    const first = await joined({ id: "s-1" }, store);
+    const second = await joined({ id: "s-2" }, store);
+    await first.handlers.get("selectionPresence")(event);
+    await second.handlers.get("selectionPresence")(event);
+    first.roomEmit.mockClear();
+    second.roomEmit.mockClear();
+    await first.handlers.get(departure)({ canvasId: "c-1" });
+    expect(first.roomEmit).not.toHaveBeenCalledWith("selectionPresence", expect.anything());
+    expect(store.selectionsSnapshot("c-1")).toHaveLength(1);
+    // Keep a third tab present: owner departure must clear even without presenceLeave.
+    await joined({ id: "s-3" }, store);
+    await second.handlers.get(departure)({ canvasId: "c-1" });
+    expect(second.roomEmit).toHaveBeenCalledExactlyOnceWith("selectionPresence", { ...event, items: [] });
+    expect(store.selectionsSnapshot("c-1")).toEqual([]);
+  });
+
+  it("disconnect clears owned selections in every canvas", async () => {
+    const { handlers, roomEmit, store } = await joined();
+    await handlers.get("joinCanvas")({ canvasId: "c-2" });
+    await handlers.get("selectionPresence")(event);
+    await handlers.get("selectionPresence")({ ...event, canvasId: "c-2" });
+    roomEmit.mockClear();
+    handlers.get("disconnecting")();
+    expect(roomEmit).toHaveBeenCalledWith("selectionPresence", { ...event, items: [] });
+    expect(roomEmit).toHaveBeenCalledWith("selectionPresence", { ...event, canvasId: "c-2", items: [] });
+    expect(store.selectionsSnapshot("c-1")).toEqual([]);
+    expect(store.selectionsSnapshot("c-2")).toEqual([]);
+  });
+});
+
 describe("setupPresenceHandlers", () => {
   it("registers joinCanvas, leaveCanvas and disconnecting", () => {
     const { handlers } = installHandlers();
@@ -83,6 +236,7 @@ describe("setupPresenceHandlers", () => {
       "laserEnd",
       "laserPoint",
       "leaveCanvas",
+      "selectionPresence",
       "viewportLeave",
       "viewportMove",
     ]);
@@ -101,6 +255,7 @@ describe("setupPresenceHandlers", () => {
     });
     expect(socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
+      selections: [],
       annotationLocks: [],
       users: [ALICE_SNAPSHOT],
     });
@@ -128,6 +283,7 @@ describe("setupPresenceHandlers", () => {
 
     expect(socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
+      selections: [],
       annotationLocks: [],
       users: [{ ...ALICE_SNAPSHOT, displayName: "Alice" }],
     });
@@ -194,6 +350,7 @@ describe("setupPresenceHandlers", () => {
 
     expect(socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
+      selections: [],
       annotationLocks: [],
       users: [{ ...ALICE_SNAPSHOT, displayName: "Unknown" }],
     });
@@ -272,6 +429,7 @@ describe("setupPresenceHandlers", () => {
     expect(second.roomEmit).not.toHaveBeenCalled();
     expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
+      selections: [],
       annotationLocks: [],
       users: [ALICE_SNAPSHOT],
     });
@@ -411,6 +569,7 @@ describe("setupPresenceHandlers", () => {
 
       expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
         canvasId: "c-1",
+        selections: [],
         annotationLocks: [{ annotationId: "note-1", userId: "u-alice" }],
         users: [ALICE_SNAPSHOT],
       });

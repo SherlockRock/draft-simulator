@@ -35,6 +35,20 @@ describe("presenceColor", () => {
 
 describe("presence event schemas", () => {
     const user = { userId: "u-1", displayName: "Alice", picture: null };
+    it("carries selections, defaults older snapshots and isolates invalid selection data", () => {
+        const snapshot = { canvasId: "c-1", users: [user] };
+        expect(presenceSnapshotSchema.parse(snapshot).selections).toEqual([]);
+        const selections = [{ userId: "u-2", items: [{ kind: "pool", id: "p" }] }];
+        expect(
+            presenceSnapshotSchema.parse({ ...snapshot, selections }).selections
+        ).toEqual(selections);
+        expect(
+            presenceSnapshotSchema.parse({
+                ...snapshot,
+                selections: [{ userId: "u-2", items: [{ kind: "connection", id: "x" }] }]
+            }).selections
+        ).toEqual([]);
+    });
 
     it("accepts a valid snapshot with nullable pictures", () => {
         const result = presenceSnapshotSchema.safeParse({
