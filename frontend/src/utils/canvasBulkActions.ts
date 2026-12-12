@@ -288,9 +288,22 @@ export const planGroupSelection = (
     const union = unionRect([...rects.values()]);
     if (!union) return { rejection: "Nothing here can be grouped" };
 
+    // A grid places its own members; pulling some out into an overlapping
+    // top-level group is never what was meant.
+    if (
+        movable.some((i) => {
+            const parent = groupOf(tree, parentOfItem(tree, i));
+            return !!parent && isGridGroup(parent);
+        })
+    )
+        return {
+            rejection: "Items in a grid group can't be grouped. Drag them out first"
+        };
+
     const parents = new Set(movable.map((i) => parentOfItem(tree, i)));
     const shared = parents.size === 1 ? [...parents][0] : null;
-    const parentId = shared && isFreeCustomGroup(groupOf(tree, shared)) ? shared : null;
+    const parent = shared ? groupOf(tree, shared) : undefined;
+    const parentId = isFreeCustomGroup(parent) ? parent.id : null;
 
     const rect: WorldRect = {
         x: union.x - BULK_GROUP_PADDING,
@@ -298,6 +311,18 @@ export const planGroupSelection = (
         width: union.width + 2 * BULK_GROUP_PADDING,
         height: union.height + 2 * BULK_GROUP_PADDING + FREE_GROUP_CONTENT_INSET
     };
+    // Nested: keep the new group inside its parent's content box. A parent
+    // only grows right/down, so a child poking above or left of it would stay
+    // outside for good; shift the new group and its items in instead.
+    const shift = { x: 0, y: 0 };
+    if (parentId && parent) {
+        const minX = parent.positionX + GROUP_BORDER_WIDTH;
+        const minY = parent.positionY + FREE_GROUP_CONTENT_INSET;
+        shift.x = Math.max(0, minX - rect.x);
+        shift.y = Math.max(0, minY - rect.y);
+        rect.x += shift.x;
+        rect.y += shift.y;
+    }
 
     // Depth/cycle check against the tree the create would produce.
     const NEW = "__new_group__";
@@ -332,7 +357,7 @@ export const planGroupSelection = (
                 movable,
                 rects,
                 { id: newGroupId, positionX: rect.x, positionY: rect.y },
-                { x: 0, y: 0 },
+                shift,
                 skipped
             )
     };

@@ -216,24 +216,50 @@ describe("group selection", () => {
         ]);
     });
 
-    it("nests inside the shared free parent and reparents groups without moving them", () => {
+    it("nests inside the shared free parent; groups move only by the in-parent shift", () => {
         const plan = planGroupSelection(tree, [d("in-free"), a("n"), g("child")], rectOf);
         if ("rejection" in plan) throw new Error(plan.rejection);
         expect(plan.parentId).toBe("free");
         const reparent = plan.reparent("new");
+        // Items sit right under the parent's header, so everything shifts down
+        // by the same amount to keep the new group inside the parent.
+        const dy =
+            1000 +
+            FREE_GROUP_CONTENT_INSET -
+            (1080 - BULK_GROUP_PADDING - FREE_GROUP_CONTENT_INSET);
         expect(reparent.groups).toEqual([
-            { id: "child", positionX: 1100, positionY: 1400, parentId: "new" }
+            { id: "child", positionX: 1100, positionY: 1400 + dy, parentId: "new" }
         ]);
-        expect(reparent.groupDeltas).toEqual([{ id: "child", dx: 0, dy: 0 }]);
+        expect(reparent.groupDeltas).toEqual([{ id: "child", dx: 0, dy }]);
         expect(reparent.annotations[0]).toMatchObject({ id: "n", group_id: "new" });
         expect(reparent.previousParents).toEqual(["free"]);
     });
 
-    it("a grid parent or mixed parents put the new group at top level", () => {
-        const grid = planGroupSelection(tree, [d("in-grid")], rectOf);
+    it("refuses grid members; mixed parents put the new group at top level", () => {
+        expect(planGroupSelection(tree, [d("in-grid")], rectOf)).toHaveProperty(
+            "rejection"
+        );
+        expect(planGroupSelection(tree, [d("a"), d("in-grid")], rectOf)).toHaveProperty(
+            "rejection"
+        );
         const mixed = planGroupSelection(tree, [d("a"), d("in-free")], rectOf);
-        expect("rejection" in grid ? null : grid.parentId).toBeNull();
         expect("rejection" in mixed ? null : mixed.parentId).toBeNull();
+    });
+
+    it("a nested group stays inside its parent's content box, items shifted with it", () => {
+        // in-free paints at (1050, 1080): the padded rect would start above
+        // the parent's content top (1000 + inset) and must be pushed down.
+        const plan = planGroupSelection(tree, [d("in-free")], rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        expect(plan.rect.y).toBe(1000 + FREE_GROUP_CONTENT_INSET);
+        const shiftY =
+            1000 +
+            FREE_GROUP_CONTENT_INSET -
+            (1080 - BULK_GROUP_PADDING - FREE_GROUP_CONTENT_INSET);
+        const [row] = plan.reparent("new").positions;
+        // world y after the shift, relative to the new group
+        expect(row.positionY).toBe(1080 + shiftY - plan.rect.y);
+        expect(row.positionY).toBe(BULK_GROUP_PADDING + FREE_GROUP_CONTENT_INSET);
     });
 
     it("leaves out pools and series games, and refuses when nothing is left", () => {

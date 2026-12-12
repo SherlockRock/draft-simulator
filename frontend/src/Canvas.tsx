@@ -7664,21 +7664,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         );
     };
 
-    const deleteNoteNow = (annotation: CanvasAnnotation) => {
-        if (isLocalMode()) {
-            localDeleteAnnotation(annotation.id);
-            refreshFromLocal();
-        } else {
-            deleteAnnotationMutation.mutate({
-                canvasId: canvasId(),
-                annotationId: annotation.id
-            });
-        }
-        setSelectedAnnotationId(null);
-        setEditingAnnotationId(null);
-        if (annotation.group_id) resyncGroupSize(annotation.group_id);
-    };
-
     /** Single items keep their existing delete flows; several go through one dialog. */
     const [bulkDeleteItems, setBulkDeleteItems] = createSignal<SelectionItem[] | null>(
         null
@@ -7702,8 +7687,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             if (row) handleDraftDelete(row);
         } else if (item.kind === "group") handleDeleteGroup(item.id);
         else if (item.kind === "annotation") {
-            const row = annotations.find((a) => a.id === item.id);
-            if (row) deleteNoteNow(row);
+            // A note is authored prose with no undo (D11): confirm, like the
+            // other kinds, instead of the context menu's silent delete.
+            setBulkDeleteItems([item]);
         } else {
             const row = canvasPools.find((p) => p.id === item.id);
             if (row) setPoolPendingDelete(row);
@@ -7750,6 +7736,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             if (noteIds.has(a.id) && a.group_id) touchedParents.add(a.group_id);
         canvasSelection.clearSelection();
         hoverDwell.reset();
+        const editing = editingAnnotationId();
+        if (editing && noteIds.has(editing)) setEditingAnnotationId(null);
         batch(() => {
             setCanvasDrafts(
                 canvasDrafts.filter(
@@ -7870,6 +7858,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 toast.error(
                     error instanceof Error ? error.message : "Couldn't move them"
                 );
+                refreshFromLocal();
+                return false;
             }
             refreshFromLocal();
             return true;
@@ -7891,7 +7881,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
     };
 
-    const groupItems = async (items: readonly SelectionItem[]) => {
+    // One grouping/move at a time: a double click (or a held Ctrl+G) would
+    // otherwise plan twice against the same tree and create two groups.
+    let reparentInFlight = false;
+    const groupItemsNow = async (items: readonly SelectionItem[]) => {
         if (!canEdit() || items.length === 0) return;
         const plan = planGroupSelection(canvasTree(), items, canvasSelection.worldRectOf);
         if ("rejection" in plan) {
@@ -7922,7 +7915,25 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
         if (isLocalMode()) refreshFromLocal();
         const reparent = plan.reparent(group.id);
-        await applyReparent(reparent, group.id);
+        if (!(await applyReparent(reparent, group.id))) {
+            // Don't leave an empty group behind for a move that didn't happen.
+            if (isLocalMode()) {
+                try {
+                    localDeleteGroup(group.id, true);
+                } catch {
+                    /* already gone */
+                }
+                refreshFromLocal();
+            } else {
+                setCanvasGroups(canvasGroups.filter((g) => g.id !== group.id));
+                void deleteCanvasGroup({
+                    canvasId: canvasId(),
+                    groupId: group.id,
+                    keepDrafts: true
+                }).catch(() => canvasContext.refetchCanvas());
+            }
+            return;
+        }
         canvasSelection.setSelection(selectOnly({ kind: "group", id: group.id }));
         setEditingGroupId(group.id);
         if (reparent.skipped)
@@ -7930,8 +7941,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 `${reparent.skipped} item${reparent.skipped === 1 ? "" : "s"} left out (pools and series games stay put)`
             );
     };
+    const groupItems = async (items: readonly SelectionItem[]) => {
+        if (reparentInFlight) return;
+        reparentInFlight = true;
+        try {
+            await groupItemsNow(items);
+        } finally {
+            reparentInFlight = false;
+        }
+    };
 
-    const moveItemsToGroup = async (
+    const moveItemsToGroupNow = async (
         items: readonly SelectionItem[],
         targetId: string
     ) => {
@@ -7953,6 +7973,18 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     plan.skipped ? ` (${plan.skipped} left out)` : ""
                 }`
             );
+    };
+    const moveItemsToGroup = async (
+        items: readonly SelectionItem[],
+        targetId: string
+    ) => {
+        if (reparentInFlight) return;
+        reparentInFlight = true;
+        try {
+            await moveItemsToGroupNow(items, targetId);
+        } finally {
+            reparentInFlight = false;
+        }
     };
 
     const toolbarContext = (items: readonly SelectionItem[]): ToolbarContext => ({
@@ -7986,7 +8018,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         deleteGroup: (group) => handleDeleteGroup(group.id),
         editNote: (note) => setEditingAnnotationId(note.id),
         duplicateNote: handleAnnotationDuplicate,
-        deleteNote: deleteNoteNow,
+        deleteNote: (note) => deleteItems([{ kind: "annotation", id: note.id }]),
         renamePool: (pool) => setRenamingPoolId(pool.id),
         editPool: (pool) => setOverlayPlacement(pool),
         savePool: (pool) =>
@@ -8020,6 +8052,14 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         if (document.querySelector('[data-modal-overlay="true"]')) return false;
         const items = canvasSelection.selectionItems();
         if (items.length === 0 || !canEdit()) return false;
+        // A held key would re-fire the action while its dialog/request is pending.
+        if (
+            e.repeat &&
+            (e.key === "Delete" || e.key === "Backspace" || e.key.toLowerCase() === "g")
+        ) {
+            e.preventDefault();
+            return true;
+        }
         if (e.key === "Delete" || e.key === "Backspace") {
             // A note being edited owns its keys.
             if (editingAnnotationId()) return false;
