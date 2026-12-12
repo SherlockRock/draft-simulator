@@ -8,8 +8,7 @@ import {
     JSX,
     untrack
 } from "solid-js";
-import { useNavigate } from "@solidjs/router";
-import { Eye, Plus, X, Lock } from "lucide-solid";
+import { Lock } from "lucide-solid";
 import { CanvasDraft, AnchorType } from "../utils/schemas";
 import { AnchorPoints } from "./AnchorPoints";
 import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
@@ -192,7 +191,6 @@ const TeamNameInput = (props: TeamNameInputProps) => {
 };
 
 export const CanvasCard = (props: CanvasCardProps) => {
-    const navigate = useNavigate();
     const [nameSignal, setNameSignal] = createSignal(props.canvasDraft.Draft.name);
     const [isNameFocused, setIsNameFocused] = createSignal(false);
     let nameInputRef: HTMLInputElement | undefined;
@@ -210,10 +208,6 @@ export const CanvasCard = (props: CanvasCardProps) => {
             setNameSignal(draftName);
         }
     });
-
-    const handleViewClick = () => {
-        navigate(`/canvas/${props.canvasId}/draft/${props.canvasDraft.Draft.id}`);
-    };
 
     const isHorizontal = createMemo(() => props.cardLayout() === "horizontal");
     const isVertical = createMemo(() => props.cardLayout() === "vertical");
@@ -767,76 +761,10 @@ export const CanvasCard = (props: CanvasCardProps) => {
                             disabled={slotDisabled()}
                         />
                     </div>
-                    <div class="ml-auto flex shrink-0 gap-1">
-                        <div class="group relative">
-                            <button
-                                onClick={handleViewClick}
-                                class={`${actionButtonBaseClass} border-darius-purple-bright/40 bg-darius-purple/15 text-darius-purple-bright`}
-                                style={{ "border-width": actionButtonBorderWidth() }}
-                                classList={{
-                                    "cursor-not-allowed opacity-50":
-                                        props.isConnectionMode,
-                                    "cursor-pointer hover:bg-darius-purple hover:text-darius-text-primary":
-                                        !props.isConnectionMode
-                                }}
-                                disabled={props.isConnectionMode}
-                            >
-                                <Eye size={16} />
-                            </button>
-                            <span class="pointer-events-none absolute -top-8 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded bg-darius-card px-2 py-1 text-xs text-darius-text-primary opacity-0 transition-opacity group-hover:opacity-100">
-                                View Full Screen
-                            </span>
-                        </div>
-                        <div class="group relative">
-                            <button
-                                onClick={() => props.addBox(props.canvasDraft)}
-                                class={`${actionButtonBaseClass} border-darius-ember/40 bg-darius-ember/15 text-darius-ember`}
-                                style={{ "border-width": actionButtonBorderWidth() }}
-                                classList={{
-                                    "cursor-not-allowed opacity-50":
-                                        props.isConnectionMode || !props.canEdit(),
-                                    "cursor-pointer hover:bg-darius-ember hover:text-darius-bg":
-                                        !props.isConnectionMode && props.canEdit()
-                                }}
-                                disabled={props.isConnectionMode || !props.canEdit()}
-                            >
-                                <Plus size={16} />
-                            </button>
-                            <span class="pointer-events-none absolute -top-8 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded bg-darius-card px-2 py-1 text-xs text-darius-text-primary opacity-0 transition-opacity group-hover:opacity-100">
-                                Copy Draft
-                            </span>
-                        </div>
-                        <Show
-                            when={props.canvasDraft.is_locked}
-                            fallback={
-                                <div class="group relative">
-                                    <button
-                                        onClick={() =>
-                                            props.deleteBox(props.canvasDraft.Draft.id)
-                                        }
-                                        class={`${actionButtonBaseClass} border-darius-crimson/40 bg-darius-crimson/15 text-darius-crimson`}
-                                        style={{
-                                            "border-width": actionButtonBorderWidth()
-                                        }}
-                                        classList={{
-                                            "cursor-not-allowed opacity-50":
-                                                props.isConnectionMode ||
-                                                !props.canEdit(),
-                                            "cursor-pointer hover:bg-darius-crimson hover:text-darius-text-primary":
-                                                !props.isConnectionMode && props.canEdit()
-                                        }}
-                                        disabled={
-                                            props.isConnectionMode || !props.canEdit()
-                                        }
-                                    >
-                                        <X size={16} />
-                                    </button>
-                                    <span class="pointer-events-none absolute -top-8 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded bg-darius-card px-2 py-1 text-xs text-darius-text-primary opacity-0 transition-opacity group-hover:opacity-100">
-                                        Delete Draft
-                                    </span>
-                                </div>
-                            }
-                        >
+                    {/* View, Copy and Delete live in the floating toolbar now
+                        (selection or an 800 ms hover); only the lock status stays. */}
+                    <Show when={props.canvasDraft.is_locked}>
+                        <div class="ml-auto flex shrink-0 gap-1">
                             <div class="group relative">
                                 <div
                                     class={`${actionButtonBaseClass} cursor-help border-darius-border bg-darius-card-hover text-darius-text-secondary`}
@@ -853,8 +781,8 @@ export const CanvasCard = (props: CanvasCardProps) => {
                                     Locked
                                 </span>
                             </div>
-                        </Show>
-                    </div>
+                        </div>
+                    </Show>
                 </div>
                 <div class={teamHeaderMarginClass()}>{renderTeamHeaders()}</div>
             </div>
