@@ -2017,10 +2017,21 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             maxChildSpanCols(canvasTree(), group.id, layout),
             dragged.footprint.cols
         );
-        const projected = projectIntoGrid(items, dragged, landingCell, {
-            x: relX,
-            y: relY
-        });
+        // A node JOINING the container always needs a write: its membership
+        // changes even when it lands exactly where it was projected.
+        // `materializeGrid` skips nodes whose position didn't change, so an
+        // entering node is projected at a position no landing can equal. Move
+        // to group passes exact cell coordinates and was dropped without this.
+        const projected = projectIntoGrid(
+            items,
+            dragged,
+            landingCell,
+            // Only when the resolver assigned it a cell: an unassigned node keeps
+            // its projected x, so NaN would be written through.
+            joinsContainer && landing
+                ? { x: Number.NaN, y: Number.NaN }
+                : { x: relX, y: relY }
+        );
         // LANDING membership: everything that moves, including row-mates the
         // user never touched and every row below a row that changed height.
         const { placements, rows: landedRows } = materializeGrid({
