@@ -1,0 +1,333 @@
+import { describe, expect, it } from "vitest";
+import {
+    BULK_GROUP_PADDING,
+    FREE_GROUP_CONTENT_INSET,
+    moveTargetsFor,
+    planBulkDelete,
+    planGroupSelection,
+    planMoveToGroup,
+    summarizeBulkDelete
+} from "./canvasBulkActions";
+import type { CanvasTree } from "./canvasTree";
+import type { SelectionItem, WorldRect } from "./canvasSelection";
+import type { CanvasAnnotation, CanvasDraft, CanvasGroup } from "./schemas";
+import { GROUP_BORDER_WIDTH } from "./helpers";
+
+const card = (id: string, group_id: string | null = null, x = 0, y = 0): CanvasDraft => ({
+    draft_id: id,
+    positionX: x,
+    positionY: y,
+    group_id,
+    source_type: "canvas",
+    Draft: { id, name: id, picks: Array(20).fill(""), type: "canvas" }
+});
+const note = (
+    id: string,
+    group_id: string | null = null,
+    x = 0,
+    y = 0
+): CanvasAnnotation => ({
+    id,
+    canvas_id: "c",
+    group_id,
+    positionX: x,
+    positionY: y,
+    width: 100,
+    height: 50,
+    text: "",
+    color: "slate",
+    fontSize: "md"
+});
+const group = (
+    id: string,
+    opts: {
+        parent?: string | null;
+        type?: "custom" | "series";
+        grid?: boolean;
+        x?: number;
+        y?: number;
+        name?: string;
+    } = {}
+): CanvasGroup => ({
+    id,
+    canvas_id: "c",
+    name: opts.name ?? id,
+    type: opts.type ?? "custom",
+    positionX: opts.x ?? 0,
+    positionY: opts.y ?? 0,
+    width: 400,
+    height: 300,
+    parent_group_id: opts.parent ?? null,
+    metadata: opts.grid ? { layout: "grid" } : {}
+});
+
+const d = (id: string): SelectionItem => ({ kind: "draft", id });
+const g = (id: string): SelectionItem => ({ kind: "group", id });
+const a = (id: string): SelectionItem => ({ kind: "annotation", id });
+const p = (id: string): SelectionItem => ({ kind: "pool", id });
+
+// Painted rect = parent world + stored position, 100x50 for everything.
+const rectOfFor =
+    (tree: CanvasTree) =>
+    (item: SelectionItem): WorldRect | null => {
+        const groupPos = (id: string | null) => {
+            const row = id ? tree.groups.find((x) => x.id === id) : undefined;
+            return { x: row?.positionX ?? 0, y: row?.positionY ?? 0 };
+        };
+        if (item.kind === "group") {
+            const row = tree.groups.find((x) => x.id === item.id);
+            return row
+                ? { x: row.positionX, y: row.positionY, width: 400, height: 300 }
+                : null;
+        }
+        if (item.kind === "draft") {
+            const row = tree.drafts.find((x) => x.draft_id === item.id);
+            if (!row) return null;
+            const o = groupPos(row.group_id ?? null);
+            return {
+                x: o.x + row.positionX,
+                y: o.y + row.positionY,
+                width: 100,
+                height: 50
+            };
+        }
+        if (item.kind === "annotation") {
+            const row = tree.annotations.find((x) => x.id === item.id);
+            if (!row) return null;
+            const o = groupPos(row.group_id ?? null);
+            return {
+                x: o.x + row.positionX,
+                y: o.y + row.positionY,
+                width: 100,
+                height: 50
+            };
+        }
+        return null;
+    };
+
+describe("bulk delete", () => {
+    const tree: CanvasTree = {
+        groups: [
+            group("outer"),
+            group("inner", { parent: "outer" }),
+            group("series", { type: "series" })
+        ],
+        drafts: [card("loose"), card("inside", "inner"), card("game", "series")],
+        annotations: [note("n-inner", "inner"), note("n-loose")]
+    };
+
+    it("counts by kind and the selected groups' contents", () => {
+        const summary = summarizeBulkDelete(tree, [
+            g("outer"),
+            d("loose"),
+            a("n-loose"),
+            p("pool")
+        ]);
+        expect(summary.counts).toEqual({
+            drafts: 1,
+            groups: 1,
+            annotations: 1,
+            pools: 1
+        });
+        // inner group + its card + its note
+        expect(summary.groupContents).toBe(3);
+    });
+
+    it("with contents: deletes top-most groups only and skips anything inside them", () => {
+        const plan = planBulkDelete(
+            tree,
+            [g("outer"), g("inner"), d("inside"), a("n-inner"), d("loose"), p("pool")],
+            false
+        );
+        expect(plan).toEqual({
+            groups: ["outer"],
+            drafts: ["loose"],
+            annotations: [],
+            pools: ["pool"],
+            skippedSeriesGames: 0
+        });
+    });
+
+    it("keeping contents: deletes every selected group, deepest first, and the selected items", () => {
+        const plan = planBulkDelete(tree, [g("outer"), g("inner"), d("inside")], true);
+        expect(plan.groups).toEqual(["inner", "outer"]);
+        expect(plan.drafts).toEqual(["inside"]);
+    });
+
+    it("skips series games unless their series is removed (kept contents) in the same batch", () => {
+        expect(planBulkDelete(tree, [d("game")], false).skippedSeriesGames).toBe(1);
+        expect(planBulkDelete(tree, [d("game"), g("series")], true)).toMatchObject({
+            groups: ["series"],
+            drafts: ["game"],
+            skippedSeriesGames: 0
+        });
+        // With contents the game goes with its series.
+        expect(planBulkDelete(tree, [d("game"), g("series")], false)).toMatchObject({
+            groups: ["series"],
+            drafts: [],
+            skippedSeriesGames: 0
+        });
+    });
+});
+
+describe("group selection", () => {
+    const tree: CanvasTree = {
+        groups: [
+            group("free", { x: 1000, y: 1000 }),
+            group("child", { parent: "free", x: 1100, y: 1400 }),
+            group("grid", { grid: true, x: 3000 }),
+            group("series", { type: "series", x: 5000 })
+        ],
+        drafts: [
+            card("a", null, 100, 100),
+            card("b", null, 300, 200),
+            card("in-free", "free", 50, 80),
+            card("in-grid", "grid", 10, 60),
+            card("game", "series")
+        ],
+        annotations: [note("n", "free", 200, 80)]
+    };
+    const rectOf = rectOfFor(tree);
+
+    it("draws the group around the items, parent top level, items keep their world positions", () => {
+        const plan = planGroupSelection(tree, [d("a"), d("b")], rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        expect(plan.parentId).toBeNull();
+        expect(plan.rect).toEqual({
+            x: 100 - BULK_GROUP_PADDING,
+            y: 100 - BULK_GROUP_PADDING - FREE_GROUP_CONTENT_INSET,
+            width: 300 + 2 * BULK_GROUP_PADDING,
+            height: 150 + 2 * BULK_GROUP_PADDING + FREE_GROUP_CONTENT_INSET
+        });
+        const reparent = plan.reparent("new");
+        expect(reparent.positions).toEqual([
+            {
+                draft_id: "a",
+                positionX: 100 - plan.rect.x,
+                positionY: 100 - plan.rect.y,
+                group_id: "new"
+            },
+            {
+                draft_id: "b",
+                positionX: 300 - plan.rect.x,
+                positionY: 200 - plan.rect.y,
+                group_id: "new"
+            }
+        ]);
+    });
+
+    it("nests inside the shared free parent and reparents groups without moving them", () => {
+        const plan = planGroupSelection(tree, [d("in-free"), a("n"), g("child")], rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        expect(plan.parentId).toBe("free");
+        const reparent = plan.reparent("new");
+        expect(reparent.groups).toEqual([
+            { id: "child", positionX: 1100, positionY: 1400, parentId: "new" }
+        ]);
+        expect(reparent.groupDeltas).toEqual([{ id: "child", dx: 0, dy: 0 }]);
+        expect(reparent.annotations[0]).toMatchObject({ id: "n", group_id: "new" });
+        expect(reparent.previousParents).toEqual(["free"]);
+    });
+
+    it("a grid parent or mixed parents put the new group at top level", () => {
+        const grid = planGroupSelection(tree, [d("in-grid")], rectOf);
+        const mixed = planGroupSelection(tree, [d("a"), d("in-free")], rectOf);
+        expect("rejection" in grid ? null : grid.parentId).toBeNull();
+        expect("rejection" in mixed ? null : mixed.parentId).toBeNull();
+    });
+
+    it("leaves out pools and series games, and refuses when nothing is left", () => {
+        const plan = planGroupSelection(tree, [d("a"), p("pool"), d("game")], rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        const reparent = plan.reparent("new");
+        expect(reparent.positions.map((x) => x.draft_id)).toEqual(["a"]);
+        expect(reparent.skipped).toBe(2);
+        expect(planGroupSelection(tree, [p("pool"), d("game")], rectOf)).toEqual({
+            rejection: "Nothing here can be grouped"
+        });
+    });
+
+    it("does not carry children of a selected group separately", () => {
+        const plan = planGroupSelection(tree, [g("free"), d("in-free")], rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        const reparent = plan.reparent("new");
+        expect(reparent.positions).toEqual([]);
+        expect(reparent.groups.map((x) => x.id)).toEqual(["free"]);
+    });
+});
+
+describe("move to group", () => {
+    const tree: CanvasTree = {
+        groups: [
+            group("target", { x: 1000, y: 1000, name: "B target" }),
+            group("empty", { x: 3000, y: 0, name: "A empty" }),
+            group("grid", { grid: true }),
+            group("series", { type: "series" }),
+            group("moving", { x: 5000, y: 5000 }),
+            group("under-moving", { parent: "moving", x: 5100, y: 5100 })
+        ],
+        drafts: [
+            card("existing", "target", 20, 100),
+            card("a", null, 200, 200),
+            card("b", null, 400, 260),
+            card("game", "series")
+        ],
+        annotations: []
+    };
+    const rectOf = rectOfFor(tree);
+
+    it("lists free groups outside the selection's subtrees, by name", () => {
+        expect(moveTargetsFor(tree, [d("a"), g("moving")]).map((x) => x.id)).toEqual([
+            "empty",
+            "target"
+        ]);
+        expect(moveTargetsFor(tree, [p("pool")])).toEqual([]);
+    });
+
+    it("keeps the layout and lands below the target's existing contents", () => {
+        const plan = planMoveToGroup(tree, [d("a"), d("b")], "target", rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        // existing card paints at (1020, 1100)–(1120, 1150)
+        const top = 1150 + BULK_GROUP_PADDING;
+        expect(plan.positions).toEqual([
+            {
+                draft_id: "a",
+                positionX: 1020 - 1000,
+                positionY: top - 1000,
+                group_id: "target"
+            },
+            {
+                draft_id: "b",
+                positionX: 1220 - 1000,
+                positionY: top + 60 - 1000,
+                group_id: "target"
+            }
+        ]);
+    });
+
+    it("an empty target receives the block at its content origin; groups move by the same delta", () => {
+        const plan = planMoveToGroup(tree, [g("moving")], "empty", rectOf);
+        if ("rejection" in plan) throw new Error(plan.rejection);
+        const x = 3000 + GROUP_BORDER_WIDTH + BULK_GROUP_PADDING;
+        const y = FREE_GROUP_CONTENT_INSET + BULK_GROUP_PADDING;
+        expect(plan.groups).toEqual([
+            { id: "moving", positionX: x, positionY: y, parentId: "empty" }
+        ]);
+        expect(plan.groupDeltas).toEqual([{ id: "moving", dx: x - 5000, dy: y - 5000 }]);
+    });
+
+    it("refuses non-free targets, cycles and no-ops", () => {
+        expect(planMoveToGroup(tree, [d("a")], "grid", rectOf)).toHaveProperty(
+            "rejection"
+        );
+        expect(planMoveToGroup(tree, [d("a")], "series", rectOf)).toHaveProperty(
+            "rejection"
+        );
+        expect(
+            planMoveToGroup(tree, [g("moving")], "under-moving", rectOf)
+        ).toHaveProperty("rejection");
+        expect(planMoveToGroup(tree, [d("existing")], "target", rectOf)).toEqual({
+            rejection: "Already in that group"
+        });
+    });
+});
