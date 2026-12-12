@@ -3,6 +3,7 @@ import {
     BULK_GROUP_PADDING,
     FREE_GROUP_CONTENT_INSET,
     moveTargetsFor,
+    planMoveIntoGrid,
     planBulkDelete,
     planGroupSelection,
     planMoveToGroup,
@@ -302,10 +303,11 @@ describe("move to group", () => {
     };
     const rectOf = rectOfFor(tree);
 
-    it("lists free groups outside the selection's subtrees, by name", () => {
+    it("lists free and grid groups outside the selection's subtrees, by name", () => {
         expect(moveTargetsFor(tree, [d("a"), g("moving")]).map((x) => x.id)).toEqual([
             "empty",
-            "target"
+            "target",
+            "grid"
         ]);
         expect(moveTargetsFor(tree, [p("pool")])).toEqual([]);
     });
@@ -340,6 +342,16 @@ describe("move to group", () => {
             { id: "moving", positionX: x, positionY: y, parentId: "empty" }
         ]);
         expect(plan.groupDeltas).toEqual([{ id: "moving", dx: x - 5000, dy: y - 5000 }]);
+    });
+
+    it("a grid target gets the entering items in reading order, minus series games", () => {
+        expect(
+            planMoveIntoGrid(tree, [d("b"), d("game"), d("a")], "grid", rectOf)
+        ).toEqual({ movable: [d("a"), d("b")], skipped: 1 });
+        expect(planMoveIntoGrid(tree, [d("a")], "series")).toHaveProperty("rejection");
+        expect(planMoveIntoGrid(tree, [g("moving")], "under-moving")).toHaveProperty(
+            "rejection"
+        );
     });
 
     it("refuses non-free targets, cycles and no-ops", () => {

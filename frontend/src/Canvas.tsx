@@ -115,6 +115,7 @@ import {
     moveTargetsFor,
     planBulkDelete,
     planGroupSelection,
+    planMoveIntoGrid,
     planMoveToGroup,
     summarizeBulkDelete,
     type ReparentPlan
@@ -283,6 +284,8 @@ import { PresenceStack } from "./components/PresenceStack";
 import { getRestrictedChampionsForGroup } from "./utils/draftRestrictions";
 import {
     isGridGroup,
+    firstEmptyRect,
+    GRID_PADDING,
     gridColsOf,
     gridRowsOf,
     gridMetadataEquals,
@@ -1913,6 +1916,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
      * resolver's swap and relocation math runs on those numbers, so rebasing
      * the output would be too late.
      */
+    type GridDropPayload = Omit<
+        Parameters<typeof updateCanvasDraftPositions>[0],
+        "canvasId"
+    >;
     const commitGridDrop = (args: {
         group: CanvasGroup;
         /**
@@ -1934,6 +1941,12 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         origin: { x: number; y: number } | null;
         /** The drop changes membership into `group`. */
         joinsContainer: boolean;
+        /**
+         * Hand the request to the caller instead of sending it. Move to group
+         * places several nodes one after another and sends them as ONE request,
+         * so separate in-flight writes can't land out of order.
+         */
+        collect?: (payload: GridDropPayload, writes: GridWrites) => void;
     }) => {
         const { group, dragged, relX, relY, origin, joinsContainer } = args;
         const layout = props.cardLayout();
@@ -2079,12 +2092,16 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             ...(metadata ? { metadata: { ...group.metadata, ...metadata } } : {})
         });
 
-        const payload = {
+        const payload: GridDropPayload = {
             positions: updates,
             ...(writes.annotations.length > 0 ? { annotations: writes.annotations } : {}),
             ...(writes.groups.length > 0 ? { groups: writes.groups } : {}),
             group: { id: group.id, width: dims.width, height: dims.height, metadata }
         };
+        if (args.collect) {
+            args.collect(payload, writes);
+            return;
+        }
         if (isLocalMode()) {
             localUpdateDraftPositions(withLocalSubtree(payload, writes));
         } else {
@@ -6016,6 +6033,32 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const isCanvasWorldTarget = (target: EventTarget | null) =>
         target instanceof Element && isCanvasWorldElement(target);
 
+    // A left press on the canvas world ends text editing, the same as a right or
+    // middle press already does natively. Left presses usually start a marquee,
+    // pan or drag whose handlers preventDefault the mousedown, and that also
+    // cancels the browser's blur, leaving the input focused under the drag.
+    const onPrimaryMouseDown = (e: MouseEvent) => {
+        if (e.button !== 0) return;
+        const active = document.activeElement;
+        if (
+            !(active instanceof HTMLElement) ||
+            !(
+                active instanceof HTMLInputElement ||
+                active instanceof HTMLTextAreaElement ||
+                active instanceof HTMLSelectElement ||
+                active.isContentEditable
+            )
+        )
+            return;
+        if (!(e.target instanceof Element)) return;
+        // Pressing inside the field (caret, selection) or inside the annotation
+        // editor's own chrome keeps editing.
+        if (active.contains(e.target)) return;
+        if (e.target.closest(".annotation-editor-surface")) return;
+        if (!isCanvasWorldTarget(e.target)) return;
+        active.blur();
+    };
+
     const onAuxMouseDown = (e: MouseEvent) => {
         if (e.button !== 1 && e.button !== 2) return;
         // Right-click belongs to the annotation editor's surfaces while one is
@@ -7629,8 +7672,36 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         dragState().activeBoxId !== null ||
         dragState().isPanning ||
         groupDragState().activeGroupId !== null;
+    // Inline editors (group/pool names, notes, draft titles) sit right where the
+    // toolbar anchors, so the toolbar steps aside while a canvas text field has focus.
+    const [canvasTextFocused, setCanvasTextFocused] = createSignal(false);
+    const isTextField = (el: Element | null) =>
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        (el instanceof HTMLElement && el.isContentEditable);
+    createEffect(() => {
+        const el = canvasContainerEl();
+        if (!el) return;
+        const sync = () =>
+            setCanvasTextFocused(
+                el.contains(document.activeElement) && isTextField(document.activeElement)
+            );
+        // focusout fires before focus lands on the next element.
+        const onFocusOut = () => queueMicrotask(sync);
+        el.addEventListener("focusin", sync);
+        el.addEventListener("focusout", onFocusOut);
+        onCleanup(() => {
+            el.removeEventListener("focusin", sync);
+            el.removeEventListener("focusout", onFocusOut);
+        });
+    });
     const toolbarItems = createMemo((): SelectionItem[] => {
-        if (isConnectionMode() || canvasSelection.isGestureActive() || isItemDragActive())
+        if (
+            isConnectionMode() ||
+            canvasSelection.isGestureActive() ||
+            isItemDragActive() ||
+            canvasTextFocused()
+        )
             return [];
         const selected = canvasSelection.selectionItems();
         if (selected.length > 0) return selected;
@@ -7951,11 +8022,160 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
     };
 
+    /**
+     * Move to group for a grid target: each item takes the grid's next free
+     * cell in reading order, through the same commit a drag-and-drop uses, and
+     * everything goes to the server as one request.
+     */
+    const moveItemsIntoGrid = async (
+        items: readonly SelectionItem[],
+        target: CanvasGroup
+    ) => {
+        const checked = planMoveIntoGrid(
+            canvasTree(),
+            items,
+            target.id,
+            canvasSelection.worldRectOf
+        );
+        if ("rejection" in checked) {
+            toast.error(checked.rejection);
+            return;
+        }
+        const layout = props.cardLayout();
+        const previousParents = new Set<string>();
+        const positions = new Map<string, GridDropPayload["positions"][number]>();
+        const annotationWrites = new Map<
+            string,
+            NonNullable<GridDropPayload["annotations"]>[number]
+        >();
+        const groupWrites = new Map<
+            string,
+            NonNullable<GridDropPayload["groups"]>[number]
+        >();
+        const groupStoreWrites = new Map<
+            string,
+            GridWrites["groupStoreWrites"][number]
+        >();
+        let container: GridDropPayload["group"];
+        const collect = (payload: GridDropPayload, writes: GridWrites) => {
+            for (const p of payload.positions)
+                positions.set(p.draft_id, { ...positions.get(p.draft_id), ...p });
+            for (const a of payload.annotations ?? [])
+                annotationWrites.set(a.id, { ...annotationWrites.get(a.id), ...a });
+            for (const g of payload.groups ?? [])
+                groupWrites.set(g.id, { ...groupWrites.get(g.id), ...g });
+            for (const w of writes.groupStoreWrites) groupStoreWrites.set(w.id, w);
+            const metadata = { ...container?.metadata, ...payload.group?.metadata };
+            container = {
+                ...payload.group!,
+                ...(Object.keys(metadata).length > 0 ? { metadata } : {})
+            };
+        };
+
+        for (const item of checked.movable) {
+            // Fresh every pass: the previous placement changed the grid's
+            // members, size and stored column/row counts.
+            const group = canvasGroups.find((g) => g.id === target.id);
+            if (!group) break;
+            let dragged: Parameters<typeof commitGridDrop>[0]["dragged"] | null = null;
+            if (item.kind === "draft") {
+                const row = canvasDrafts.find(
+                    (d) => d.draft_id === item.id || d.Draft.id === item.id
+                );
+                if (row) {
+                    if (row.group_id) previousParents.add(row.group_id);
+                    dragged = draggedCardGeometry(row.draft_id, layout);
+                }
+            } else if (item.kind === "annotation") {
+                const row = annotations.find((a) => a.id === item.id);
+                if (row) {
+                    if (row.group_id) previousParents.add(row.group_id);
+                    dragged = draggedAnnotationGeometry(row, layout);
+                }
+            } else if (item.kind === "group") {
+                const row = canvasGroups.find((g) => g.id === item.id);
+                if (row) {
+                    if (row.parent_group_id) previousParents.add(row.parent_group_id);
+                    dragged = draggedGroupGeometry(row.id, row, layout);
+                }
+            }
+            if (!dragged) continue;
+            const others = gridItemsFor(group).filter((i) => i.id !== dragged.id);
+            const cols = Math.max(gridColsFor(group), dragged.footprint.cols);
+            const cell = firstEmptyRect(others, dragged.footprint, cols);
+            commitGridDrop({
+                group,
+                dragged,
+                // A point inside the free cell: colAt rounds from the column's
+                // left edge, rowAtY picks the nearest row offset.
+                relX: GRID_PADDING + cell.col * (cardWidth(layout) + GRID_CELL_GAP),
+                relY: rowMetricsAt(rowsOfItems(others, layout), cell.row, layout).offset,
+                origin: null,
+                joinsContainer: true,
+                collect
+            });
+        }
+        for (const id of previousParents)
+            if (id !== target.id && canvasGroups.some((g) => g.id === id))
+                resyncGroupSize(id);
+        if (positions.size + annotationWrites.size + groupWrites.size === 0) return;
+
+        const payload: GridDropPayload = {
+            positions: [...positions.values()],
+            ...(annotationWrites.size > 0
+                ? { annotations: [...annotationWrites.values()] }
+                : {}),
+            ...(groupWrites.size > 0 ? { groups: [...groupWrites.values()] } : {}),
+            ...(container ? { group: container } : {})
+        };
+        const done = () =>
+            toast.success(
+                `Moved to ${target.name || "group"}${
+                    checked.skipped ? ` (${checked.skipped} left out)` : ""
+                }`
+            );
+        if (isLocalMode()) {
+            try {
+                localUpdateDraftPositions(
+                    withLocalSubtree(payload, {
+                        positions: [],
+                        annotations: [],
+                        groups: [],
+                        groupStoreWrites: [...groupStoreWrites.values()]
+                    })
+                );
+            } catch (error) {
+                toast.error(
+                    error instanceof Error ? error.message : "Couldn't move them"
+                );
+                refreshFromLocal();
+                return;
+            }
+            refreshFromLocal();
+            done();
+            return;
+        }
+        try {
+            await updateCanvasDraftPositions({ canvasId: canvasId(), ...payload });
+            done();
+        } catch (error) {
+            toast.error(
+                `Couldn't move them: ${error instanceof Error ? error.message : "unknown error"}`
+            );
+            void canvasContext.refetchCanvas();
+        }
+    };
+
     const moveItemsToGroupNow = async (
         items: readonly SelectionItem[],
         targetId: string
     ) => {
         if (!canEdit()) return;
+        const gridTarget = canvasGroups.find((g) => g.id === targetId);
+        if (gridTarget && isGridGroup(gridTarget)) {
+            await moveItemsIntoGrid(items, gridTarget);
+            return;
+        }
         const plan = planMoveToGroup(
             canvasTree(),
             items,
@@ -8111,6 +8331,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     // surfaces (vertices, anchors) stop mousedown propagation
                     // in the bubble phase. The listener dies with the element.
                     el.addEventListener("mousedown", onAuxMouseDown, true);
+                    el.addEventListener("mousedown", onPrimaryMouseDown, true);
                 }}
                 onContextMenu={handleCanvasContextMenu}
                 onMouseMove={onCursorMouseMove}

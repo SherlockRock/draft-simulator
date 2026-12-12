@@ -65,12 +65,19 @@ const ids = (model: ReturnType<typeof buildToolbarModel>) =>
     model?.actions.map((a) => a.id);
 
 describe("buildToolbarModel", () => {
-    it("a draft gets open/zoom/rename/duplicate/delete, named in the heading", () => {
+    it("a draft gets open/zoom/rename/move/duplicate/delete, named in the heading", () => {
         const model = buildToolbarModel(ctxWith({ drafts: [draft("d")] }), [
             { kind: "draft", id: "d" }
         ]);
         expect(model?.heading).toBe("Draft d");
-        expect(ids(model)).toEqual(["open", "zoom", "rename", "duplicate", "delete"]);
+        expect(ids(model)).toEqual([
+            "open",
+            "zoom",
+            "rename",
+            "move-to-group",
+            "duplicate",
+            "delete"
+        ]);
     });
 
     it("view-only users only get navigation", () => {
@@ -108,11 +115,18 @@ describe("buildToolbarModel", () => {
             "new-draft",
             "team-names",
             "settings",
+            "move-to-group",
             "top-level",
             "delete"
         ]);
         const series = buildToolbarModel(ctx, [{ kind: "group", id: "s" }]);
-        expect(ids(series)).toEqual(["view-series", "zoom", "settings", "delete"]);
+        expect(ids(series)).toEqual([
+            "view-series",
+            "zoom",
+            "settings",
+            "move-to-group",
+            "delete"
+        ]);
         expect(series?.actions.at(-1)?.label).toBe("Remove series");
     });
 

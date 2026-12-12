@@ -128,7 +128,7 @@ export const SelectionToolbar = (props: SelectionToolbarProps) => {
             data-selection-toolbar="true"
             role="toolbar"
             aria-label={props.heading ?? "Selection actions"}
-            class="absolute z-[60] flex max-w-[min(32rem,calc(100%-1rem))] select-none flex-col gap-1 rounded-xl border border-darius-border bg-darius-card p-1 shadow-[0_10px_30px_rgba(0,0,0,0.55)]"
+            class="absolute z-[45] flex max-w-[min(32rem,calc(100%-1rem))] select-none flex-col gap-1 rounded-xl border border-darius-border bg-darius-card p-1 shadow-[0_10px_30px_rgba(0,0,0,0.55)]"
             classList={{ invisible: offscreen() || size().width === 0 }}
             style={{ left: `${position().left}px`, top: `${position().top}px` }}
             // The canvas' own mousedown starts a marquee and clears the

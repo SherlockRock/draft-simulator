@@ -88,6 +88,18 @@ const deleteAction = (onClick: () => void, label = "Delete"): ToolbarAction => (
     onClick
 });
 
+const moveToGroupAction = (ctx: ToolbarContext, plural: boolean): ToolbarAction => ({
+    id: "move-to-group",
+    label: "Move to group",
+    icon: <FolderInput size={ICON} />,
+    showLabel: plural,
+    menu: {
+        heading: "Move to group",
+        empty: plural ? "No group can take these" : "No group can take this",
+        items: ctx.moveTargets
+    }
+});
+
 const draftActions = (ctx: ToolbarContext, draft: CanvasDraft): ToolbarModel => {
     const parent = draft.group_id ? ctx.group(draft.group_id) : undefined;
     const seriesGame = parent?.type === "series";
@@ -109,6 +121,7 @@ const draftActions = (ctx: ToolbarContext, draft: CanvasDraft): ToolbarModel => 
                 icon: <Pencil size={ICON} />,
                 onClick: () => ctx.renameDraft(draft)
             });
+        if (!seriesGame) actions.push(moveToGroupAction(ctx, false));
         if (!seriesGame)
             actions.push({
                 id: "duplicate",
@@ -162,6 +175,7 @@ const groupActions = (ctx: ToolbarContext, group: CanvasGroup): ToolbarModel => 
             icon: <Ban size={ICON} />,
             onClick: () => ctx.groupSettings(group)
         });
+        actions.push(moveToGroupAction(ctx, false));
         if (group.parent_group_id)
             actions.push({
                 id: "top-level",
@@ -198,6 +212,7 @@ const noteActions = (ctx: ToolbarContext, note: CanvasAnnotation): ToolbarModel 
                 icon: <SquarePen size={ICON} />,
                 onClick: () => ctx.editNote(note)
             },
+            moveToGroupAction(ctx, false),
             {
                 id: "duplicate",
                 label: "Duplicate",
@@ -253,17 +268,7 @@ const multiActions = (
                 showLabel: true,
                 onClick: () => ctx.groupSelection()
             },
-            {
-                id: "move-to-group",
-                label: "Move to group",
-                icon: <FolderInput size={ICON} />,
-                showLabel: true,
-                menu: {
-                    heading: "Move to group",
-                    empty: "No group can take these",
-                    items: ctx.moveTargets
-                }
-            },
+            moveToGroupAction(ctx, true),
             deleteAction(() => ctx.deleteSelection())
         );
     return { heading: `${items.length} selected`, actions };

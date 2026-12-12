@@ -32,9 +32,13 @@ const parentOfItem = (tree: CanvasTree, item: SelectionItem): string | null => {
 const groupOf = (tree: CanvasTree, id: string | null): CanvasGroup | undefined =>
     id ? tree.groups.find((g) => g.id === id) : undefined;
 
-/** A free (non-grid, non-series) custom group: the only kind items can be placed into. */
+/** A free (non-grid, non-series) custom group: new groups are made inside these. */
 export const isFreeCustomGroup = (group: CanvasGroup | undefined): group is CanvasGroup =>
     !!group && group.type !== "series" && !isGridGroup(group);
+
+/** Any custom group, free or grid: Move to group can target either. */
+export const isPlaceableGroup = (group: CanvasGroup | undefined): group is CanvasGroup =>
+    !!group && group.type !== "series";
 
 const isSeriesGame = (tree: CanvasTree, item: SelectionItem) =>
     item.kind === "draft" && groupOf(tree, parentOfItem(tree, item))?.type === "series";
@@ -379,7 +383,7 @@ export const moveTargetsFor = (
     return tree.groups
         .filter(
             (g) =>
-                isFreeCustomGroup(g) &&
+                isPlaceableGroup(g) &&
                 !excluded.has(g.id) &&
                 // Somewhere for at least one item to go.
                 movable.some((i) => parentOfItem(tree, i) !== g.id) &&
@@ -388,6 +392,38 @@ export const moveTargetsFor = (
                 )
         )
         .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+};
+
+/**
+ * The checks every Move to group runs, and the items it carries. A grid target
+ * uses this directly: the grid lays its members out itself, so the caller only
+ * needs which items enter, in reading order.
+ */
+export const planMoveIntoGrid = (
+    tree: CanvasTree,
+    items: readonly SelectionItem[],
+    targetId: string,
+    rectOf?: RectOf
+): { movable: SelectionItem[]; skipped: number } | { rejection: string } => {
+    const target = groupOf(tree, targetId);
+    if (!target) return { rejection: "That group is no longer on the canvas" };
+    if (!isPlaceableGroup(target))
+        return { rejection: "Items can't be moved into a series" };
+    const reparent = reparentable(tree, items);
+    // Already inside the target: leave them where they are.
+    const movable = reparent.movable.filter((i) => parentOfItem(tree, i) !== targetId);
+    const skipped = reparent.skipped + (reparent.movable.length - movable.length);
+    if (movable.length === 0) return { rejection: "Already in that group" };
+    for (const item of movable) {
+        if (item.kind !== "group") continue;
+        const rejection = parentageRejection(tree, item.id, targetId);
+        if (rejection) return { rejection };
+    }
+    if (rectOf) {
+        const at = (item: SelectionItem) => rectOf(item) ?? { x: 0, y: 0 };
+        movable.sort((a, b) => at(a).y - at(b).y || at(a).x - at(b).x);
+    }
+    return { movable, skipped };
 };
 
 /**
@@ -402,19 +438,11 @@ export const planMoveToGroup = (
     rectOf: RectOf
 ): ReparentPlan | { rejection: string } => {
     const target = groupOf(tree, targetId);
-    if (!target) return { rejection: "That group is no longer on the canvas" };
     if (!isFreeCustomGroup(target))
         return { rejection: "Items can only be moved into a free group" };
-    const reparent = reparentable(tree, items);
-    // Already inside the target: leave them where they are.
-    const movable = reparent.movable.filter((i) => parentOfItem(tree, i) !== targetId);
-    const skipped = reparent.skipped + (reparent.movable.length - movable.length);
-    if (movable.length === 0) return { rejection: "Already in that group" };
-    for (const item of movable) {
-        if (item.kind !== "group") continue;
-        const rejection = parentageRejection(tree, item.id, targetId);
-        if (rejection) return { rejection };
-    }
+    const checked = planMoveIntoGrid(tree, items, targetId);
+    if ("rejection" in checked) return checked;
+    const { movable, skipped } = checked;
     const rects = collectRects(movable, rectOf);
     const union = unionRect([...rects.values()]);
     if (!union) return { rejection: "Nothing here can be moved" };
