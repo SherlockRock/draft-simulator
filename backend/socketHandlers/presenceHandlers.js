@@ -1,4 +1,7 @@
-const { SelectionPresenceSchema } = require("@draft-sim/shared-types");
+const {
+  InputFocusPresenceSchema,
+  SelectionPresenceSchema,
+} = require("@draft-sim/shared-types");
 const {
   assertCanvasAccess,
   CanvasMutationError,
@@ -67,6 +70,7 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
         // ride the snapshot so late joiners see the current session state.
         annotationLocks: store.annotationLocksSnapshot(canvasId),
         selections: store.selectionsSnapshot(canvasId),
+        inputFocuses: store.inputFocusesSnapshot(canvasId),
         users: store.snapshot(canvasId),
       });
     } catch (err) {
@@ -96,6 +100,13 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
         canvasId,
         userId: user.userId,
         items: [],
+      });
+    }
+    if (store.clearInputFocus(canvasId, user.userId, socket.id)) {
+      socket.to(canvasId).emit("inputFocusPresence", {
+        canvasId,
+        userId: user.userId,
+        target: null,
       });
     }
 
@@ -213,6 +224,32 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
     });
   });
 
+  // Champion-input focus (which slot a coach's picker is open on). Same
+  // presence-path trust model as selectionPresence: never a mutation, room
+  // membership is the ACL, invalid packets are dropped whole. A "leave" only
+  // clears a focus this socket owns, so a second tab can't erase the first.
+  wrapSocketHandler(socket, "inputFocusPresence", async (data) => {
+    const canvasId = data?.canvasId;
+    if (typeof canvasId !== "string" || !socket.rooms.has(canvasId)) return;
+    const parsed = InputFocusPresenceSchema.safeParse(data);
+    if (!parsed.success) return;
+    const user = getPresenceUser(socket);
+    if (!user) return;
+
+    const { target, reason } = parsed.data;
+    if (reason === "leave") {
+      if (
+        target !== null ||
+        !store.clearInputFocus(canvasId, user.userId, socket.id)
+      ) return;
+    } else if (!store.setInputFocus(canvasId, user.userId, socket.id, target)) return;
+    socket.to(canvasId).emit("inputFocusPresence", {
+      canvasId,
+      userId: user.userId,
+      target,
+    });
+  });
+
   // Laser pointer points (slice 5): same thin-relay trust model as
   // cursorMove. Deliberately stateless server-side — a laser stroke is pure
   // session ephemera, so a late joiner simply doesn't see one in flight.
@@ -315,6 +352,9 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
   });
 
   socket.on("disconnecting", () => {
+    for (const { canvasId, userId } of store.clearInputFocusesOf(socket.id)) {
+      socket.to(canvasId).emit("inputFocusPresence", { canvasId, userId, target: null });
+    }
     for (const { canvasId, userId } of store.clearSelectionsOf(socket.id)) {
       socket.to(canvasId).emit("selectionPresence", { canvasId, userId, items: [] });
     }

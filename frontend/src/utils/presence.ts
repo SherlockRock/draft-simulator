@@ -40,7 +40,9 @@ export const presenceSnapshotSchema = z.object({
         .array(SelectionPresenceEventSchema.omit({ canvasId: true }))
         .optional()
         .default([])
-        .catch([])
+        .catch([]),
+    // Raw here; the input-focus tracker validates it (quietly) on its own.
+    inputFocuses: z.unknown().optional()
 });
 
 export const presenceJoinSchema = z.object({

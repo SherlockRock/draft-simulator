@@ -81,7 +81,8 @@ const setup = (
     initialDrafts = [card("a"), card("b")],
     initialGroups: CanvasGroup[] = [],
     initialAnnotations: CanvasAnnotation[] = [],
-    initialPools: CanvasPoolPlacement[] = []
+    initialPools: CanvasPoolPlacement[] = [],
+    extraDeps: Partial<Parameters<typeof useCanvasSelection>[0]> = {}
 ) =>
     createRoot((dispose) => {
         disposers.push(dispose);
@@ -130,6 +131,7 @@ const setup = (
         const onSelect = vi.fn();
         const cardLayout = vi.fn(() => "wide" as const);
         const hook = useCanvasSelection({
+            ...extraDeps,
             tree,
             pools: () => pools,
             annotationSize,
@@ -268,7 +270,7 @@ describe("useCanvasSelection", () => {
         expect(s.commit).toHaveBeenCalledTimes(1);
     });
 
-    it("pins grid, remotely locked and locally edited notes only during multi-drag", () => {
+    it("pins remotely locked and locally edited notes only during multi-drag; grid notes move", () => {
         const grid = group("grid");
         grid.metadata.layout = "grid";
         const s = setup(
@@ -284,8 +286,10 @@ describe("useCanvasSelection", () => {
         s.hook.handleSelectPress(noteItem("locked"), mouse());
         s.hook.onMouseMove(mouse(20, 40));
         s.hook.onMouseUp(mouse());
-        expect(s.writeAnnotation).toHaveBeenCalledTimes(1);
-        expect(s.writeAnnotation.mock.calls[0][0]).toBe("free");
+        expect(s.writeAnnotation.mock.calls.map((c) => c[0]).sort()).toEqual([
+            "free",
+            "grid-note"
+        ]);
         s.hook.clearSelection();
         expect(s.hook.handleSelectPress(noteItem("locked"), mouse())).toBe(false);
         s.setCanEdit(false);
@@ -418,7 +422,7 @@ describe("useCanvasSelection", () => {
         expect(s.emitSelectionMove).not.toHaveBeenCalled();
     });
 
-    it("pins series games and direct grid members, and does not relay local moves", () => {
+    it("pins only series games (grid members move), and does not relay local moves", () => {
         const grid = group("grid");
         grid.metadata.layout = "grid";
         const series = group("series");
@@ -439,14 +443,37 @@ describe("useCanvasSelection", () => {
         s.hook.handleSelectPress(draftItem("free"), mouse());
         s.hook.onMouseMove(mouse(20, 20));
         s.hook.onMouseUp(mouse());
-        expect(s.writeDraft).toHaveBeenCalledTimes(1);
-        expect(s.moveGroup).not.toHaveBeenCalled();
+        expect(s.writeDraft.mock.calls.map((c) => c[0]).sort()).toEqual([
+            "free",
+            "grid-card"
+        ]);
+        expect(s.moveGroup).toHaveBeenCalledWith(
+            "grid-child",
+            expect.any(Number),
+            expect.any(Number)
+        );
         expect(s.emitSelectionMove).not.toHaveBeenCalled();
         expect(
-            s.commit.mock.calls[0][0].positions.map(
-                (d: { draft_id: string }) => d.draft_id
+            s.commit.mock.calls[0][0].positions
+                .map((d: { draft_id: string }) => d.draft_id)
+                .sort()
+        ).toEqual(["placement-free", "placement-grid-card"]);
+    });
+
+    it("hands the drop to commitDrop when given, instead of commit + refit", () => {
+        const commitDrop = vi.fn();
+        const s = setup([card("a"), card("b")], [], [], [], { commitDrop });
+        s.hook.setSelection(selectionOf([draftItem("a"), draftItem("b")]));
+        s.hook.handleSelectPress(draftItem("a"), mouse());
+        s.hook.onMouseMove(mouse(20, 20));
+        s.hook.onMouseUp(mouse());
+        expect(commitDrop).toHaveBeenCalledTimes(1);
+        expect(
+            commitDrop.mock.calls[0][0].items.map(
+                (i: { item: { id: string } }) => i.item.id
             )
-        ).toEqual(["placement-free"]);
+        ).toEqual(["a", "b"]);
+        expect(s.commit).not.toHaveBeenCalled();
     });
 
     it("clears and disables selection in connection mode and cancels gestures", () => {

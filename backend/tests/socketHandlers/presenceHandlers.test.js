@@ -10,6 +10,8 @@ const {
   SelectionPresenceSchema,
   SelectionPresenceEventSchema,
   MAX_SELECTION_PRESENCE_ITEMS,
+  InputFocusPresenceSchema,
+  InputFocusPresenceEventSchema,
 } = require("@draft-sim/shared-types");
 
 const ALICE_ROW = {
@@ -154,7 +156,7 @@ describe("selectionPresence", () => {
     await second.handlers.get("joinCanvas")({ canvasId: "c-1" });
     expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1", users: [ALICE_SNAPSHOT], annotationLocks: [],
-      selections: [{ userId: "u-alice", items }],
+      selections: [{ userId: "u-alice", items }], inputFocuses: [],
     });
   });
 
@@ -223,6 +225,118 @@ describe("selectionPresence", () => {
   });
 });
 
+describe("inputFocusPresence", () => {
+  const target = { kind: "draftSlot", draftId: "d-1", pickIndex: 7 };
+  const event = { canvasId: "c-1", userId: "u-alice", target };
+  const cleared = { ...event, target: null };
+
+  async function joined(overrides = {}, store = createPresenceStore()) {
+    const installed = installHandlers(overrides, store);
+    await installed.handlers.get("joinCanvas")({ canvasId: "c-1" });
+    installed.socket.emit.mockClear();
+    installed.socket.to.mockClear();
+    installed.roomEmit.mockClear();
+    return installed;
+  }
+
+  it("exports the schemas", () => {
+    expect(InputFocusPresenceSchema.parse({ canvasId: "c-1", target })).toEqual({ canvasId: "c-1", target });
+    expect(InputFocusPresenceSchema.parse({ canvasId: "c-1", target: null, reason: "leave" }))
+      .toEqual({ canvasId: "c-1", target: null, reason: "leave" });
+    expect(InputFocusPresenceEventSchema.parse(event)).toEqual(event);
+    expect(InputFocusPresenceEventSchema.safeParse({ canvasId: "c-1", target }).success).toBe(false);
+  });
+
+  it("relays to the room except the sender with a server-stamped userId and no ACL lookup", async () => {
+    const { socket, handlers, roomEmit, store } = await joined();
+    UserCanvas.findOne.mockClear();
+    await handlers.get("inputFocusPresence")({ canvasId: "c-1", target, userId: "spoofed" });
+    expect(socket.to).toHaveBeenCalledExactlyOnceWith("c-1");
+    expect(roomEmit).toHaveBeenCalledExactlyOnceWith("inputFocusPresence", event);
+    expect(socket.emit).not.toHaveBeenCalled();
+    expect(UserCanvas.findOne).not.toHaveBeenCalled();
+    expect(store.inputFocusesSnapshot("c-1")).toEqual([{ userId: "u-alice", target }]);
+  });
+
+  it("ignores non-members and unauthenticated sockets", async () => {
+    for (const overrides of [{}, { user: null }]) {
+      const { socket, handlers, roomEmit, store } = installHandlers(overrides);
+      if (overrides.user === null) socket.rooms.add("c-1");
+      await handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+      expect(roomEmit).not.toHaveBeenCalled();
+      expect(store.inputFocusesSnapshot("c-1")).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["unknown kind", { kind: "poolRole", draftId: "d-1", pickIndex: 0 }],
+    ["empty draftId", { ...target, draftId: "" }],
+    ["negative index", { ...target, pickIndex: -1 }],
+    ["index 20", { ...target, pickIndex: 20 }],
+    ["fractional index", { ...target, pickIndex: 1.5 }],
+  ])("drops %s without changing the stored focus", async (_label, invalid) => {
+    const { handlers, roomEmit, store } = await joined();
+    await handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    roomEmit.mockClear();
+    await handlers.get("inputFocusPresence")({ canvasId: "c-1", target: invalid });
+    expect(roomEmit).not.toHaveBeenCalled();
+    expect(store.inputFocusesSnapshot("c-1")).toEqual([{ userId: "u-alice", target }]);
+  });
+
+  it("broadcasts a null target as a clear", async () => {
+    const { handlers, roomEmit, store } = await joined();
+    await handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    await handlers.get("inputFocusPresence")({ canvasId: "c-1", target: null });
+    expect(roomEmit).toHaveBeenLastCalledWith("inputFocusPresence", cleared);
+    expect(store.inputFocusesSnapshot("c-1")).toEqual([]);
+  });
+
+  it("carries current focuses in a late joiner's snapshot", async () => {
+    const first = await joined();
+    await first.handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    const second = installHandlers({ id: "s-2" }, first.store);
+    await second.handlers.get("joinCanvas")({ canvasId: "c-1" });
+    expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", expect.objectContaining({
+      canvasId: "c-1", inputFocuses: [{ userId: "u-alice", target }],
+    }));
+  });
+
+  it("a view leave clears only from the owning tab, and never with a target", async () => {
+    const first = await joined({ id: "s-1" });
+    const second = await joined({ id: "s-2" }, first.store);
+    await first.handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    await second.handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    first.roomEmit.mockClear();
+    second.roomEmit.mockClear();
+    const leave = { canvasId: "c-1", target: null, reason: "leave" };
+    await first.handlers.get("inputFocusPresence")(leave);
+    expect(first.roomEmit).not.toHaveBeenCalled();
+    await second.handlers.get("inputFocusPresence")({ canvasId: "c-1", target, reason: "leave" });
+    expect(second.roomEmit).not.toHaveBeenCalled();
+    expect(first.store.inputFocusesSnapshot("c-1")).toEqual([{ userId: "u-alice", target }]);
+    await second.handlers.get("inputFocusPresence")(leave);
+    expect(second.roomEmit).toHaveBeenCalledExactlyOnceWith("inputFocusPresence", cleared);
+    expect(first.store.inputFocusesSnapshot("c-1")).toEqual([]);
+  });
+
+  it.each(["leaveCanvas", "disconnecting"])("%s clears only the socket owning the focus", async (departure) => {
+    const store = createPresenceStore();
+    const first = await joined({ id: "s-1" }, store);
+    const second = await joined({ id: "s-2" }, store);
+    await first.handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    await second.handlers.get("inputFocusPresence")({ canvasId: "c-1", target });
+    first.roomEmit.mockClear();
+    await first.handlers.get(departure)({ canvasId: "c-1" });
+    expect(first.roomEmit).not.toHaveBeenCalledWith("inputFocusPresence", expect.anything());
+    expect(store.inputFocusesSnapshot("c-1")).toHaveLength(1);
+    await joined({ id: "s-3" }, store);
+    await second.handlers.get(departure)({ canvasId: "c-1" });
+    expect(second.roomEmit).toHaveBeenCalledWith("inputFocusPresence", cleared);
+    expect(store.inputFocusesSnapshot("c-1")).toEqual([]);
+  });
+});
+
 describe("setupPresenceHandlers", () => {
   it("registers joinCanvas, leaveCanvas and disconnecting", () => {
     const { handlers } = installHandlers();
@@ -232,6 +346,7 @@ describe("setupPresenceHandlers", () => {
       "cursorLeave",
       "cursorMove",
       "disconnecting",
+      "inputFocusPresence",
       "joinCanvas",
       "laserEnd",
       "laserPoint",
@@ -255,7 +370,7 @@ describe("setupPresenceHandlers", () => {
     });
     expect(socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
-      selections: [],
+      selections: [], inputFocuses: [],
       annotationLocks: [],
       users: [ALICE_SNAPSHOT],
     });
@@ -283,7 +398,7 @@ describe("setupPresenceHandlers", () => {
 
     expect(socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
-      selections: [],
+      selections: [], inputFocuses: [],
       annotationLocks: [],
       users: [{ ...ALICE_SNAPSHOT, displayName: "Alice" }],
     });
@@ -350,7 +465,7 @@ describe("setupPresenceHandlers", () => {
 
     expect(socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
-      selections: [],
+      selections: [], inputFocuses: [],
       annotationLocks: [],
       users: [{ ...ALICE_SNAPSHOT, displayName: "Unknown" }],
     });
@@ -429,7 +544,7 @@ describe("setupPresenceHandlers", () => {
     expect(second.roomEmit).not.toHaveBeenCalled();
     expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
       canvasId: "c-1",
-      selections: [],
+      selections: [], inputFocuses: [],
       annotationLocks: [],
       users: [ALICE_SNAPSHOT],
     });
@@ -569,7 +684,7 @@ describe("setupPresenceHandlers", () => {
 
       expect(second.socket.emit).toHaveBeenCalledWith("presenceSnapshot", {
         canvasId: "c-1",
-        selections: [],
+        selections: [], inputFocuses: [],
         annotationLocks: [{ annotationId: "note-1", userId: "u-alice" }],
         users: [ALICE_SNAPSHOT],
       });

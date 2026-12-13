@@ -1,6 +1,7 @@
 import { Component, For, Show, createMemo } from "solid-js";
 import { resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
+import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 
 /**
@@ -32,6 +33,7 @@ type CanvasCardMosaicProps = {
     picks: string[];
     searchSlotPhase?: (pickIndex: number) => SlotPhase | null;
     isPickerTarget: (pickIndex: number) => boolean;
+    remoteFocus?: (pickIndex: number) => RemoteSlotFocus | null;
 };
 
 const blueBans = [0, 1, 2, 3, 4];
@@ -50,6 +52,7 @@ const MosaicTile: Component<{
     pick: string;
     phase: SlotPhase | null;
     isPickerTarget: boolean;
+    remoteFocus: RemoteSlotFocus | null;
     dim: boolean;
 }> = (props) => {
     const champion = createMemo(() => {
@@ -94,6 +97,21 @@ const MosaicTile: Component<{
                     }}
                 />
             </Show>
+            {/* At this zoom a name tag is unreadable; the tile is simply marked
+                in the coach's colour (same weight as the search ring above). */}
+            <Show when={props.remoteFocus}>
+                {(focus) => (
+                    <div
+                        class="pointer-events-none absolute inset-0 z-[3]"
+                        style={{
+                            "box-shadow": `inset 0 0 0 10px ${focus().coaches[0].color}`
+                        }}
+                        data-remote-focus={focus()
+                            .coaches.map((c) => c.userId)
+                            .join(" ")}
+                    />
+                )}
+            </Show>
         </div>
     );
 };
@@ -117,6 +135,7 @@ export const CanvasCardMosaic: Component<CanvasCardMosaicProps> = (props) => (
                                 pick={props.picks[pickIndex]}
                                 phase={props.searchSlotPhase?.(pickIndex) ?? null}
                                 isPickerTarget={props.isPickerTarget(pickIndex)}
+                                remoteFocus={props.remoteFocus?.(pickIndex) ?? null}
                                 dim={pickIndex < 10}
                             />
                         )}

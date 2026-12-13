@@ -100,10 +100,38 @@ import { CanvasCard } from "./components/CanvasCard";
 import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
 import { useCanvasSelection } from "./hooks/useCanvasSelection";
 import { useSelectionPresence } from "./hooks/useSelectionPresence";
+import { useInputFocusPresence } from "./hooks/useInputFocusPresence";
 import { usePoolSelectionSizes } from "./hooks/usePoolSelectionSizes";
 import { RemoteSelectionOverlay } from "./components/RemoteSelectionOverlay";
-import { selectOnly, selectionSize } from "./utils/canvasSelection";
-import type { MultiDragRelayPayload } from "./utils/canvasMultiDrag";
+import {
+    selectOnly,
+    selectionSize,
+    unionRect,
+    type SelectionItem,
+    type WorldPoint
+} from "./utils/canvasSelection";
+import {
+    BULK_GROUP_PADDING,
+    FREE_GROUP_CONTENT_INSET,
+    moveTargetsFor,
+    parentOfItem,
+    resolveDropTargets,
+    planBulkDelete,
+    planGroupSelection,
+    planMoveIntoGrid,
+    planMoveToGroup,
+    summarizeBulkDelete,
+    type ReparentPlan
+} from "./utils/canvasBulkActions";
+import { SelectionToolbar } from "./components/SelectionToolbar";
+import { BulkDeleteDialog } from "./components/BulkDeleteDialog";
+import {
+    buildToolbarModel,
+    type ToolbarContext
+} from "./components/canvasToolbarActions";
+import { useHoverDwell } from "./hooks/useHoverDwell";
+import { fitViewport } from "./utils/canvasNav";
+import type { MultiDragPlan, MultiDragRelayPayload } from "./utils/canvasMultiDrag";
 import { selectionRelayPackets } from "./utils/selectionRelayPackets";
 import { markPanHintShown, shouldShowPanHint } from "./utils/canvasPanHint";
 import {
@@ -259,6 +287,8 @@ import { PresenceStack } from "./components/PresenceStack";
 import { getRestrictedChampionsForGroup } from "./utils/draftRestrictions";
 import {
     isGridGroup,
+    firstEmptyRect,
+    GRID_PADDING,
     gridColsOf,
     gridRowsOf,
     gridMetadataEquals,
@@ -316,6 +346,7 @@ import {
     DraftPositionsUpdatedSchema,
     type DraftMode,
     type DraftPositionUpdate,
+    type AnnotationPositionUpdate,
     type GameType,
     type GroupPositionUpdate
 } from "@draft-sim/shared-types";
@@ -391,6 +422,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         presenceUsers,
         admissionVersion,
         remoteSelections,
+        remoteInputFocuses,
         annotationLockOf,
         pickSync,
         pickSyncVersion
@@ -1366,6 +1398,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     };
 
     let canvasContainerRef: HTMLDivElement | undefined;
+    const [canvasContainerEl, setCanvasContainerEl] = createSignal<HTMLDivElement>();
 
     // getBoundingClientRect forces synchronous layout; the drag loop writes the
     // store (invalidating layout) between reads, so per-event reads thrash.
@@ -1742,6 +1775,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         });
     });
 
+    // A newly created card or group comes out selected, so the toolbar is ready.
+    // The row has to be in the store first: selection prunes unknown ids.
+    const selectCreated = (item: SelectionItem) =>
+        canvasSelection.setSelection(selectOnly(item));
+
     const newDraftMutation = useMutation(() => ({
         mutationFn: (data: {
             name: string;
@@ -1771,7 +1809,23 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             setCanvasDrafts([...canvasDrafts, tempDraft]);
             return { tempId };
         },
-        onSuccess: () => {
+        onSuccess: (draft, _vars, context) => {
+            // Swap the temp row for the real id (unless the room snapshot
+            // already brought the real row in) so the new card can be selected.
+            setCanvasDrafts((rows) =>
+                rows.some((d) => d.Draft.id === draft.id)
+                    ? rows.filter((d) => d.Draft.id !== context?.tempId)
+                    : rows.map((d) =>
+                          d.Draft.id === context?.tempId
+                              ? {
+                                    ...d,
+                                    draft_id: draft.id,
+                                    Draft: { ...d.Draft, id: draft.id }
+                                }
+                              : d
+                      )
+            );
+            selectCreated({ kind: "draft", id: draft.id });
             toast.success("Successfully created new draft!");
         },
         onError: (error, _vars, context) => {
@@ -1887,6 +1941,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
      * resolver's swap and relocation math runs on those numbers, so rebasing
      * the output would be too late.
      */
+    type GridDropPayload = Omit<
+        Parameters<typeof updateCanvasDraftPositions>[0],
+        "canvasId"
+    >;
     const commitGridDrop = (args: {
         group: CanvasGroup;
         /**
@@ -1908,6 +1966,12 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         origin: { x: number; y: number } | null;
         /** The drop changes membership into `group`. */
         joinsContainer: boolean;
+        /**
+         * Hand the request to the caller instead of sending it. Move to group
+         * places several nodes one after another and sends them as ONE request,
+         * so separate in-flight writes can't land out of order.
+         */
+        collect?: (payload: GridDropPayload, writes: GridWrites) => void;
     }) => {
         const { group, dragged, relX, relY, origin, joinsContainer } = args;
         const layout = props.cardLayout();
@@ -1978,10 +2042,21 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             maxChildSpanCols(canvasTree(), group.id, layout),
             dragged.footprint.cols
         );
-        const projected = projectIntoGrid(items, dragged, landingCell, {
-            x: relX,
-            y: relY
-        });
+        // A node JOINING the container always needs a write: its membership
+        // changes even when it lands exactly where it was projected.
+        // `materializeGrid` skips nodes whose position didn't change, so an
+        // entering node is projected at a position no landing can equal. Move
+        // to group passes exact cell coordinates and was dropped without this.
+        const projected = projectIntoGrid(
+            items,
+            dragged,
+            landingCell,
+            // Only when the resolver assigned it a cell: an unassigned node keeps
+            // its projected x, so NaN would be written through.
+            joinsContainer && landing
+                ? { x: Number.NaN, y: Number.NaN }
+                : { x: relX, y: relY }
+        );
         // LANDING membership: everything that moves, including row-mates the
         // user never touched and every row below a row that changed height.
         const { placements, rows: landedRows } = materializeGrid({
@@ -2053,12 +2128,16 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             ...(metadata ? { metadata: { ...group.metadata, ...metadata } } : {})
         });
 
-        const payload = {
+        const payload: GridDropPayload = {
             positions: updates,
             ...(writes.annotations.length > 0 ? { annotations: writes.annotations } : {}),
             ...(writes.groups.length > 0 ? { groups: writes.groups } : {}),
             group: { id: group.id, width: dims.width, height: dims.height, metadata }
         };
+        if (args.collect) {
+            args.collect(payload, writes);
+            return;
+        }
         if (isLocalMode()) {
             localUpdateDraftPositions(withLocalSubtree(payload, writes));
         } else {
@@ -2431,7 +2510,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const copyDraftMutation = useMutation(() => ({
         mutationFn: copyDraftInCanvas,
-        onSuccess: () => {
+        onSuccess: (result) => {
+            upsertCanvasDrafts([result.canvasDraft]);
+            selectCreated({ kind: "draft", id: result.canvasDraft.Draft.id });
             toast.success("Draft copied successfully");
         },
         onError: (error: Error) => {
@@ -4228,6 +4309,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 updateDraftPositionsMutation.mutate({ canvasId: canvasId(), ...payload });
         },
         resyncGroupSize: (id) => resyncGroupSize(id),
+        commitDrop: (plan) => commitMultiDrop(plan),
         emitSelectionMove: (payload, immediate) =>
             (immediate ? emitSelectionMove : throttledSelectionMove)(payload),
         onFirstMarquee: () => {
@@ -4256,6 +4338,27 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         remoteSelections,
         users: presenceUsers,
         worldRectOf: canvasSelection.worldRectOf
+    });
+    // Co-coach champion-input focus: publishes which slot our picker is open
+    // on, and resolves co-coaches' open slots for the cards to ring.
+    const { slotFocusOf } = useInputFocusPresence({
+        canvasId,
+        socket: socketAccessor,
+        connected: () => connectionStatus() === "connected",
+        admissionVersion,
+        isLocalMode,
+        target: () => {
+            const target = pickerTarget();
+            return target
+                ? {
+                      kind: "draftSlot",
+                      draftId: target.draftId,
+                      pickIndex: target.pickIndex
+                  }
+                : null;
+        },
+        remoteFocuses: remoteInputFocuses,
+        users: presenceUsers
     });
 
     const onBoxMouseDown = (draftId: string, e: MouseEvent) => {
@@ -4814,6 +4917,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     });
                 }
                 refreshFromLocal();
+                selectCreated({ kind: "group", id: result.group.id });
                 toast.success(data.convertToSeries ? "Series created" : "Group created");
             } else {
                 createCanvasGroup({
@@ -4847,6 +4951,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     .then((result) => {
                         upsertCanvasGroup(result.group);
                         upsertCanvasDrafts(result.group.CanvasDrafts ?? []);
+                        selectCreated({ kind: "group", id: result.group.id });
                         toast.success(
                             data.convertToSeries ? "Series created" : "Group created"
                         );
@@ -5969,6 +6074,32 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const isCanvasWorldTarget = (target: EventTarget | null) =>
         target instanceof Element && isCanvasWorldElement(target);
 
+    // A left press on the canvas world ends text editing, the same as a right or
+    // middle press already does natively. Left presses usually start a marquee,
+    // pan or drag whose handlers preventDefault the mousedown, and that also
+    // cancels the browser's blur, leaving the input focused under the drag.
+    const onPrimaryMouseDown = (e: MouseEvent) => {
+        if (e.button !== 0) return;
+        const active = document.activeElement;
+        if (
+            !(active instanceof HTMLElement) ||
+            !(
+                active instanceof HTMLInputElement ||
+                active instanceof HTMLTextAreaElement ||
+                active instanceof HTMLSelectElement ||
+                active.isContentEditable
+            )
+        )
+            return;
+        if (!(e.target instanceof Element)) return;
+        // Pressing inside the field (caret, selection) or inside the annotation
+        // editor's own chrome keeps editing.
+        if (active.contains(e.target)) return;
+        if (e.target.closest(".annotation-editor-surface")) return;
+        if (!isCanvasWorldTarget(e.target)) return;
+        active.blur();
+    };
+
     const onAuxMouseDown = (e: MouseEvent) => {
         if (e.button !== 1 && e.button !== 2) return;
         // Right-click belongs to the annotation editor's surfaces while one is
@@ -6323,7 +6454,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
 
         if (isLocalMode()) {
-            localNewDraft({
+            const created = localNewDraft({
                 name: "New Draft",
                 picks: Array(20).fill(""),
                 positionX: placement.positionX,
@@ -6331,6 +6462,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 group_id: placement.group_id
             });
             refreshFromLocal();
+            selectCreated({ kind: "draft", id: created.Draft.id });
             toast.success("Successfully created new draft!");
         } else {
             newDraftMutation.mutate({
@@ -6380,12 +6512,13 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
 
         if (isLocalMode()) {
-            localCopyDraft(draft.Draft.id, {
+            const copied = localCopyDraft(draft.Draft.id, {
                 positionX: placement.positionX,
                 positionY: placement.positionY,
                 group_id: placement.group_id
             });
             refreshFromLocal();
+            selectCreated({ kind: "draft", id: copied.canvasDraft.Draft.id });
             toast.success("Draft copied successfully");
         } else {
             copyDraftMutation.mutate({
@@ -6495,6 +6628,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     return;
                 }
             }
+            if (handleSelectionShortcut(e)) return;
             const annotationShortcut = annotationKeyboardShortcut({
                 key: e.key,
                 isConnectionMode: isConnectionMode(),
@@ -7568,6 +7702,855 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         setPoolPendingDelete(null);
     };
 
+    // ---- Floating toolbar + bulk actions --------------------------------
+    // The toolbar targets the selection, or else the item the pointer has
+    // rested on for 800 ms. All actions reuse the context-menu handlers; the
+    // bulk ones (delete / group / move to group) are planned by the pure
+    // helpers in utils/canvasBulkActions.
+    const hoverDwell = useHoverDwell({
+        container: canvasContainerEl,
+        enabled: () => !isConnectionMode() && !canvasSelection.isGestureActive()
+    });
+    const isItemDragActive = () =>
+        dragState().activeBoxId !== null ||
+        dragState().isPanning ||
+        groupDragState().activeGroupId !== null;
+    // Inline editors (group/pool names, notes, draft titles) sit right where the
+    // toolbar anchors, so the toolbar steps aside while a canvas text field has focus.
+    const [canvasTextFocused, setCanvasTextFocused] = createSignal(false);
+    const isTextField = (el: Element | null) =>
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        (el instanceof HTMLElement && el.isContentEditable);
+    createEffect(() => {
+        const el = canvasContainerEl();
+        if (!el) return;
+        const sync = () =>
+            setCanvasTextFocused(
+                el.contains(document.activeElement) && isTextField(document.activeElement)
+            );
+        // focusout fires before focus lands on the next element.
+        const onFocusOut = () => queueMicrotask(sync);
+        el.addEventListener("focusin", sync);
+        el.addEventListener("focusout", onFocusOut);
+        onCleanup(() => {
+            el.removeEventListener("focusin", sync);
+            el.removeEventListener("focusout", onFocusOut);
+        });
+    });
+    const toolbarItems = createMemo((): SelectionItem[] => {
+        if (
+            isConnectionMode() ||
+            canvasSelection.isGestureActive() ||
+            isItemDragActive() ||
+            canvasTextFocused()
+        )
+            return [];
+        const selected = canvasSelection.selectionItems();
+        if (selected.length > 0) return selected;
+        const hovered = hoverDwell.hovered();
+        return hovered ? [hovered] : [];
+    });
+    const worldBoundsOf = (items: readonly SelectionItem[]) =>
+        unionRect(
+            items.flatMap((item) => {
+                const rect = canvasSelection.worldRectOf(item);
+                return rect ? [rect] : [];
+            })
+        );
+    const toolbarAnchor = createMemo(() => {
+        const rect = worldBoundsOf(toolbarItems());
+        if (!rect) return null;
+        const vp = props.viewport();
+        return {
+            left: (rect.x - vp.x) * vp.zoom,
+            top: (rect.y - vp.y) * vp.zoom,
+            width: rect.width * vp.zoom,
+            height: rect.height * vp.zoom
+        };
+    });
+    const zoomToItems = (items: readonly SelectionItem[]) => {
+        const rect = worldBoundsOf(items);
+        const el = canvasContainerEl();
+        if (!rect || !el) return;
+        jumpToViewport(
+            fitViewport(rect, { width: el.clientWidth, height: el.clientHeight })
+        );
+    };
+
+    /** Single items keep their existing delete flows; several go through one dialog. */
+    const [bulkDeleteItems, setBulkDeleteItems] = createSignal<SelectionItem[] | null>(
+        null
+    );
+    const deleteItems = (items: readonly SelectionItem[]) => {
+        if (!canEdit() || items.length === 0) return;
+        if (items.length > 1) {
+            setBulkDeleteItems([...items]);
+            return;
+        }
+        const [item] = items;
+        if (item.kind === "draft") {
+            const row = canvasDrafts.find((d) => d.Draft.id === item.id);
+            const parent = row?.group_id
+                ? canvasGroups.find((g) => g.id === row.group_id)
+                : undefined;
+            if (parent?.type === "series") {
+                toast.error("A series game is removed with its series");
+                return;
+            }
+            if (row) handleDraftDelete(row);
+        } else if (item.kind === "group") handleDeleteGroup(item.id);
+        else if (item.kind === "annotation") {
+            // A note is authored prose with no undo (D11): confirm, like the
+            // other kinds, instead of the context menu's silent delete.
+            setBulkDeleteItems([item]);
+        } else {
+            const row = canvasPools.find((p) => p.id === item.id);
+            if (row) setPoolPendingDelete(row);
+        }
+    };
+    const bulkDeleteSummary = createMemo(() => {
+        const items = bulkDeleteItems();
+        return items ? summarizeBulkDelete(canvasTree(), items) : null;
+    });
+    const bulkDeleteSeriesGames = createMemo(() => {
+        const items = bulkDeleteItems();
+        return items ? planBulkDelete(canvasTree(), items, true).skippedSeriesGames : 0;
+    });
+
+    const runBulkDelete = async (items: SelectionItem[], keepContents: boolean) => {
+        setBulkDeleteItems(null);
+        const tree = canvasTree();
+        const plan = planBulkDelete(tree, items, keepContents);
+        const total =
+            plan.groups.length +
+            plan.drafts.length +
+            plan.annotations.length +
+            plan.pools.length;
+        if (total === 0) {
+            if (plan.skippedSeriesGames)
+                toast.error("Series games are removed with their series");
+            return;
+        }
+        // Optimistic for everything whose outcome is certain: the listed items
+        // and, with contents, whole subtrees. A kept group's promotions are
+        // left to the server's snapshot.
+        const removedGroupIds = new Set<string>();
+        if (!keepContents)
+            for (const id of plan.groups)
+                for (const removed of removedGroupIdsOf(tree, id, false))
+                    removedGroupIds.add(removed);
+        const draftIds = new Set(plan.drafts);
+        const noteIds = new Set(plan.annotations);
+        const poolIds = new Set(plan.pools);
+        const touchedParents = new Set<string>();
+        for (const d of canvasDrafts)
+            if (draftIds.has(d.Draft.id) && d.group_id) touchedParents.add(d.group_id);
+        for (const a of annotations)
+            if (noteIds.has(a.id) && a.group_id) touchedParents.add(a.group_id);
+        canvasSelection.clearSelection();
+        hoverDwell.reset();
+        const editing = editingAnnotationId();
+        if (editing && noteIds.has(editing)) setEditingAnnotationId(null);
+        batch(() => {
+            setCanvasDrafts(
+                canvasDrafts.filter(
+                    (d) =>
+                        !draftIds.has(d.Draft.id) &&
+                        !(d.group_id && removedGroupIds.has(d.group_id))
+                )
+            );
+            setAnnotations(
+                annotations.filter(
+                    (a) =>
+                        !noteIds.has(a.id) &&
+                        !(a.group_id && removedGroupIds.has(a.group_id))
+                )
+            );
+            setCanvasPools(canvasPools.filter((p) => !poolIds.has(p.id)));
+            if (removedGroupIds.size)
+                setCanvasGroups(canvasGroups.filter((g) => !removedGroupIds.has(g.id)));
+        });
+        for (const id of touchedParents)
+            if (!removedGroupIds.has(id) && canvasGroups.some((g) => g.id === id))
+                resyncGroupSize(id);
+
+        let failed = 0;
+        if (isLocalMode()) {
+            const attempt = (run: () => void) => {
+                try {
+                    run();
+                } catch {
+                    failed++;
+                }
+            };
+            for (const id of plan.groups)
+                attempt(() => localDeleteGroup(id, keepContents));
+            for (const id of plan.drafts) attempt(() => localDeleteDraft(id));
+            for (const id of plan.annotations) attempt(() => localDeleteAnnotation(id));
+            for (const id of plan.pools) attempt(() => localDeletePool(id));
+            refreshFromLocal();
+        } else {
+            const id = canvasId();
+            // Groups first, one at a time: each can promote or remove what the
+            // next one (or a loose item) refers to.
+            for (const groupId of plan.groups) {
+                await deleteCanvasGroup({
+                    canvasId: id,
+                    groupId,
+                    keepDrafts: keepContents
+                }).catch(() => failed++);
+            }
+            const rest: (() => Promise<unknown>)[] = [
+                ...plan.drafts.map(
+                    (draft) => () => deleteDraftFromCanvas({ canvas: id, draft })
+                ),
+                ...plan.annotations.map(
+                    (annotationId) => () =>
+                        deleteAnnotation({ canvasId: id, annotationId })
+                ),
+                ...plan.pools.map(
+                    (placementId) => () => deleteCanvasPool({ canvasId: id, placementId })
+                )
+            ];
+            for (let i = 0; i < rest.length; i += 4) {
+                await Promise.all(
+                    rest.slice(i, i + 4).map((run) => run().catch(() => failed++))
+                );
+            }
+            if (failed) void canvasContext.refetchCanvas();
+        }
+        if (failed) toast.error(`${failed} of ${total} couldn't be deleted`);
+        else
+            toast.success(
+                `Deleted ${total} item${total === 1 ? "" : "s"}${
+                    plan.skippedSeriesGames
+                        ? ` (${plan.skippedSeriesGames} series game${plan.skippedSeriesGames === 1 ? "" : "s"} kept)`
+                        : ""
+                }`
+            );
+    };
+
+    /** Optimistic store write + one persisted batch for a reparent plan. */
+    const applyReparent = async (plan: ReparentPlan, targetId: string) => {
+        const groupWrites = plan.groupDeltas.flatMap(({ id, dx, dy }) =>
+            dx || dy ? subtreeMoveWrites(canvasTree(), id, dx, dy) : []
+        );
+        batch(() => {
+            for (const p of plan.positions)
+                setCanvasDrafts((d) => d.draft_id === p.draft_id, {
+                    positionX: p.positionX,
+                    positionY: p.positionY,
+                    group_id: p.group_id
+                });
+            for (const a of plan.annotations)
+                setAnnotations((row) => row.id === a.id, {
+                    positionX: a.positionX,
+                    positionY: a.positionY,
+                    group_id: a.group_id
+                });
+            for (const g of plan.groups)
+                setCanvasGroups((row) => row.id === g.id, {
+                    parent_group_id: g.parentId
+                });
+            applyGroupPositionWrites(groupWrites);
+        });
+        for (const id of [targetId, ...plan.previousParents])
+            if (canvasGroups.some((g) => g.id === id)) resyncGroupSize(id);
+        if (isLocalMode()) {
+            try {
+                localUpdateDraftPositions({
+                    positions: plan.positions,
+                    annotations: plan.annotations,
+                    groups: plan.groups.flatMap((g) =>
+                        subtreeRows(canvasTree(), g.id).map((row) =>
+                            row.id === g.id ? { ...row, parentId: g.parentId } : row
+                        )
+                    )
+                });
+            } catch (error) {
+                toast.error(
+                    error instanceof Error ? error.message : "Couldn't move them"
+                );
+                refreshFromLocal();
+                return false;
+            }
+            refreshFromLocal();
+            return true;
+        }
+        try {
+            await updateCanvasDraftPositions({
+                canvasId: canvasId(),
+                positions: plan.positions,
+                annotations: plan.annotations,
+                groups: plan.groups
+            });
+            return true;
+        } catch (error) {
+            toast.error(
+                `Couldn't move them: ${error instanceof Error ? error.message : "unknown error"}`
+            );
+            void canvasContext.refetchCanvas();
+            return false;
+        }
+    };
+
+    // One grouping/move at a time: a double click (or a held Ctrl+G) would
+    // otherwise plan twice against the same tree and create two groups.
+    let reparentInFlight = false;
+    const groupItemsNow = async (items: readonly SelectionItem[]) => {
+        if (!canEdit() || items.length === 0) return;
+        const plan = planGroupSelection(canvasTree(), items, canvasSelection.worldRectOf);
+        if ("rejection" in plan) {
+            toast.error(plan.rejection);
+            return;
+        }
+        const create = {
+            positionX: plan.rect.x,
+            positionY: plan.rect.y,
+            parentId: plan.parentId,
+            metadata: { layout: "free" as const },
+            width: plan.rect.width,
+            height: plan.rect.height
+        };
+        let group: CanvasGroup;
+        try {
+            if (isLocalMode()) group = localCreateGroup(create).group;
+            else {
+                group = (await createCanvasGroup({ canvasId: canvasId(), ...create }))
+                    .group;
+                upsertCanvasGroup(group);
+            }
+        } catch (error) {
+            toast.error(
+                `Couldn't create the group: ${error instanceof Error ? error.message : "unknown error"}`
+            );
+            return;
+        }
+        if (isLocalMode()) refreshFromLocal();
+        const reparent = plan.reparent(group.id);
+        if (!(await applyReparent(reparent, group.id))) {
+            // Don't leave an empty group behind for a move that didn't happen.
+            if (isLocalMode()) {
+                try {
+                    localDeleteGroup(group.id, true);
+                } catch {
+                    /* already gone */
+                }
+                refreshFromLocal();
+            } else {
+                setCanvasGroups(canvasGroups.filter((g) => g.id !== group.id));
+                void deleteCanvasGroup({
+                    canvasId: canvasId(),
+                    groupId: group.id,
+                    keepDrafts: true
+                }).catch(() => canvasContext.refetchCanvas());
+            }
+            return;
+        }
+        selectCreated({ kind: "group", id: group.id });
+        if (reparent.skipped)
+            toast(
+                `${reparent.skipped} item${reparent.skipped === 1 ? "" : "s"} left out (pools and series games stay put)`
+            );
+    };
+    const groupItems = async (items: readonly SelectionItem[]) => {
+        if (reparentInFlight) return;
+        reparentInFlight = true;
+        try {
+            await groupItemsNow(items);
+        } finally {
+            reparentInFlight = false;
+        }
+    };
+
+    /** A node's grid geometry and current parent, for `commitGridDrop`. */
+    const gridDraggedOf = (
+        item: SelectionItem,
+        layout: CardLayout
+    ): {
+        dragged: Parameters<typeof commitGridDrop>[0]["dragged"];
+        parentId: string | null;
+    } | null => {
+        if (item.kind === "draft") {
+            const row = canvasDrafts.find(
+                (d) => d.draft_id === item.id || d.Draft.id === item.id
+            );
+            return row
+                ? {
+                      dragged: draggedCardGeometry(row.draft_id, layout),
+                      parentId: row.group_id ?? null
+                  }
+                : null;
+        }
+        if (item.kind === "annotation") {
+            const row = annotations.find((a) => a.id === item.id);
+            return row
+                ? {
+                      dragged: draggedAnnotationGeometry(row, layout),
+                      parentId: row.group_id ?? null
+                  }
+                : null;
+        }
+        if (item.kind === "group") {
+            const row = canvasGroups.find((g) => g.id === item.id);
+            return row
+                ? {
+                      dragged: draggedGroupGeometry(row.id, row, layout),
+                      parentId: row.parent_group_id ?? null
+                  }
+                : null;
+        }
+        return null;
+    };
+
+    /**
+     * Gathers several `commitGridDrop`s into ONE grid's request, so separate
+     * in-flight writes can't land out of order. Later placements of the same
+     * node win; the container's metadata changes accumulate.
+     */
+    const createGridCollector = () => {
+        const positions = new Map<string, GridDropPayload["positions"][number]>();
+        const annotationWrites = new Map<
+            string,
+            NonNullable<GridDropPayload["annotations"]>[number]
+        >();
+        const groupWrites = new Map<
+            string,
+            NonNullable<GridDropPayload["groups"]>[number]
+        >();
+        const groupStoreWrites = new Map<
+            string,
+            GridWrites["groupStoreWrites"][number]
+        >();
+        let container: GridDropPayload["group"];
+        return {
+            collect: (payload: GridDropPayload, writes: GridWrites) => {
+                for (const p of payload.positions)
+                    positions.set(p.draft_id, { ...positions.get(p.draft_id), ...p });
+                for (const a of payload.annotations ?? [])
+                    annotationWrites.set(a.id, { ...annotationWrites.get(a.id), ...a });
+                for (const g of payload.groups ?? [])
+                    groupWrites.set(g.id, { ...groupWrites.get(g.id), ...g });
+                for (const w of writes.groupStoreWrites) groupStoreWrites.set(w.id, w);
+                if (!payload.group) return;
+                const metadata = { ...container?.metadata, ...payload.group.metadata };
+                container = {
+                    ...payload.group,
+                    ...(Object.keys(metadata).length > 0 ? { metadata } : {})
+                };
+            },
+            /** The merged request, or null when nothing needs writing. */
+            send: async (): Promise<boolean> => {
+                if (positions.size + annotationWrites.size + groupWrites.size === 0)
+                    return true;
+                const payload: GridDropPayload = {
+                    positions: [...positions.values()],
+                    ...(annotationWrites.size > 0
+                        ? { annotations: [...annotationWrites.values()] }
+                        : {}),
+                    ...(groupWrites.size > 0
+                        ? { groups: [...groupWrites.values()] }
+                        : {}),
+                    ...(container ? { group: container } : {})
+                };
+                if (isLocalMode()) {
+                    localUpdateDraftPositions(
+                        withLocalSubtree(payload, {
+                            positions: [],
+                            annotations: [],
+                            groups: [],
+                            groupStoreWrites: [...groupStoreWrites.values()]
+                        })
+                    );
+                    return true;
+                }
+                await updateCanvasDraftPositions({ canvasId: canvasId(), ...payload });
+                return true;
+            }
+        };
+    };
+
+    const reportMoveFailure = (error: unknown) => {
+        toast.error(
+            `Couldn't move them: ${error instanceof Error ? error.message : "unknown error"}`
+        );
+        if (isLocalMode()) refreshFromLocal();
+        else void canvasContext.refetchCanvas();
+    };
+
+    /**
+     * Move to group for a grid target: each item takes the grid's next free
+     * cell in reading order, through the same commit a drag-and-drop uses, and
+     * everything goes to the server as one request.
+     */
+    const moveItemsIntoGrid = async (
+        items: readonly SelectionItem[],
+        target: CanvasGroup
+    ) => {
+        const checked = planMoveIntoGrid(
+            canvasTree(),
+            items,
+            target.id,
+            canvasSelection.worldRectOf
+        );
+        if ("rejection" in checked) {
+            toast.error(checked.rejection);
+            return;
+        }
+        const layout = props.cardLayout();
+        const previousParents = new Set<string>();
+        const collector = createGridCollector();
+        for (const item of checked.movable) {
+            // Fresh every pass: the previous placement changed the grid's
+            // members, size and stored column/row counts.
+            const group = canvasGroups.find((g) => g.id === target.id);
+            if (!group) break;
+            const node = gridDraggedOf(item, layout);
+            if (!node) continue;
+            if (node.parentId) previousParents.add(node.parentId);
+            const { dragged } = node;
+            const others = gridItemsFor(group).filter((i) => i.id !== dragged.id);
+            const cols = Math.max(gridColsFor(group), dragged.footprint.cols);
+            const cell = firstEmptyRect(others, dragged.footprint, cols);
+            commitGridDrop({
+                group,
+                dragged,
+                // A point inside the free cell: colAt rounds from the column's
+                // left edge, rowAtY picks the nearest row offset.
+                relX: GRID_PADDING + cell.col * (cardWidth(layout) + GRID_CELL_GAP),
+                relY: rowMetricsAt(rowsOfItems(others, layout), cell.row, layout).offset,
+                origin: null,
+                joinsContainer: true,
+                collect: collector.collect
+            });
+        }
+        for (const id of previousParents)
+            if (id !== target.id && canvasGroups.some((g) => g.id === id))
+                resyncGroupSize(id);
+        try {
+            await collector.send();
+            if (isLocalMode()) refreshFromLocal();
+            toast.success(
+                `Moved to ${target.name || "group"}${
+                    checked.skipped ? ` (${checked.skipped} left out)` : ""
+                }`
+            );
+        } catch (error) {
+            reportMoveFailure(error);
+        }
+    };
+
+    /**
+     * A multi-select drop: each dragged root joins whatever is under its centre,
+     * exactly as a single drag would. A grid snaps it into a cell, a free group
+     * takes it where it was let go, empty canvas takes it to the top level.
+     * Groups travelling with the drag can't receive anything, a group that may
+     * not nest there stays in its parent, and pools are always top level.
+     */
+    const commitMultiDrop = (plan: MultiDragPlan) => {
+        const tree = canvasTree();
+        const layout = props.cardLayout();
+        const targets = resolveDropTargets(
+            tree,
+            plan.items.map(({ item }) => item),
+            canvasSelection.worldRectOf,
+            groupsInPaintOrder()
+        );
+        const groupById = (id: string | null) =>
+            id ? (canvasGroups.find((g) => g.id === id) ?? null) : null;
+
+        const positions: DraftPositionUpdate[] = [];
+        const annotationRows: AnnotationPositionUpdate[] = [];
+        const groupRows: GroupPositionUpdate[] = [];
+        const poolRows: { id: string; positionX: number; positionY: number }[] = [];
+        const refit = new Set<string>();
+        const gridDrops = new Map<
+            string,
+            { item: SelectionItem; originX: number; originY: number; world: WorldPoint }[]
+        >();
+
+        batch(() => {
+            for (const { item, originX, originY } of plan.items) {
+                if (item.kind === "pool") {
+                    const row = canvasPools.find((p) => p.id === item.id);
+                    if (row)
+                        poolRows.push({
+                            id: row.id,
+                            positionX: row.positionX,
+                            positionY: row.positionY
+                        });
+                    continue;
+                }
+                const parentId = parentOfItem(tree, item);
+                const parent = groupById(parentId);
+                const target = groupById(targets.get(item) ?? null);
+                if (parentId) refit.add(parentId);
+                const targetId = target?.id ?? null;
+                const changed = targetId !== parentId;
+
+                // World top-left: groups are stored absolute, drafts and notes
+                // relative to their direct parent.
+                const row =
+                    item.kind === "draft"
+                        ? canvasDrafts.find((d) => d.Draft.id === item.id)
+                        : item.kind === "annotation"
+                          ? annotations.find((a) => a.id === item.id)
+                          : canvasGroups.find((g) => g.id === item.id);
+                if (!row) continue;
+                const world =
+                    item.kind === "group" || !parent
+                        ? { x: row.positionX, y: row.positionY }
+                        : {
+                              x: parent.positionX + row.positionX,
+                              y: parent.positionY + row.positionY
+                          };
+
+                if (target && isGridGroup(target)) {
+                    const list = gridDrops.get(target.id) ?? [];
+                    list.push({ item, originX, originY, world });
+                    gridDrops.set(target.id, list);
+                    continue;
+                }
+                if (target) refit.add(target.id);
+                const base = target
+                    ? { x: target.positionX, y: target.positionY }
+                    : { x: 0, y: 0 };
+                if (item.kind === "draft") {
+                    const draft = row as CanvasDraft;
+                    const next = {
+                        positionX: world.x - base.x,
+                        positionY: world.y - base.y,
+                        ...(changed ? { group_id: targetId } : {})
+                    };
+                    setCanvasDrafts((d) => d.Draft.id === item.id, next);
+                    positions.push({ draft_id: draft.draft_id, ...next });
+                } else if (item.kind === "annotation") {
+                    const next = {
+                        positionX: world.x - base.x,
+                        positionY: world.y - base.y,
+                        ...(changed ? { group_id: targetId } : {})
+                    };
+                    setAnnotations((a) => a.id === item.id, next);
+                    annotationRows.push({ id: item.id, ...next });
+                } else {
+                    if (changed)
+                        setCanvasGroups((g) => g.id === item.id, {
+                            parent_group_id: targetId
+                        });
+                    groupRows.push({
+                        id: item.id,
+                        positionX: world.x,
+                        positionY: world.y,
+                        ...(changed ? { parentId: targetId } : {})
+                    });
+                }
+            }
+        });
+
+        // Grid drops run one at a time so each sees the previous placement.
+        const collectors: ReturnType<typeof createGridCollector>[] = [];
+        for (const [gridId, drops] of gridDrops) {
+            const collector = createGridCollector();
+            collectors.push(collector);
+            for (const drop of drops) {
+                const group = canvasGroups.find((g) => g.id === gridId);
+                const node = group && gridDraggedOf(drop.item, layout);
+                if (!group || !node) continue;
+                const joins = node.parentId !== gridId;
+                commitGridDrop({
+                    group,
+                    dragged: node.dragged,
+                    relX: drop.world.x - group.positionX,
+                    relY: drop.world.y - group.positionY,
+                    // A member repositioned inside its own grid can swap with
+                    // what it lands on, from where it started.
+                    origin: joins
+                        ? null
+                        : drop.item.kind === "group"
+                          ? {
+                                x: drop.originX - group.positionX,
+                                y: drop.originY - group.positionY
+                            }
+                          : { x: drop.originX, y: drop.originY },
+                    joinsContainer: joins,
+                    collect: collector.collect
+                });
+            }
+        }
+        for (const id of refit)
+            if (!gridDrops.has(id) && canvasGroups.some((g) => g.id === id))
+                resyncGroupSize(id);
+
+        const plainPayload = {
+            positions,
+            ...(annotationRows.length ? { annotations: annotationRows } : {}),
+            ...(groupRows.length ? { groups: groupRows } : {}),
+            ...(poolRows.length ? { pools: poolRows } : {})
+        };
+        const hasPlain =
+            positions.length +
+                annotationRows.length +
+                groupRows.length +
+                poolRows.length >
+            0;
+        void (async () => {
+            try {
+                if (hasPlain) {
+                    if (isLocalMode())
+                        localUpdateDraftPositions({
+                            ...plainPayload,
+                            groups: groupRows.flatMap((g) =>
+                                subtreeRows(canvasTree(), g.id).map((r) =>
+                                    r.id === g.id && "parentId" in g
+                                        ? { ...r, parentId: g.parentId }
+                                        : r
+                                )
+                            )
+                        });
+                    else
+                        await updateCanvasDraftPositions({
+                            canvasId: canvasId(),
+                            ...plainPayload
+                        });
+                }
+                for (const collector of collectors) await collector.send();
+                if (isLocalMode()) refreshFromLocal();
+            } catch (error) {
+                reportMoveFailure(error);
+            }
+        })();
+    };
+
+    const moveItemsToGroupNow = async (
+        items: readonly SelectionItem[],
+        targetId: string
+    ) => {
+        if (!canEdit()) return;
+        const gridTarget = canvasGroups.find((g) => g.id === targetId);
+        if (gridTarget && isGridGroup(gridTarget)) {
+            await moveItemsIntoGrid(items, gridTarget);
+            return;
+        }
+        const plan = planMoveToGroup(
+            canvasTree(),
+            items,
+            targetId,
+            canvasSelection.worldRectOf
+        );
+        if ("rejection" in plan) {
+            toast.error(plan.rejection);
+            return;
+        }
+        const target = canvasGroups.find((g) => g.id === targetId);
+        if (await applyReparent(plan, targetId))
+            toast.success(
+                `Moved to ${target?.name || "group"}${
+                    plan.skipped ? ` (${plan.skipped} left out)` : ""
+                }`
+            );
+    };
+    const moveItemsToGroup = async (
+        items: readonly SelectionItem[],
+        targetId: string
+    ) => {
+        if (reparentInFlight) return;
+        reparentInFlight = true;
+        try {
+            await moveItemsToGroupNow(items, targetId);
+        } finally {
+            reparentInFlight = false;
+        }
+    };
+
+    const toolbarContext = (items: readonly SelectionItem[]): ToolbarContext => ({
+        canEdit: canEdit(),
+        canSavePools: !isLocalMode() && isAuthenticated(),
+        draft: (id) => canvasDrafts.find((d) => d.Draft.id === id),
+        group: (id) => canvasGroups.find((g) => g.id === id),
+        annotation: (id) => annotations.find((a) => a.id === id),
+        pool: (id) => canvasPools.find((p) => p.id === id),
+        zoomTo: zoomToItems,
+        openDraft: handleDraftView,
+        renameDraft: (draft) => setEditingDraftId(draft.Draft.id),
+        duplicateDraft: handleDraftCopy,
+        deleteDraft: (draft) => deleteItems([{ kind: "draft", id: draft.Draft.id }]),
+        renameGroup: (group) => setEditingGroupId(group.id),
+        newDraftIn: (group) =>
+            handleCreateDraftAt(
+                {
+                    x: group.positionX + BULK_GROUP_PADDING + 16,
+                    y: group.positionY + FREE_GROUP_CONTENT_INSET + BULK_GROUP_PADDING
+                },
+                group
+            ),
+        setTeamNames: (group) => setTeamNamesGroup(group),
+        groupSettings: (group) => handleEditDisabledChampions(group.id),
+        moveToTopLevel: (group) => handleMoveGroupToTopLevel(group.id),
+        viewSeries: (group) => {
+            if (group.versus_draft_id) navigate(`/versus/${group.versus_draft_id}`);
+        },
+        refreshFromLeague: (group) => handleRefreshFromLeague(group.id),
+        deleteGroup: (group) => handleDeleteGroup(group.id),
+        editNote: (note) => setEditingAnnotationId(note.id),
+        duplicateNote: handleAnnotationDuplicate,
+        deleteNote: (note) => deleteItems([{ kind: "annotation", id: note.id }]),
+        renamePool: (pool) => setRenamingPoolId(pool.id),
+        editPool: (pool) => setOverlayPlacement(pool),
+        savePool: (pool) =>
+            saveToMyPoolsMutation.mutate({
+                name: pool.Pool.name,
+                champions: pool.Pool.champions
+            }),
+        deletePool: (pool) => setPoolPendingDelete(pool),
+        groupSelection: () => void groupItems(items),
+        moveTargets: () =>
+            moveTargetsFor(canvasTree(), items).map((group) => ({
+                id: group.id,
+                label: group.name || "Untitled group",
+                onSelect: () => void moveItemsToGroup(items, group.id)
+            })),
+        deleteSelection: () => deleteItems(items)
+    });
+    const toolbarModel = createMemo(() => {
+        const items = toolbarItems();
+        return items.length ? buildToolbarModel(toolbarContext(items), items) : null;
+    });
+    const toolbarTargetKey = createMemo(() =>
+        toolbarItems()
+            .map((item) => `${item.kind}:${item.id}`)
+            .join(",")
+    );
+
+    /** Keyboard: Delete/Backspace deletes the selection, Ctrl/⌘+G groups it. */
+    const handleSelectionShortcut = (e: KeyboardEvent): boolean => {
+        if (isConnectionMode() || isFocusedInteractiveTarget(e.target)) return false;
+        if (document.querySelector('[data-modal-overlay="true"]')) return false;
+        const items = canvasSelection.selectionItems();
+        if (items.length === 0 || !canEdit()) return false;
+        // A held key would re-fire the action while its dialog/request is pending.
+        if (
+            e.repeat &&
+            (e.key === "Delete" || e.key === "Backspace" || e.key.toLowerCase() === "g")
+        ) {
+            e.preventDefault();
+            return true;
+        }
+        if (e.key === "Delete" || e.key === "Backspace") {
+            // A note being edited owns its keys.
+            if (editingAnnotationId()) return false;
+            e.preventDefault();
+            deleteItems(items);
+            return true;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "g") {
+            e.preventDefault();
+            if (items.length > 0) void groupItems(items);
+            return true;
+        }
+        return false;
+    };
+
     return (
         <Show
             when={!props.isLoading && !props.isError}
@@ -7598,16 +8581,26 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 class="relative h-full w-full select-none overflow-hidden"
                 ref={(el) => {
                     canvasContainerRef = el;
+                    setCanvasContainerEl(el);
                     // Capture phase so right/middle presses start a pan
                     // candidate from anywhere on the canvas — some nested
                     // surfaces (vertices, anchors) stop mousedown propagation
                     // in the bubble phase. The listener dies with the element.
                     el.addEventListener("mousedown", onAuxMouseDown, true);
+                    el.addEventListener("mousedown", onPrimaryMouseDown, true);
                 }}
                 onContextMenu={handleCanvasContextMenu}
                 onMouseMove={onCursorMouseMove}
             >
                 <CanvasSelectionOverlay bounds={canvasSelection.marqueeScreenBounds} />
+                <Show when={toolbarModel() && toolbarAnchor()}>
+                    <SelectionToolbar
+                        anchor={toolbarAnchor()!}
+                        heading={toolbarModel()?.heading}
+                        actions={toolbarModel()?.actions ?? []}
+                        targetKey={toolbarTargetKey()}
+                    />
+                </Show>
                 <CanvasSidebar
                     icon={props.canvasData?.icon}
                     name={props.canvasData?.name}
@@ -7873,6 +8866,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                     }
                                                     sourceAnchor={sourceAnchor}
                                                     pickerTarget={pickerTarget}
+                                                    remoteSlotFocus={slotFocusOf}
                                                     onSlotOpen={openPicker}
                                                     canEdit={canEdit}
                                                     isGrouped={true}
@@ -8047,6 +9041,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 connectionSource={draftConnectionSource}
                                                 sourceAnchor={sourceAnchor}
                                                 pickerTarget={pickerTarget}
+                                                remoteSlotFocus={slotFocusOf}
                                                 onSlotOpen={openPicker}
                                                 canEdit={canEdit}
                                                 isGrouped={true}
@@ -8208,6 +9203,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 connectionSource={draftConnectionSource}
                                 sourceAnchor={sourceAnchor}
                                 pickerTarget={pickerTarget}
+                                remoteSlotFocus={slotFocusOf}
                                 onSlotOpen={openPicker}
                                 canEdit={canEdit}
                                 editingDraftId={editingDraftId}
@@ -8437,6 +9433,35 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         focusNonce={searchFocusNonce}
                     />
                 </Show>
+                <Dialog
+                    isOpen={() => bulkDeleteItems() !== null}
+                    onCancel={() => setBulkDeleteItems(null)}
+                    onConfirm={() => {
+                        const items = bulkDeleteItems();
+                        const summary = bulkDeleteSummary();
+                        // Enter takes the safe choice when contents are at stake.
+                        if (items && summary)
+                            void runBulkDelete(
+                                items,
+                                summary.counts.groups > 0 && summary.groupContents > 0
+                            );
+                    }}
+                    body={
+                        <Show when={bulkDeleteSummary()}>
+                            {(summary) => (
+                                <BulkDeleteDialog
+                                    summary={summary()}
+                                    seriesGames={bulkDeleteSeriesGames()}
+                                    onConfirm={(keep) => {
+                                        const items = bulkDeleteItems();
+                                        if (items) void runBulkDelete(items, keep);
+                                    }}
+                                    onCancel={() => setBulkDeleteItems(null)}
+                                />
+                            )}
+                        </Show>
+                    }
+                />
                 <Dialog
                     isOpen={isDeleteDialogOpen}
                     onCancel={onCancel}

@@ -1467,6 +1467,30 @@ export const SelectionPresenceEventSchema = SelectionPresenceSchema.omit({
   userId: z.string().min(1),
 });
 
+// Which champion input a coach has open. Discriminated so pool role pickers
+// can join later without a schema break. A draft has 20 slots (0–19).
+export const InputFocusTargetSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("draftSlot"),
+    draftId: z.string().min(1),
+    pickIndex: z.number().int().min(0).max(19),
+  }),
+]);
+
+// Same presence-path relay as selectionPresence: session ephemera, room
+// membership is the ACL, the server stamps userId. null = nothing focused.
+export const InputFocusPresenceSchema = z.object({
+  canvasId: z.string().min(1),
+  target: InputFocusTargetSchema.nullable(),
+  reason: z.literal("leave").optional(),
+});
+
+export const InputFocusPresenceEventSchema = InputFocusPresenceSchema.omit({
+  reason: true,
+}).extend({
+  userId: z.string().min(1),
+});
+
 // =============================================================================
 // Socket Event Schemas - General
 // =============================================================================
@@ -1569,6 +1593,9 @@ export type SelectionMoved = z.infer<typeof SelectionMovedSchema>;
 export type SelectionItem = z.infer<typeof SelectionItemSchema>;
 export type SelectionPresence = z.infer<typeof SelectionPresenceSchema>;
 export type SelectionPresenceEvent = z.infer<typeof SelectionPresenceEventSchema>;
+export type InputFocusTarget = z.infer<typeof InputFocusTargetSchema>;
+export type InputFocusPresence = z.infer<typeof InputFocusPresenceSchema>;
+export type InputFocusPresenceEvent = z.infer<typeof InputFocusPresenceEventSchema>;
 export type Heartbeat = z.infer<typeof HeartbeatSchema>;
 export type RoleAvailable = z.infer<typeof RoleAvailableSchema>;
 
