@@ -7,16 +7,16 @@ import {
 } from "./zoomedOutNames";
 
 describe("zoomed-out name bands", () => {
-    it("grow turns on below 0.8 and off only above 0.88", () => {
-        expect(nextGrowState(false, 0.85)).toBe(false);
-        expect(nextGrowState(false, 0.79)).toBe(true);
-        expect(nextGrowState(true, 0.85)).toBe(true);
-        expect(nextGrowState(true, 0.9)).toBe(false);
+    it("turns on below enterZoom and off only above enterZoom × 1.1", () => {
+        expect(nextGrowState(false, 0.62, 0.6)).toBe(false);
+        expect(nextGrowState(false, 0.59, 0.6)).toBe(true);
+        expect(nextGrowState(true, 0.65, 0.6)).toBe(true);
+        expect(nextGrowState(true, 0.67, 0.6)).toBe(false);
     });
 
     it("holds its state on an unusable zoom", () => {
-        expect(nextGrowState(true, Number.NaN)).toBe(true);
-        expect(nextGrowState(false, 0)).toBe(false);
+        expect(nextGrowState(true, Number.NaN, 0.6)).toBe(true);
+        expect(nextGrowState(false, 0, 0.6)).toBe(false);
     });
 });
 

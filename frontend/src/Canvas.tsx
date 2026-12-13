@@ -274,11 +274,14 @@ import {
     groupLabelsOn,
     nextGrowState,
     readZoomedOutLook,
+    readZoomedOutTuning,
     writeZoomedOutLook,
+    writeZoomedOutTuning,
     zoomedOutCssZoom,
-    type ZoomedOutLook
+    type ZoomedOutLook,
+    type ZoomedOutTuning
 } from "./utils/zoomedOutNames";
-import { ZoomedOutLookSwitch } from "./components/ZoomedOutLookSwitch";
+import { ZoomedOutTestPanel } from "./components/ZoomedOutTestPanel";
 import { ANNOTATION_FONT_PX } from "./utils/annotationStyle";
 import { createRemoteCursorTracker } from "./utils/remoteCursors";
 import { createLaserTrailTracker } from "./utils/laserTrails";
@@ -947,8 +950,15 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         setZoomedOutLookSignal(look);
         writeZoomedOutLook(look);
     };
+    const [zoomedOutTuning, setZoomedOutTuningSignal] =
+        createSignal<ZoomedOutTuning>(readZoomedOutTuning());
+    const setZoomedOutTuning = (tuning: ZoomedOutTuning) => {
+        setZoomedOutTuningSignal(tuning);
+        writeZoomedOutTuning(tuning);
+    };
     const zoomedOutGrowBand = createMemo(
-        (previous: boolean) => nextGrowState(previous, viewportZoom()),
+        (previous: boolean) =>
+            nextGrowState(previous, viewportZoom(), zoomedOutTuning().enterZoom),
         false
     );
     const zoomedOutCardMode = createMemo(() =>
@@ -8624,7 +8634,15 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 onMouseMove={onCursorMouseMove}
             >
                 <CanvasSelectionOverlay bounds={canvasSelection.marqueeScreenBounds} />
-                <ZoomedOutLookSwitch look={zoomedOutLook()} onChange={setZoomedOutLook} />
+                <ZoomedOutTestPanel
+                    zoom={viewportZoom()}
+                    headerOn={zoomedOutCardMode() === "header"}
+                    lodOn={lodActive()}
+                    look={zoomedOutLook()}
+                    onLookChange={setZoomedOutLook}
+                    tuning={zoomedOutTuning()}
+                    onTuningChange={setZoomedOutTuning}
+                />
                 <Show when={toolbarModel() && toolbarAnchor()}>
                     <SelectionToolbar
                         anchor={toolbarAnchor()!}
@@ -8791,7 +8809,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         "transform-origin": "0 0",
                         // Quantised, so a zoom gesture rewrites it a few times
                         // rather than every frame, and a pan never does.
-                        "--cz": String(zoomedOutCz())
+                        "--cz": String(zoomedOutCz()),
+                        "--zo-name": `${zoomedOutTuning().nameMinPx}px`,
+                        "--zo-scale": String(zoomedOutTuning().maxHeaderScale)
                     }}
                 >
                     <RemoteSelectionOverlay

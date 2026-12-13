@@ -2,11 +2,11 @@
  * Zoomed-out names: keeping a draft's name and teams (and a group's name)
  * readable when the canvas is zoomed far out, while the picks stay visible.
  *
- * Below GROW_ENTER_ZOOM each card gets a header overlay whose text never drops
+ * Below `enterZoom` each card gets a header overlay whose text never drops
  * under a minimum ON-SCREEN size, so in world units it grows as you zoom out.
- * It is CAPPED at HEADER_MAX_SHARE of the card's height (Rourke, 2026-12-12:
- * the point of zooming out is still seeing the whole draft); past the cap the
- * text shrinks with the card instead, and a long name ends in "…".
+ * It is CAPPED relative to the card's own header (Rourke, 2026-12-12: the
+ * point of zooming out is still seeing the whole draft); past the cap the text
+ * shrinks with the card instead, and a long name ends in "…".
  *
  * Group and series names sit just above the group box at a constant screen size.
  *
@@ -22,43 +22,53 @@ export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["grow", "off"];
 export type ZoomedOutCardMode = "header" | null;
 
 /**
- * Hysteresis band, same 1.15-ish ratio as the LOD band, for the same reason:
- * without one, a zoom resting on the threshold flips every card each frame.
+ * The tunable numbers, adjustable live from the test panel while Rourke finds
+ * the breakpoints; the defaults are the current best guess.
  *
- * The grow threshold is where the native header falls under the minimum: the
- * name is 16px in world units and NAME_MIN_PX on screen, 16 / 13 ≈ 0.8.
+ * - enterZoom: the header turns on below this zoom (off again above
+ *   enterZoom × EXIT_RATIO, the same kind of band as the LOD, so a zoom resting
+ *   on the threshold doesn't flip every card each frame).
+ * - nameMinPx: the name's minimum ON-SCREEN size; teams are TEAMS_RATIO of it.
+ * - maxHeaderScale: the header's maximum height, as a multiple of the card's
+ *   own header. 1 never covers a pick; past the cap the text shrinks with the card.
  */
-export const GROW_ENTER_ZOOM = 0.8;
-export const GROW_EXIT_ZOOM = 0.88;
-
-/** Minimum on-screen sizes, in css px after the world transform. */
-export const NAME_MIN_PX = 13;
-export const TEAMS_MIN_PX = 11;
+export type ZoomedOutTuning = {
+    enterZoom: number;
+    nameMinPx: number;
+    maxHeaderScale: number;
+};
+export const DEFAULT_ZOOMED_OUT_TUNING: ZoomedOutTuning = {
+    enterZoom: 0.6,
+    nameMinPx: 12,
+    maxHeaderScale: 1
+};
+export const EXIT_RATIO = 1.1;
+export const TEAMS_RATIO = 11 / 13;
 export const GROUP_NAME_MIN_PX = 14;
 
 /**
- * Most of the card's height the header may take. The header is ~3.3em tall
- * (one name line, one teams line, padding), so its font is capped at
- * HEADER_MAX_SHARE / HEADER_HEIGHT_EM of the card height.
+ * The overlay is ~3.3em tall (one name line, one teams line, padding), so its
+ * font is capped at maxHeight / HEADER_HEIGHT_EM.
  */
-export const HEADER_MAX_SHARE = 0.2;
 export const HEADER_HEIGHT_EM = 3.3;
 
-const nextBandState = (
-    previous: boolean,
-    zoom: number,
-    enter: number,
-    exit: number
-): boolean => {
-    if (!Number.isFinite(zoom) || zoom <= 0) return previous;
-    if (!previous && zoom < enter) return true;
-    if (previous && zoom > exit) return false;
-    return previous;
-};
+/**
+ * The card's own header height in world px (CanvasCard's padding + name row +
+ * team row): 12 + 38 + 10 + 22 + 10, or 10 + 34 + 8 + 22 + 8 when compact.
+ */
+export const nativeHeaderPx = (compact: boolean): number => (compact ? 82 : 92);
 
 /** Whether the header overlay (and the group names) are on. */
-export const nextGrowState = (previous: boolean, zoom: number): boolean =>
-    nextBandState(previous, zoom, GROW_ENTER_ZOOM, GROW_EXIT_ZOOM);
+export const nextGrowState = (
+    previous: boolean,
+    zoom: number,
+    enterZoom: number
+): boolean => {
+    if (!Number.isFinite(zoom) || zoom <= 0) return previous;
+    if (!previous && zoom < enterZoom) return true;
+    if (previous && zoom > enterZoom * EXIT_RATIO) return false;
+    return previous;
+};
 
 /** What a card draws for a look and the band state. */
 export const cardModeFor = (look: ZoomedOutLook, growOn: boolean): ZoomedOutCardMode =>
@@ -84,6 +94,34 @@ export const zoomedOutCssZoom = (zoom: number): number => {
 };
 
 const LOOK_KEY = "firstpick.canvas.zoomedOutLook";
+const TUNING_KEY = "firstpick.canvas.zoomedOutTuning";
+
+export const readZoomedOutTuning = (): ZoomedOutTuning => {
+    try {
+        const parsed: unknown = JSON.parse(
+            window.localStorage.getItem(TUNING_KEY) ?? "null"
+        );
+        if (parsed && typeof parsed === "object") {
+            const out = { ...DEFAULT_ZOOMED_OUT_TUNING };
+            for (const key of Object.keys(out) as (keyof ZoomedOutTuning)[]) {
+                const value = (parsed as Record<string, unknown>)[key];
+                if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+            }
+            return out;
+        }
+    } catch {
+        // Storage blocked or bad JSON: defaults.
+    }
+    return { ...DEFAULT_ZOOMED_OUT_TUNING };
+};
+
+export const writeZoomedOutTuning = (tuning: ZoomedOutTuning): void => {
+    try {
+        window.localStorage.setItem(TUNING_KEY, JSON.stringify(tuning));
+    } catch {
+        // Storage blocked: the values just won't persist.
+    }
+};
 
 export const readZoomedOutLook = (): ZoomedOutLook => {
     try {

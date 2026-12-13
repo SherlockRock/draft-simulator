@@ -27,7 +27,7 @@ import type { SlotPhase } from "../utils/canvasSearch";
 import { fieldForColumn } from "../utils/teamNames";
 import { CanvasCardMosaic } from "./CanvasCardMosaic";
 import { ZoomedOutCardName } from "./ZoomedOutCardName";
-import type { ZoomedOutCardMode } from "../utils/zoomedOutNames";
+import { nativeHeaderPx, type ZoomedOutCardMode } from "../utils/zoomedOutNames";
 import { scaledStrokePx, screenConstantPx } from "../utils/viewport";
 
 type CanvasCardProps = {
@@ -733,7 +733,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     blueTeamName={props.blueTeamName ?? "Team 1"}
                     redTeamName={props.redTeamName ?? "Team 2"}
                     cardWidthPx={cardWidth(props.cardLayout())}
-                    cardHeightPx={cardHeight(props.cardLayout())}
+                    nativeHeaderPx={nativeHeaderPx(isCompact())}
                 />
             </Show>
             <div class={headerPaddingClass()}>
