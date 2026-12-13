@@ -8628,7 +8628,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 <CanvasSelectionOverlay bounds={canvasSelection.marqueeScreenBounds} />
                 <ZoomedOutTestPanel
                     zoom={viewportZoom()}
-                    headerOn={zoomedOutCardMode() === "header"}
                     lodOn={lodActive()}
                     look={zoomedOutLook()}
                     onLookChange={setZoomedOutLook}

@@ -1,35 +1,40 @@
 /**
- * Zoomed-out names: keeping a draft's name and teams (and a group's name)
- * readable when the canvas is zoomed far out, while the picks stay visible.
+ * Zoomed-out names: keeping a draft's name (and a group's name) readable when
+ * the canvas is zoomed far out, while the whole draft stays visible.
  *
- * While the card LOD is on (the same moment the picks swap to the mosaic, so
- * there is one change rather than two — Rourke) each card gets a header
- * overlay whose text never drops
- * under a minimum ON-SCREEN size, so in world units it grows as you zoom out.
- * It is CAPPED relative to the card's own header (Rourke, 2026-12-12: the
- * point of zooming out is still seeing the whole draft); past the cap the text
- * shrinks with the card instead, and a long name ends in "…".
+ * Everything switches with the card LOD, the same frame the picks swap to the
+ * mosaic, so there is one change rather than two (Rourke, 2026-12-12). Team
+ * names are dropped from the zoomed-out card (his call); series groups still
+ * show teams and score in their name above the box.
+ *
+ * Two card looks on trial, picked in the test panel:
+ * - "thirds": wide layouts (the ones with a mosaic) re-lay their zoomed-out
+ *   face: the top third is the name, up to two lines, and the bottom two thirds
+ *   hold the mosaic as four rows of five. Other layouts fall back to "name".
+ * - "name": the card keeps its mosaic, and a name-only header overlay sits where
+ *   the card's own header is. Its text never drops under `nameMinPx` on screen,
+ *   up to a cap of `maxHeaderScale` × the card's own header height; past the cap
+ *   it shrinks with the card and a long name ends in "…".
  *
  * Group and series names sit just above the group box at a constant screen size.
  *
- * The text sizing is pure CSS on one custom property, `--cz` (the quantised
- * zoom), written once on the world layer — see `zoomedOutCssZoom`. "off" exists
- * for the trial switch only.
+ * The text sizing is pure CSS on `--cz` (the quantised zoom) and the tuning
+ * variables, written once on the world layer — see `zoomedOutCssZoom`.
  */
 
-export type ZoomedOutLook = "grow" | "off";
-export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["grow", "off"];
+export type ZoomedOutLook = "thirds" | "name" | "off";
+export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["thirds", "name", "off"];
 
-/** What a card actually draws at the current zoom. */
-export type ZoomedOutCardMode = "header" | null;
+/** What the card layer draws at the current zoom (before a card's layout check). */
+export type ZoomedOutCardMode = "thirds" | "name" | null;
 
 /**
- * The tunable numbers, adjustable live from the test panel while Rourke finds
- * the breakpoints; the defaults are the current best guess.
+ * The tunable numbers for the "name" look, adjustable live from the test panel;
+ * the defaults are the current best guess.
  *
- * - nameMinPx: the name's minimum ON-SCREEN size; teams are TEAMS_RATIO of it.
+ * - nameMinPx: the name's minimum ON-SCREEN size.
  * - maxHeaderScale: the header's maximum height, as a multiple of the card's
- *   own header. 1 never covers a pick; past the cap the text shrinks with the card.
+ *   own header. 1 never covers a pick.
  */
 export type ZoomedOutTuning = {
     nameMinPx: number;
@@ -39,14 +44,13 @@ export const DEFAULT_ZOOMED_OUT_TUNING: ZoomedOutTuning = {
     nameMinPx: 12,
     maxHeaderScale: 1
 };
-export const TEAMS_RATIO = 11 / 13;
 export const GROUP_NAME_MIN_PX = 14;
 
 /**
- * The overlay is ~3.3em tall (one name line, one teams line, padding), so its
- * font is capped at maxHeight / HEADER_HEIGHT_EM.
+ * The "name" overlay is ~2.05em tall (one name line plus padding), so its font
+ * is capped at maxHeight / HEADER_HEIGHT_EM.
  */
-export const HEADER_HEIGHT_EM = 3.3;
+export const HEADER_HEIGHT_EM = 2.05;
 
 /**
  * The card's own header height in world px (CanvasCard's padding + name row +
@@ -54,13 +58,13 @@ export const HEADER_HEIGHT_EM = 3.3;
  */
 export const nativeHeaderPx = (compact: boolean): number => (compact ? 82 : 92);
 
-/** What a card draws for a look, given whether the LOD is on. */
-export const cardModeFor = (look: ZoomedOutLook, growOn: boolean): ZoomedOutCardMode =>
-    look === "grow" && growOn ? "header" : null;
+/** What the card layer draws for a look, given whether the LOD is on. */
+export const cardModeFor = (look: ZoomedOutLook, lodOn: boolean): ZoomedOutCardMode =>
+    lodOn && look !== "off" ? look : null;
 
 /** Group names switch with it. */
-export const groupLabelsOn = (look: ZoomedOutLook, growOn: boolean): boolean =>
-    look === "grow" && growOn;
+export const groupLabelsOn = (look: ZoomedOutLook, lodOn: boolean): boolean =>
+    look !== "off" && lodOn;
 
 /**
  * `--cz`, the zoom the CSS sizes text against. Quantised to ~4% geometric steps
@@ -116,7 +120,7 @@ export const readZoomedOutLook = (): ZoomedOutLook => {
     } catch {
         // Storage blocked: fall through to the default.
     }
-    return "grow";
+    return "thirds";
 };
 
 export const writeZoomedOutLook = (look: ZoomedOutLook): void => {

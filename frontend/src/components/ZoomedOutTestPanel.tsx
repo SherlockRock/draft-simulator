@@ -7,7 +7,8 @@ import {
 } from "../utils/zoomedOutNames";
 
 const LOOK_LABELS: Record<ZoomedOutLook, string> = {
-    grow: "Header grows",
+    thirds: "Thirds",
+    name: "Name only",
     off: "Off"
 };
 
@@ -41,12 +42,11 @@ const SLIDERS: Slider[] = [
 
 /**
  * TRIAL panel for the zoomed-out names (utils/zoomedOutNames.ts): the live zoom,
- * on/off, and the three numbers Rourke is tuning. Screen space, bottom centre;
+ * the look, and the "name" look's two numbers. Screen space, bottom centre;
  * remove once the values are settled.
  */
 export const ZoomedOutTestPanel = (props: {
     zoom: number;
-    headerOn: boolean;
     lodOn: boolean;
     look: ZoomedOutLook;
     onLookChange: (look: ZoomedOutLook) => void;
@@ -61,9 +61,6 @@ export const ZoomedOutTestPanel = (props: {
         <div class="flex items-center gap-2">
             <span class="font-mono text-sm text-darius-text-primary">
                 zoom {props.zoom.toFixed(3)}
-            </span>
-            <span classList={{ "text-darius-ember": props.headerOn }}>
-                header {props.headerOn ? "on" : "off"}
             </span>
             <span classList={{ "text-darius-ember": props.lodOn }}>
                 mosaic {props.lodOn ? "on" : "off"}
@@ -89,7 +86,11 @@ export const ZoomedOutTestPanel = (props: {
         </div>
         <For each={SLIDERS}>
             {(slider) => (
-                <label class="flex items-center gap-2">
+                <label
+                    class="flex items-center gap-2"
+                    classList={{ "opacity-40": props.look !== "name" }}
+                    title="Name only look"
+                >
                     <span class="w-36 shrink-0">{slider.label}</span>
                     <input
                         type="range"

@@ -2,15 +2,17 @@ import { describe, expect, it } from "vitest";
 import { cardModeFor, groupLabelsOn, zoomedOutCssZoom } from "./zoomedOutNames";
 
 describe("cardModeFor / groupLabelsOn", () => {
-    it("draws the header only for grow inside the band", () => {
-        expect(cardModeFor("grow", true)).toBe("header");
-        expect(cardModeFor("grow", false)).toBe(null);
+    it("draws the look only while the LOD is on, never when off", () => {
+        expect(cardModeFor("thirds", true)).toBe("thirds");
+        expect(cardModeFor("name", true)).toBe("name");
+        expect(cardModeFor("thirds", false)).toBe(null);
         expect(cardModeFor("off", true)).toBe(null);
     });
 
-    it("shows group names only for grow inside the band", () => {
-        expect(groupLabelsOn("grow", true)).toBe(true);
-        expect(groupLabelsOn("grow", false)).toBe(false);
+    it("shows group names with either look while the LOD is on", () => {
+        expect(groupLabelsOn("thirds", true)).toBe(true);
+        expect(groupLabelsOn("name", true)).toBe(true);
+        expect(groupLabelsOn("name", false)).toBe(false);
         expect(groupLabelsOn("off", true)).toBe(false);
     });
 });

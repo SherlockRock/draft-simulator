@@ -34,6 +34,13 @@ type CanvasCardMosaicProps = {
     searchSlotPhase?: (pickIndex: number) => SlotPhase | null;
     isPickerTarget: (pickIndex: number) => boolean;
     remoteFocus?: (pickIndex: number) => RemoteSlotFocus | null;
+    /**
+     * "columns" (default): the 4 x 5 above. "rows": the same four groups as
+     * four ROWS of five, for the zoomed-out "thirds" face (utils/zoomedOutNames.ts),
+     * where the mosaic gets the bottom two thirds of the card and rows of five
+     * keep the tiles close to square.
+     */
+    arrangement?: "columns" | "rows";
 };
 
 const blueBans = [0, 1, 2, 3, 4];
@@ -116,7 +123,37 @@ const MosaicTile: Component<{
     );
 };
 
-export const CanvasCardMosaic: Component<CanvasCardMosaicProps> = (props) => (
+const MOSAIC_ROWS = [
+    { indices: blueBans, rail: "bg-darius-crimson/80" },
+    { indices: bluePicks, rail: "bg-darius-ember/80" },
+    { indices: redPicks, rail: "bg-darius-ember/80" },
+    { indices: redBans, rail: "bg-darius-crimson/80" }
+];
+
+const MosaicRows: Component<CanvasCardMosaicProps> = (props) => (
+    <div class="grid h-full min-h-0 grid-cols-[0.5rem_repeat(5,minmax(0,1fr))] grid-rows-4 gap-x-1.5">
+        <For each={MOSAIC_ROWS}>
+            {(row) => (
+                <>
+                    <div class={`my-px rounded-full ${row.rail}`} />
+                    <For each={row.indices}>
+                        {(pickIndex) => (
+                            <MosaicTile
+                                pick={props.picks[pickIndex]}
+                                phase={props.searchSlotPhase?.(pickIndex) ?? null}
+                                isPickerTarget={props.isPickerTarget(pickIndex)}
+                                remoteFocus={props.remoteFocus?.(pickIndex) ?? null}
+                                dim={pickIndex < 10}
+                            />
+                        )}
+                    </For>
+                </>
+            )}
+        </For>
+    </div>
+);
+
+const MosaicColumns: Component<CanvasCardMosaicProps> = (props) => (
     <div class="flex h-full min-h-0 flex-col gap-1.5">
         <div class="grid h-2 shrink-0 grid-cols-4">
             <For each={MOSAIC_COLUMNS}>
@@ -144,4 +181,10 @@ export const CanvasCardMosaic: Component<CanvasCardMosaicProps> = (props) => (
             </For>
         </div>
     </div>
+);
+
+export const CanvasCardMosaic: Component<CanvasCardMosaicProps> = (props) => (
+    <Show when={props.arrangement === "rows"} fallback={<MosaicColumns {...props} />}>
+        <MosaicRows {...props} />
+    </Show>
 );
