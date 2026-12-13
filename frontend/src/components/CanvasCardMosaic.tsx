@@ -2,6 +2,7 @@ import { Component, For, Show, createMemo } from "solid-js";
 import { resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
 import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
+import { FIRST_PICK_GOLD } from "./CanvasSlot";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 
 /**
@@ -34,6 +35,8 @@ type CanvasCardMosaicProps = {
     searchSlotPhase?: (pickIndex: number) => SlotPhase | null;
     isPickerTarget: (pickIndex: number) => boolean;
     remoteFocus?: (pickIndex: number) => RemoteSlotFocus | null;
+    /** Series games: the first-pick slot index, marked with a gold underline. */
+    firstPickSlot?: number | null;
 };
 
 const blueBans = [0, 1, 2, 3, 4];
@@ -54,6 +57,7 @@ const MosaicTile: Component<{
     isPickerTarget: boolean;
     remoteFocus: RemoteSlotFocus | null;
     dim: boolean;
+    firstPick: boolean;
 }> = (props) => {
     const champion = createMemo(() => {
         if (props.pick === "") return null;
@@ -97,6 +101,16 @@ const MosaicTile: Component<{
                     }}
                 />
             </Show>
+            {/* The slot's 2px underline is half a device pixel down here, so the
+                tile's is heavier, in world px like the rings above. */}
+            <Show when={props.firstPick}>
+                <div
+                    data-first-pick-mark="tile"
+                    aria-hidden="true"
+                    class="pointer-events-none absolute inset-x-[12%] bottom-[6px] z-[4] h-[8px] rounded-full"
+                    style={{ "background-color": FIRST_PICK_GOLD }}
+                />
+            </Show>
             {/* At this zoom a name tag is unreadable; the tile is simply marked
                 in the coach's colour (same weight as the search ring above). */}
             <Show when={props.remoteFocus}>
@@ -137,6 +151,7 @@ export const CanvasCardMosaic: Component<CanvasCardMosaicProps> = (props) => (
                                 isPickerTarget={props.isPickerTarget(pickIndex)}
                                 remoteFocus={props.remoteFocus?.(pickIndex) ?? null}
                                 dim={pickIndex < 10}
+                                firstPick={pickIndex === props.firstPickSlot}
                             />
                         )}
                     </For>

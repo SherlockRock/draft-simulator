@@ -26,6 +26,7 @@ import { cardHeight, cardWidth } from "../utils/helpers";
 import type { SlotPhase } from "../utils/canvasSearch";
 import { fieldForColumn } from "../utils/teamNames";
 import { CanvasCardMosaic } from "./CanvasCardMosaic";
+import { firstPickSlotIndex } from "../utils/seriesFirstPick";
 import { ZoomedOutNameHeader } from "./ZoomedOutCardName";
 import { nativeHeaderPx, type ZoomedOutCardMode } from "../utils/zoomedOutNames";
 import { scaledStrokePx, screenConstantPx } from "../utils/viewport";
@@ -371,6 +372,14 @@ export const CanvasCard = (props: CanvasCardProps) => {
         </div>
     );
 
+    // Series games only: elsewhere firstPick is just the default "blue", and an
+    // accent on every draft's first blue pick would mean nothing.
+    const firstPickSlot = createMemo(() =>
+        props.groupType === "series"
+            ? firstPickSlotIndex(props.canvasDraft.Draft.firstPick)
+            : null
+    );
+
     const renderSlot = (pickIndex: number, displayMode?: SlotDisplayMode) => (
         <CanvasSlot
             pick={props.canvasDraft.Draft.picks[pickIndex]}
@@ -398,6 +407,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
             isPickerTarget={isSlotTargeted(pickIndex)}
             remoteFocus={slotRemoteFocus(pickIndex)}
             remoteFocusTagScale={remoteFocusTagScale()}
+            firstPick={pickIndex === firstPickSlot()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}
             onClear={() =>
@@ -914,6 +924,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                             searchSlotPhase={props.searchSlotPhase}
                             isPickerTarget={isSlotTargeted}
                             remoteFocus={slotRemoteFocus}
+                            firstPickSlot={firstPickSlot()}
                         />
                     </div>
                 </Show>
