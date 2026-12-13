@@ -26,6 +26,9 @@ import { cardHeight, cardWidth } from "../utils/helpers";
 import type { SlotPhase } from "../utils/canvasSearch";
 import { fieldForColumn } from "../utils/teamNames";
 import { CanvasCardMosaic } from "./CanvasCardMosaic";
+import { firstPickSlotIndex } from "../utils/seriesFirstPick";
+import { ZoomedOutNameHeader } from "./ZoomedOutCardName";
+import { nativeHeaderPx, type ZoomedOutCardMode } from "../utils/zoomedOutNames";
 import { scaledStrokePx, screenConstantPx } from "../utils/viewport";
 
 type CanvasCardProps = {
@@ -42,6 +45,11 @@ type CanvasCardProps = {
     zoom: () => number;
     /** Low-zoom level of detail: paint the flat mosaic instead of the 20 slots. */
     lodActive: () => boolean;
+    /**
+     * Zoomed-out face (utils/zoomedOutNames.ts): a capped, growing name header,
+     * or nothing. One shared accessor for every card.
+     */
+    zoomedOutMode?: () => ZoomedOutCardMode;
     isConnectionMode: boolean;
     onAnchorClick: (draftId: string, anchorType: AnchorType) => void;
     connectionSource: () => string | null;
@@ -314,6 +322,8 @@ export const CanvasCard = (props: CanvasCardProps) => {
     const showMosaic = createMemo(
         () => props.lodActive() && (isWide() || isWideDraftOrder())
     );
+    // Zoomed-out name header (utils/zoomedOutNames.ts).
+    const showNameHeader = createMemo(() => props.zoomedOutMode?.() === "name");
 
     const getPhaseRailClass = (label: string) =>
         label === "Bans" ? "bg-darius-crimson/80" : "bg-darius-ember/80";
@@ -362,6 +372,14 @@ export const CanvasCard = (props: CanvasCardProps) => {
         </div>
     );
 
+    // Series games only: elsewhere firstPick is just the default "blue", and an
+    // accent on every draft's first blue pick would mean nothing.
+    const firstPickSlot = createMemo(() =>
+        props.groupType === "series"
+            ? firstPickSlotIndex(props.canvasDraft.Draft.firstPick)
+            : null
+    );
+
     const renderSlot = (pickIndex: number, displayMode?: SlotDisplayMode) => (
         <CanvasSlot
             pick={props.canvasDraft.Draft.picks[pickIndex]}
@@ -389,6 +407,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
             isPickerTarget={isSlotTargeted(pickIndex)}
             remoteFocus={slotRemoteFocus(pickIndex)}
             remoteFocusTagScale={remoteFocusTagScale()}
+            firstPick={pickIndex === firstPickSlot()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}
             onClear={() =>
@@ -719,6 +738,13 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     In progress
                 </div>
             </Show>
+            <Show when={showNameHeader()}>
+                <ZoomedOutNameHeader
+                    name={nameSignal() || DRAFT_NAME_PLACEHOLDER}
+                    cardWidthPx={cardWidth(props.cardLayout())}
+                    nativeHeaderPx={nativeHeaderPx(isCompact())}
+                />
+            </Show>
             <div class={headerPaddingClass()}>
                 <div class={`flex items-start justify-between ${inputRowGapClass()}`}>
                     <div
@@ -898,6 +924,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                             searchSlotPhase={props.searchSlotPhase}
                             isPickerTarget={isSlotTargeted}
                             remoteFocus={slotRemoteFocus}
+                            firstPickSlot={firstPickSlot()}
                         />
                     </div>
                 </Show>

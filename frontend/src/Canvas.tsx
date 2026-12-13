@@ -269,6 +269,11 @@ import {
     worldTransform,
     zoomAt
 } from "./utils/viewport";
+import {
+    cardModeFor,
+    zoomedOutCssZoom,
+    DEFAULT_ZOOMED_OUT_TUNING as zoomedOutTuning
+} from "./utils/zoomedOutNames";
 import { ANNOTATION_FONT_PX } from "./utils/annotationStyle";
 import { createRemoteCursorTracker } from "./utils/remoteCursors";
 import { createLaserTrailTracker } from "./utils/laserTrails";
@@ -927,6 +932,12 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         (previous: boolean) => nextLodState(previous, viewportZoom()),
         false
     );
+
+    // Zoomed-out names (utils/zoomedOutNames.ts). They switch with lodActive, so
+    // the header and the mosaic change in the same frame. Shared memos, never
+    // one per card.
+    const zoomedOutCardMode = createMemo(() => cardModeFor(lodActive()));
+    const zoomedOutCz = createMemo(() => zoomedOutCssZoom(viewportZoom()));
 
     /**
      * Note-text legibility collapse — ONE state machine per FONT PRESET, not one
@@ -8475,7 +8486,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         renameDraft: (draft) => setEditingDraftId(draft.Draft.id),
         duplicateDraft: handleDraftCopy,
         deleteDraft: (draft) => deleteItems([{ kind: "draft", id: draft.Draft.id }]),
-        renameGroup: (group) => setEditingGroupId(group.id),
         newDraftIn: (group) =>
             handleCreateDraftAt(
                 {
@@ -8756,7 +8766,12 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     class="canvas-world absolute left-0 top-0 z-30 h-0 w-0"
                     style={{
                         transform: worldTransform(props.viewport()),
-                        "transform-origin": "0 0"
+                        "transform-origin": "0 0",
+                        // Quantised, so a zoom gesture rewrites it a few times
+                        // rather than every frame, and a pan never does.
+                        "--cz": String(zoomedOutCz()),
+                        "--zo-name": `${zoomedOutTuning.nameMinPx}px`,
+                        "--zo-scale": String(zoomedOutTuning.maxHeaderScale)
                     }}
                 >
                     <RemoteSelectionOverlay
@@ -8797,6 +8812,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 .length
                                         }
                                         zoom={viewportZoom}
+                                        zoomedOutName={lodActive}
                                         isPanning={dragState().isPanning}
                                         isSelected={() =>
                                             selection().groups.has(group.id)
@@ -8852,6 +8868,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                     handlePickChange={handlePickChange}
                                                     zoom={viewportZoom}
                                                     lodActive={lodActive}
+                                                    zoomedOutMode={zoomedOutCardMode}
                                                     isSelected={() =>
                                                         selection().drafts.has(
                                                             cd.Draft.id
@@ -9004,6 +9021,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     group={group}
                                     drafts={getDraftsForGroup(group.id)}
                                     zoom={viewportZoom}
+                                    zoomedOutName={lodActive}
                                     isPanning={dragState().isPanning}
                                     isSelected={() => selection().groups.has(group.id)}
                                     onGroupMouseDown={onGroupMouseDown}
@@ -9031,6 +9049,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 handlePickChange={handlePickChange}
                                                 zoom={viewportZoom}
                                                 lodActive={lodActive}
+                                                zoomedOutMode={zoomedOutCardMode}
                                                 isSelected={() =>
                                                     selection().drafts.has(cd.Draft.id)
                                                 }
@@ -9195,6 +9214,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 handlePickChange={handlePickChange}
                                 zoom={viewportZoom}
                                 lodActive={lodActive}
+                                zoomedOutMode={zoomedOutCardMode}
                                 isSelected={() => selection().drafts.has(cd.Draft.id)}
                                 onBoxMouseDown={onBoxMouseDown}
                                 cardLayout={props.cardLayout}

@@ -39,9 +39,27 @@ type CanvasSlotProps = {
     remoteFocus?: RemoteSlotFocus | null;
     /** World-space scale for the name tag, so it stays legible zoomed out. */
     remoteFocusTagScale?: number;
+    /** Series games: this slot is the game's first pick (gold underline). */
+    firstPick?: boolean;
     onOpen: () => void;
     onClear: () => void;
 };
+
+/** Gold shared by the first-pick underline here and on the mosaic tile. */
+export const FIRST_PICK_GOLD = "#F5B841";
+
+/**
+ * A thin gold line along the bottom of the series game's first-pick slot: enough
+ * to find the first pick while reading the picks, without changing the slot.
+ */
+const FirstPickUnderline: Component = () => (
+    <div
+        data-first-pick-mark="slot"
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-1.5 bottom-px z-[3] h-0.5 rounded-full"
+        style={{ "background-color": FIRST_PICK_GOLD }}
+    />
+);
 
 const SlotTint: Component<{
     isPickerTarget: boolean;
@@ -232,6 +250,9 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     isPickerTarget={props.isPickerTarget}
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
+                                <Show when={props.firstPick}>
+                                    <FirstPickUnderline />
+                                </Show>
                                 <div
                                     class="relative z-[3] flex min-w-0 flex-1 items-center gap-2"
                                     classList={{
@@ -331,6 +352,9 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     isPickerTarget={props.isPickerTarget}
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
+                                <Show when={props.firstPick}>
+                                    <FirstPickUnderline />
+                                </Show>
                                 <div
                                     class="relative z-[3] flex w-full items-end px-3 py-2"
                                     classList={{

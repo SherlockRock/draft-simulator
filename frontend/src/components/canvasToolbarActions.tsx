@@ -1,5 +1,4 @@
 import {
-    Ban,
     Copy,
     ExternalLink,
     FilePlus,
@@ -43,7 +42,6 @@ export type ToolbarContext = {
     duplicateDraft: (draft: CanvasDraft) => void;
     deleteDraft: (draft: CanvasDraft) => void;
     // Groups
-    renameGroup: (group: CanvasGroup) => void;
     newDraftIn: (group: CanvasGroup) => void;
     setTeamNames: (group: CanvasGroup) => void;
     groupSettings: (group: CanvasGroup) => void;
@@ -147,14 +145,16 @@ const groupActions = (ctx: ToolbarContext, group: CanvasGroup): ToolbarModel => 
         });
     actions.push(zoomAction(ctx, [{ kind: "group", id: group.id }]));
     if (ctx.canEdit) {
+        // One Edit for every group: the settings dialog holds the name along with
+        // the rest (Rourke, 2026-12-12 — Rename only renamed inline).
+        actions.push({
+            id: "edit",
+            label: series ? "Edit series" : "Edit group",
+            icon: <SquarePen size={ICON} />,
+            onClick: () => ctx.groupSettings(group)
+        });
         if (!series) {
             actions.push(
-                {
-                    id: "rename",
-                    label: "Rename",
-                    icon: <Pencil size={ICON} />,
-                    onClick: () => ctx.renameGroup(group)
-                },
                 {
                     id: "new-draft",
                     label: "New draft here",
@@ -169,12 +169,6 @@ const groupActions = (ctx: ToolbarContext, group: CanvasGroup): ToolbarModel => 
                 }
             );
         }
-        actions.push({
-            id: "settings",
-            label: "Group settings and disabled champions",
-            icon: <Ban size={ICON} />,
-            onClick: () => ctx.groupSettings(group)
-        });
         actions.push(moveToGroupAction(ctx, false));
         if (group.parent_group_id)
             actions.push({

@@ -41,7 +41,6 @@ const ctxWith = (
         renameDraft: fn(),
         duplicateDraft: fn(),
         deleteDraft: fn(),
-        renameGroup: fn(),
         newDraftIn: fn(),
         setTeamNames: fn(),
         groupSettings: fn(),
@@ -111,10 +110,9 @@ describe("buildToolbarModel", () => {
         });
         expect(ids(buildToolbarModel(ctx, [{ kind: "group", id: "n" }]))).toEqual([
             "zoom",
-            "rename",
+            "edit",
             "new-draft",
             "team-names",
-            "settings",
             "move-to-group",
             "top-level",
             "delete"
@@ -123,7 +121,7 @@ describe("buildToolbarModel", () => {
         expect(ids(series)).toEqual([
             "view-series",
             "zoom",
-            "settings",
+            "edit",
             "move-to-group",
             "delete"
         ]);
