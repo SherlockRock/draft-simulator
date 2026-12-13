@@ -35,6 +35,7 @@ const socketService = require("../middleware/socketService");
 const { assertCanvasAccess } = require("../services/canvasMutations");
 const viewportPersistence = require("../services/viewportPersistence");
 const { contentEditStamp } = require("../services/draftEdits");
+const canvasChanges = require("../services/canvasChanges");
 const {
   SERIES_GAME_STEP,
   nextSeriesCardOrigin,
@@ -458,6 +459,14 @@ router.get("/:canvasId", async (req, res) => {
       include: [{ model: Pool }],
     });
 
+    // Opening the canvas may start a new visit; the drafts changed while this
+    // member was away ride along (null if that could not be worked out).
+    const changes = await canvasChanges.openVisitAndListChanges({
+      canvasId: canvas.id,
+      userId: user.id,
+      userCanvas,
+    });
+
     // Calculate isInProgress based on drafts in each group
     const groupsWithProgress = groups.map((g) => {
       const groupDrafts = canvasDrafts.filter((cd) => cd.group_id === g.id);
@@ -487,6 +496,7 @@ router.get("/:canvasId", async (req, res) => {
         zoom: userCanvas.lastZoomLevel,
       },
       userPermissions: userCanvas.permissions,
+      changes,
     });
   } catch (error) {
     console.error("Error loading canvas:", error);
@@ -2966,6 +2976,53 @@ router.delete("/:canvasId", protect, async (req, res) => {
       return;
     console.error("Failed to delete canvas:", error);
     res.status(500).json({ error: "Failed to delete canvas" });
+  }
+});
+
+// "Changed since your last visit": clear some drafts one by one (they were
+// on the member's screen), or all of them ("Mark all seen").
+router.post("/:canvasId/changes/seen", protect, async (req, res) => {
+  try {
+    const { canvasId } = req.params;
+    const { draftIds } = req.body ?? {};
+    if (
+      !Array.isArray(draftIds) ||
+      draftIds.length === 0 ||
+      draftIds.length > 500 ||
+      !draftIds.every((id) => typeof id === "string" && id.length <= 64)
+    ) {
+      return res.status(400).json({ error: "draftIds must be 1-500 ids" });
+    }
+    await assertCanvasAccess({ userId: req.user.id, canvasId, level: "view" });
+    const ok = await canvasChanges.markDraftsSeen({
+      canvasId,
+      userId: req.user.id,
+      draftIds,
+    });
+    if (!ok) return res.status(403).json({ error: "Not authorized to access this canvas" });
+    res.json({ success: true });
+  } catch (error) {
+    if (respondCanvasMutationError(res, error, {
+      NOT_AUTHORIZED: "Not authorized to access this canvas",
+    })) return;
+    console.error("Failed to mark canvas changes seen:", error);
+    res.status(500).json({ error: "Failed to mark changes seen" });
+  }
+});
+
+router.post("/:canvasId/changes/seen-all", protect, async (req, res) => {
+  try {
+    const { canvasId } = req.params;
+    await assertCanvasAccess({ userId: req.user.id, canvasId, level: "view" });
+    const ok = await canvasChanges.markAllSeen({ canvasId, userId: req.user.id });
+    if (!ok) return res.status(403).json({ error: "Not authorized to access this canvas" });
+    res.json({ success: true });
+  } catch (error) {
+    if (respondCanvasMutationError(res, error, {
+      NOT_AUTHORIZED: "Not authorized to access this canvas",
+    })) return;
+    console.error("Failed to mark all canvas changes seen:", error);
+    res.status(500).json({ error: "Failed to mark changes seen" });
   }
 });
 
