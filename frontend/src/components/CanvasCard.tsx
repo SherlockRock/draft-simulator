@@ -45,8 +45,8 @@ type CanvasCardProps = {
     /** Low-zoom level of detail: paint the flat mosaic instead of the 20 slots. */
     lodActive: () => boolean;
     /**
-     * Zoomed-out face (utils/zoomedOutNames.ts): a growing name header, a name
-     * tile that replaces the body, or nothing. One shared accessor for every card.
+     * Zoomed-out face (utils/zoomedOutNames.ts): a capped, growing name header,
+     * or nothing. One shared accessor for every card.
      */
     zoomedOutMode?: () => ZoomedOutCardMode;
     isConnectionMode: boolean;
@@ -319,13 +319,9 @@ export const CanvasCard = (props: CanvasCardProps) => {
     // Wide slots carry full-bleed splash art, which is what makes their interiors
     // expensive enough to replace; compact's 30px icons do not need another LOD.
     const zoomedOutMode = createMemo(() => props.zoomedOutMode?.() ?? null);
-    const showTile = () => zoomedOutMode() === "tile";
-    // The tile is opaque over the whole card, so under it neither the slots nor
-    // the mosaic need painting.
     const showMosaic = createMemo(
-        () => props.lodActive() && (isWide() || isWideDraftOrder()) && !showTile()
+        () => props.lodActive() && (isWide() || isWideDraftOrder())
     );
-    const hideSlots = () => showMosaic() || showTile();
 
     const getPhaseRailClass = (label: string) =>
         label === "Bans" ? "bg-darius-crimson/80" : "bg-darius-ember/80";
@@ -731,16 +727,14 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     In progress
                 </div>
             </Show>
-            <Show when={zoomedOutMode()}>
-                {(mode) => (
-                    <ZoomedOutCardName
-                        mode={mode()}
-                        name={nameSignal() || DRAFT_NAME_PLACEHOLDER}
-                        blueTeamName={props.blueTeamName ?? "Team 1"}
-                        redTeamName={props.redTeamName ?? "Team 2"}
-                        cardWidthPx={cardWidth(props.cardLayout())}
-                    />
-                )}
+            <Show when={zoomedOutMode() === "header"}>
+                <ZoomedOutCardName
+                    name={nameSignal() || DRAFT_NAME_PLACEHOLDER}
+                    blueTeamName={props.blueTeamName ?? "Team 1"}
+                    redTeamName={props.redTeamName ?? "Team 2"}
+                    cardWidthPx={cardWidth(props.cardLayout())}
+                    cardHeightPx={cardHeight(props.cardLayout())}
+                />
             </Show>
             <div class={headerPaddingClass()}>
                 <div class={`flex items-start justify-between ${inputRowGapClass()}`}>
@@ -818,7 +812,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     ceiling is itself `visibility:hidden` on this subtree — and keeps them
                     decoded. Node count is higher this way, which only works because the
                     cost here is painted area, not element count. */}
-                <div class="h-full min-h-0" classList={{ invisible: hideSlots() }}>
+                <div class="h-full min-h-0" classList={{ invisible: showMosaic() }}>
                     <Show
                         when={isHorizontal()}
                         fallback={

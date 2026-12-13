@@ -3,18 +3,16 @@ import { ZOOMED_OUT_LOOKS, ZoomedOutLook } from "../utils/zoomedOutNames";
 
 const LOOK_LABELS: Record<ZoomedOutLook, string> = {
     grow: "Header grows",
-    tile: "Name tile",
     off: "Off"
 };
 
 const LOOK_HINTS: Record<ZoomedOutLook, string> = {
-    grow: "Below zoom 0.8 the card name and teams never shrink under ~13px; the header grows over the picks as you zoom out",
-    tile: "Below zoom 0.5 every card face becomes its name and teams",
+    grow: "Below zoom 0.8 the card name and teams stay readable; the header grows to at most the top fifth of the card",
     off: "Cards look as they did before"
 };
 
 /**
- * TRIAL switch between the two zoomed-out looks (utils/zoomedOutNames.ts).
+ * TRIAL switch: zoomed-out names on or off (utils/zoomedOutNames.ts).
  * Screen space, bottom centre; remove once a look is picked.
  */
 export const ZoomedOutLookSwitch = (props: {

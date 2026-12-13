@@ -3,7 +3,6 @@ import {
     cardModeFor,
     groupLabelsOn,
     nextGrowState,
-    nextTileState,
     zoomedOutCssZoom
 } from "./zoomedOutNames";
 
@@ -15,32 +14,22 @@ describe("zoomed-out name bands", () => {
         expect(nextGrowState(true, 0.9)).toBe(false);
     });
 
-    it("tile turns on below 0.5 and off only above 0.575", () => {
-        expect(nextTileState(false, 0.55)).toBe(false);
-        expect(nextTileState(false, 0.49)).toBe(true);
-        expect(nextTileState(true, 0.55)).toBe(true);
-        expect(nextTileState(true, 0.6)).toBe(false);
-    });
-
     it("holds its state on an unusable zoom", () => {
         expect(nextGrowState(true, Number.NaN)).toBe(true);
-        expect(nextTileState(false, 0)).toBe(false);
+        expect(nextGrowState(false, 0)).toBe(false);
     });
 });
 
 describe("cardModeFor / groupLabelsOn", () => {
-    it("maps each look to what a card draws", () => {
-        expect(cardModeFor("grow", true, true)).toBe("header");
-        expect(cardModeFor("grow", false, true)).toBe(null);
-        expect(cardModeFor("tile", true, true)).toBe("tile");
-        expect(cardModeFor("tile", true, false)).toBe(null);
-        expect(cardModeFor("off", true, true)).toBe(null);
+    it("draws the header only for grow inside the band", () => {
+        expect(cardModeFor("grow", true)).toBe("header");
+        expect(cardModeFor("grow", false)).toBe(null);
+        expect(cardModeFor("off", true)).toBe(null);
     });
 
-    it("shows group labels on the grow band in both looks, never when off", () => {
+    it("shows group names only for grow inside the band", () => {
         expect(groupLabelsOn("grow", true)).toBe(true);
-        expect(groupLabelsOn("tile", true)).toBe(true);
-        expect(groupLabelsOn("tile", false)).toBe(false);
+        expect(groupLabelsOn("grow", false)).toBe(false);
         expect(groupLabelsOn("off", true)).toBe(false);
     });
 });

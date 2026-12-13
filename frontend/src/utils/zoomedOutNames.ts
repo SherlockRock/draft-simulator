@@ -1,31 +1,28 @@
 /**
  * Zoomed-out names: keeping a draft's name and teams (and a group's name)
- * readable when the canvas is zoomed far out.
+ * readable when the canvas is zoomed far out, while the picks stay visible.
  *
- * Two looks are on trial (Rourke, 2026-12-12), switchable at runtime:
+ * Below GROW_ENTER_ZOOM each card gets a header overlay whose text never drops
+ * under a minimum ON-SCREEN size, so in world units it grows as you zoom out.
+ * It is CAPPED at HEADER_MAX_SHARE of the card's height (Rourke, 2026-12-12:
+ * the point of zooming out is still seeing the whole draft); past the cap the
+ * text shrinks with the card instead, and a long name ends in "…".
  *
- * - "grow": below GROW_ENTER_ZOOM each card gets a header overlay whose text
- *   never drops under a minimum ON-SCREEN size. In world units the text grows
- *   as you zoom out, so the overlay grows down over the picks until, at the
- *   widest zoom, the card is just its name and teams. One continuous change.
- * - "tile": below TILE_ENTER_ZOOM every card face switches at once to a tile
- *   showing the name and teams, sized to the card. The picks are hidden.
- *
- * Group and series names behave the same in both: below GROW_ENTER_ZOOM they sit
- * just above the group box at a constant screen size.
+ * Group and series names sit just above the group box at a constant screen size.
  *
  * The text sizing is pure CSS on one custom property, `--cz` (the quantised
- * zoom), written once on the world layer — see `zoomedOutCssZoom`.
+ * zoom), written once on the world layer — see `zoomedOutCssZoom`. "off" exists
+ * for the trial switch only.
  */
 
-export type ZoomedOutLook = "grow" | "tile" | "off";
-export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["grow", "tile", "off"];
+export type ZoomedOutLook = "grow" | "off";
+export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["grow", "off"];
 
 /** What a card actually draws at the current zoom. */
-export type ZoomedOutCardMode = "header" | "tile" | null;
+export type ZoomedOutCardMode = "header" | null;
 
 /**
- * Hysteresis bands, same 1.15-ish ratio as the LOD band, for the same reason:
+ * Hysteresis band, same 1.15-ish ratio as the LOD band, for the same reason:
  * without one, a zoom resting on the threshold flips every card each frame.
  *
  * The grow threshold is where the native header falls under the minimum: the
@@ -33,13 +30,19 @@ export type ZoomedOutCardMode = "header" | "tile" | null;
  */
 export const GROW_ENTER_ZOOM = 0.8;
 export const GROW_EXIT_ZOOM = 0.88;
-export const TILE_ENTER_ZOOM = 0.5;
-export const TILE_EXIT_ZOOM = 0.575;
 
 /** Minimum on-screen sizes, in css px after the world transform. */
 export const NAME_MIN_PX = 13;
 export const TEAMS_MIN_PX = 11;
 export const GROUP_NAME_MIN_PX = 14;
+
+/**
+ * Most of the card's height the header may take. The header is ~3.3em tall
+ * (one name line, one teams line, padding), so its font is capped at
+ * HEADER_MAX_SHARE / HEADER_HEIGHT_EM of the card height.
+ */
+export const HEADER_MAX_SHARE = 0.2;
+export const HEADER_HEIGHT_EM = 3.3;
 
 const nextBandState = (
     previous: boolean,
@@ -53,30 +56,17 @@ const nextBandState = (
     return previous;
 };
 
-/** Whether the grow look's header overlay (and the group labels) are on. */
+/** Whether the header overlay (and the group names) are on. */
 export const nextGrowState = (previous: boolean, zoom: number): boolean =>
     nextBandState(previous, zoom, GROW_ENTER_ZOOM, GROW_EXIT_ZOOM);
 
-/** Whether the tile look's card tiles are on. */
-export const nextTileState = (previous: boolean, zoom: number): boolean =>
-    nextBandState(previous, zoom, TILE_ENTER_ZOOM, TILE_EXIT_ZOOM);
+/** What a card draws for a look and the band state. */
+export const cardModeFor = (look: ZoomedOutLook, growOn: boolean): ZoomedOutCardMode =>
+    look === "grow" && growOn ? "header" : null;
 
-/**
- * The card mode for a look, given the two band states. Group labels follow the
- * grow band in both looks (`groupLabelsOn`).
- */
-export const cardModeFor = (
-    look: ZoomedOutLook,
-    growOn: boolean,
-    tileOn: boolean
-): ZoomedOutCardMode => {
-    if (look === "grow") return growOn ? "header" : null;
-    if (look === "tile") return tileOn ? "tile" : null;
-    return null;
-};
-
+/** Group names follow the same band. */
 export const groupLabelsOn = (look: ZoomedOutLook, growOn: boolean): boolean =>
-    look !== "off" && growOn;
+    look === "grow" && growOn;
 
 /**
  * `--cz`, the zoom the CSS sizes text against. Quantised to ~4% geometric steps

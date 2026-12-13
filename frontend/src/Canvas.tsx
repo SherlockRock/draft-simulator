@@ -273,7 +273,6 @@ import {
     cardModeFor,
     groupLabelsOn,
     nextGrowState,
-    nextTileState,
     readZoomedOutLook,
     writeZoomedOutLook,
     zoomedOutCssZoom,
@@ -939,8 +938,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         false
     );
 
-    // Zoomed-out names (utils/zoomedOutNames.ts): two looks on trial, switched
-    // from the pill at the bottom of the canvas. Same shape as lodActive: a few
+    // Zoomed-out names (utils/zoomedOutNames.ts), on trial against "off" via
+    // the pill at the bottom of the canvas. Same shape as lodActive: a few
     // shared memos that settle to unchanged values while panning, never one per card.
     const [zoomedOutLook, setZoomedOutLookSignal] =
         createSignal<ZoomedOutLook>(readZoomedOutLook());
@@ -952,12 +951,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         (previous: boolean) => nextGrowState(previous, viewportZoom()),
         false
     );
-    const zoomedOutTileBand = createMemo(
-        (previous: boolean) => nextTileState(previous, viewportZoom()),
-        false
-    );
     const zoomedOutCardMode = createMemo(() =>
-        cardModeFor(zoomedOutLook(), zoomedOutGrowBand(), zoomedOutTileBand())
+        cardModeFor(zoomedOutLook(), zoomedOutGrowBand())
     );
     const zoomedOutGroupNames = createMemo(() =>
         groupLabelsOn(zoomedOutLook(), zoomedOutGrowBand())
