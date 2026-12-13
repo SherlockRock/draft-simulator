@@ -8508,7 +8508,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         renameDraft: (draft) => setEditingDraftId(draft.Draft.id),
         duplicateDraft: handleDraftCopy,
         deleteDraft: (draft) => deleteItems([{ kind: "draft", id: draft.Draft.id }]),
-        renameGroup: (group) => setEditingGroupId(group.id),
         newDraftIn: (group) =>
             handleCreateDraftAt(
                 {
