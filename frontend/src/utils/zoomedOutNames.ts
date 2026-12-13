@@ -19,15 +19,11 @@
  * variables, written once on the world layer — see `zoomedOutCssZoom`.
  */
 
-export type ZoomedOutLook = "name" | "off";
-export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["name", "off"];
-
 /** What a card draws at the current zoom. */
 export type ZoomedOutCardMode = "name" | null;
 
 /**
- * The tunable numbers, adjustable live from the test panel;
- * the defaults are the current best guess.
+ * The sizing numbers, settled with Rourke from a live test panel (2026-12-13).
  *
  * - nameMinPx: the name's minimum ON-SCREEN size.
  * - maxHeaderScale: the header's maximum height, as a multiple of the card's
@@ -55,13 +51,8 @@ export const HEADER_HEIGHT_EM = 2.05;
  */
 export const nativeHeaderPx = (compact: boolean): number => (compact ? 82 : 92);
 
-/** What the card layer draws for a look, given whether the LOD is on. */
-export const cardModeFor = (look: ZoomedOutLook, lodOn: boolean): ZoomedOutCardMode =>
-    lodOn && look !== "off" ? look : null;
-
-/** Group names switch with it. */
-export const groupLabelsOn = (look: ZoomedOutLook, lodOn: boolean): boolean =>
-    look !== "off" && lodOn;
+/** What the card layer draws, given whether the LOD is on. Group names switch with it. */
+export const cardModeFor = (lodOn: boolean): ZoomedOutCardMode => (lodOn ? "name" : null);
 
 /**
  * `--cz`, the zoom the CSS sizes text against. Quantised to ~4% geometric steps
@@ -76,54 +67,4 @@ export const zoomedOutCssZoom = (zoom: number): number => {
     if (zoom >= 1) return 1;
     const quantised = Math.exp(Math.round(Math.log(zoom) / CZ_STEP) * CZ_STEP);
     return Math.round(quantised * 1000) / 1000;
-};
-
-const LOOK_KEY = "firstpick.canvas.zoomedOutLook";
-const TUNING_KEY = "firstpick.canvas.zoomedOutTuning";
-
-export const readZoomedOutTuning = (): ZoomedOutTuning => {
-    try {
-        const parsed: unknown = JSON.parse(
-            window.localStorage.getItem(TUNING_KEY) ?? "null"
-        );
-        if (parsed && typeof parsed === "object") {
-            const out = { ...DEFAULT_ZOOMED_OUT_TUNING };
-            for (const key of Object.keys(out) as (keyof ZoomedOutTuning)[]) {
-                const value = (parsed as Record<string, unknown>)[key];
-                if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
-            }
-            return out;
-        }
-    } catch {
-        // Storage blocked or bad JSON: defaults.
-    }
-    return { ...DEFAULT_ZOOMED_OUT_TUNING };
-};
-
-export const writeZoomedOutTuning = (tuning: ZoomedOutTuning): void => {
-    try {
-        window.localStorage.setItem(TUNING_KEY, JSON.stringify(tuning));
-    } catch {
-        // Storage blocked: the values just won't persist.
-    }
-};
-
-export const readZoomedOutLook = (): ZoomedOutLook => {
-    try {
-        const stored = window.localStorage.getItem(LOOK_KEY);
-        if (stored && (ZOOMED_OUT_LOOKS as readonly string[]).includes(stored)) {
-            return stored as ZoomedOutLook;
-        }
-    } catch {
-        // Storage blocked: fall through to the default.
-    }
-    return "name";
-};
-
-export const writeZoomedOutLook = (look: ZoomedOutLook): void => {
-    try {
-        window.localStorage.setItem(LOOK_KEY, look);
-    } catch {
-        // Storage blocked: the choice just won't persist.
-    }
 };

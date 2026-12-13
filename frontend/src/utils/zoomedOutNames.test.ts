@@ -1,17 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { cardModeFor, groupLabelsOn, zoomedOutCssZoom } from "./zoomedOutNames";
+import { cardModeFor, zoomedOutCssZoom } from "./zoomedOutNames";
 
-describe("cardModeFor / groupLabelsOn", () => {
-    it("draws the look only while the LOD is on, never when off", () => {
-        expect(cardModeFor("name", true)).toBe("name");
-        expect(cardModeFor("name", false)).toBe(null);
-        expect(cardModeFor("off", true)).toBe(null);
-    });
-
-    it("shows group names with either look while the LOD is on", () => {
-        expect(groupLabelsOn("name", true)).toBe(true);
-        expect(groupLabelsOn("name", false)).toBe(false);
-        expect(groupLabelsOn("off", true)).toBe(false);
+describe("cardModeFor", () => {
+    it("draws the name header only while the LOD is on", () => {
+        expect(cardModeFor(true)).toBe("name");
+        expect(cardModeFor(false)).toBe(null);
     });
 });
 

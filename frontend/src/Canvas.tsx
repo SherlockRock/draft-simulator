@@ -271,16 +271,9 @@ import {
 } from "./utils/viewport";
 import {
     cardModeFor,
-    groupLabelsOn,
-    readZoomedOutLook,
-    readZoomedOutTuning,
-    writeZoomedOutLook,
-    writeZoomedOutTuning,
     zoomedOutCssZoom,
-    type ZoomedOutLook,
-    type ZoomedOutTuning
+    DEFAULT_ZOOMED_OUT_TUNING as zoomedOutTuning
 } from "./utils/zoomedOutNames";
-import { ZoomedOutTestPanel } from "./components/ZoomedOutTestPanel";
 import { ANNOTATION_FONT_PX } from "./utils/annotationStyle";
 import { createRemoteCursorTracker } from "./utils/remoteCursors";
 import { createLaserTrailTracker } from "./utils/laserTrails";
@@ -940,25 +933,10 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         false
     );
 
-    // Zoomed-out names (utils/zoomedOutNames.ts), tuned from the test panel at
-    // the bottom of the canvas. They switch with lodActive, so the header and
-    // the mosaic change in the same frame. Shared memos, never one per card.
-    const [zoomedOutLook, setZoomedOutLookSignal] =
-        createSignal<ZoomedOutLook>(readZoomedOutLook());
-    const setZoomedOutLook = (look: ZoomedOutLook) => {
-        setZoomedOutLookSignal(look);
-        writeZoomedOutLook(look);
-    };
-    const [zoomedOutTuning, setZoomedOutTuningSignal] =
-        createSignal<ZoomedOutTuning>(readZoomedOutTuning());
-    const setZoomedOutTuning = (tuning: ZoomedOutTuning) => {
-        setZoomedOutTuningSignal(tuning);
-        writeZoomedOutTuning(tuning);
-    };
-    const zoomedOutCardMode = createMemo(() => cardModeFor(zoomedOutLook(), lodActive()));
-    const zoomedOutGroupNames = createMemo(() =>
-        groupLabelsOn(zoomedOutLook(), lodActive())
-    );
+    // Zoomed-out names (utils/zoomedOutNames.ts). They switch with lodActive, so
+    // the header and the mosaic change in the same frame. Shared memos, never
+    // one per card.
+    const zoomedOutCardMode = createMemo(() => cardModeFor(lodActive()));
     const zoomedOutCz = createMemo(() => zoomedOutCssZoom(viewportZoom()));
 
     /**
@@ -8625,14 +8603,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 onMouseMove={onCursorMouseMove}
             >
                 <CanvasSelectionOverlay bounds={canvasSelection.marqueeScreenBounds} />
-                <ZoomedOutTestPanel
-                    zoom={viewportZoom()}
-                    lodOn={lodActive()}
-                    look={zoomedOutLook()}
-                    onLookChange={setZoomedOutLook}
-                    tuning={zoomedOutTuning()}
-                    onTuningChange={setZoomedOutTuning}
-                />
                 <Show when={toolbarModel() && toolbarAnchor()}>
                     <SelectionToolbar
                         anchor={toolbarAnchor()!}
@@ -8800,8 +8770,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         // Quantised, so a zoom gesture rewrites it a few times
                         // rather than every frame, and a pan never does.
                         "--cz": String(zoomedOutCz()),
-                        "--zo-name": `${zoomedOutTuning().nameMinPx}px`,
-                        "--zo-scale": String(zoomedOutTuning().maxHeaderScale)
+                        "--zo-name": `${zoomedOutTuning.nameMinPx}px`,
+                        "--zo-scale": String(zoomedOutTuning.maxHeaderScale)
                     }}
                 >
                     <RemoteSelectionOverlay
@@ -8842,7 +8812,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                                 .length
                                         }
                                         zoom={viewportZoom}
-                                        zoomedOutName={zoomedOutGroupNames}
+                                        zoomedOutName={lodActive}
                                         isPanning={dragState().isPanning}
                                         isSelected={() =>
                                             selection().groups.has(group.id)
@@ -9051,7 +9021,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     group={group}
                                     drafts={getDraftsForGroup(group.id)}
                                     zoom={viewportZoom}
-                                    zoomedOutName={zoomedOutGroupNames}
+                                    zoomedOutName={lodActive}
                                     isPanning={dragState().isPanning}
                                     isSelected={() => selection().groups.has(group.id)}
                                     onGroupMouseDown={onGroupMouseDown}
