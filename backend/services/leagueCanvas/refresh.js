@@ -19,6 +19,7 @@ const Team = require("../../models/Team");
 const { withoutPlaceholderTeamNames } = require("../../utils/teamPlaceholders");
 const { planRefresh } = require("./plan");
 const { loadGames } = require("./send");
+const { contentEditStamp } = require("../draftEdits");
 
 const TEAM_NAME_KEYS = ["blueTeamName", "redTeamName"];
 
@@ -306,8 +307,14 @@ async function refreshOnce({ canvasId, groupId }) {
     });
 
     for (const { draft: row, card } of appends) {
+      // A newly synced game is news to the coaches ("League sync"); score and
+      // pick updates to existing games below are not, so they never stamp.
       const draft = await Draft.create(
-        { ...row, versus_draft_id: versusDraft.id },
+        {
+          ...row,
+          versus_draft_id: versusDraft.id,
+          ...contentEditStamp(null),
+        },
         { transaction },
       );
       await CanvasDraft.create(

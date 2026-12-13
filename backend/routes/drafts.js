@@ -18,6 +18,7 @@ const {
 } = require("../middleware/canvasMutationErrors");
 const { draftHasSharedWithUser } = require("../helpers.js");
 const User = require("../models/User.js");
+const { contentEditStamp } = require("../services/draftEdits");
 
 // Get user's drafts with optional type filter
 router.get("/", async (req, res) => {
@@ -165,6 +166,7 @@ router.post("/", protect, async (req, res) => {
         positionX: positionX || 50,
         positionY: positionY || 50,
         group_id: group_id || null,
+        added_by: req.user.id,
       });
       canvas.updatedAt = new Date();
       await canvas.save();
@@ -296,6 +298,10 @@ router.put("/:id", protect, async (req, res) => {
       draft.icon = icon;
     }
 
+    // Name, description and icon are content; the public flag is not.
+    if (draft.name !== originalName || willChangeDescription || willChangeIcon) {
+      Object.assign(draft, contentEditStamp(req.user.id));
+    }
     await draft.save();
 
     // Resolve the canvas-room broadcast (if any) BEFORE sending the response:

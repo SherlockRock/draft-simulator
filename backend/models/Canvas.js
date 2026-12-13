@@ -45,6 +45,15 @@ const UserCanvas = sequelize.define("UserCanvas", {
   lastViewportY: { type: DataTypes.FLOAT, defaultValue: 0 },
   lastZoomLevel: { type: DataTypes.FLOAT, defaultValue: 1 },
   lastAccessedAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
+  // "Changed since your last visit": edits in (changesSeenAt, visitStartedAt]
+  // count, minus the drafts cleared one by one. See services/canvasChanges.js.
+  changesSeenAt: { type: DataTypes.DATE, allowNull: true, defaultValue: null },
+  visitStartedAt: { type: DataTypes.DATE, allowNull: true, defaultValue: null },
+  changesSeenDraftIds: {
+    type: DataTypes.JSONB,
+    allowNull: false,
+    defaultValue: [],
+  },
   permissions: {
     type: DataTypes.ENUM("view", "edit", "admin"),
     defaultValue: "view",
@@ -78,6 +87,14 @@ const CanvasDraft = sequelize.define("CanvasDraft", {
   // live versus game and leak across every canvas showing that draft.
   team1Name: { type: DataTypes.STRING, allowNull: true, defaultValue: null },
   team2Name: { type: DataTypes.STRING, allowNull: true, defaultValue: null },
+  // Who put this card on the canvas (null: before tracking, or a system
+  // write). An import by a co-coach counts as a change for the others.
+  added_by: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    defaultValue: null,
+    references: { model: User, key: "id" },
+  },
 }, {
   indexes: [
     {

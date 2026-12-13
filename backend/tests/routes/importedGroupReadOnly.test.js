@@ -496,7 +496,13 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
     expect(res.body.error).toBeUndefined();
     expect(res.status).toBe(200);
     expect(canvasDraftRow.update).toHaveBeenCalledWith(saved);
-    expect(Draft.update).not.toHaveBeenCalled();
+    // A card team-name edit is a content edit: the only Draft write is the
+    // "changed since your last visit" stamp, never an esclub-owned field.
+    expect(Draft.update).toHaveBeenCalledTimes(1);
+    expect(Draft.update.mock.calls[0][0]).toEqual({
+      last_edited_at: expect.any(Date),
+      last_edited_by: "u-editor",
+    });
     expect(Draft.findOne).not.toHaveBeenCalled();
     expect(socketService.emitToRoom).toHaveBeenCalled();
   });
@@ -517,6 +523,8 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
       positionY: 20,
     });
     expect(Draft.findOne).not.toHaveBeenCalled();
+    // A move is layout, not content: no "changed since your last visit" stamp.
+    expect(Draft.update).not.toHaveBeenCalled();
   });
 
   it("still ungroups the card, with no extra query", async () => {
@@ -525,6 +533,7 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
     expect(res.status).toBe(200);
     expect(canvasDraftRow.update).toHaveBeenCalledWith({ group_id: null });
     expect(Draft.findOne).not.toHaveBeenCalled();
+    expect(Draft.update).not.toHaveBeenCalled();
   });
 
   it("answers 404 for a card not on this canvas before looking up the series", async () => {

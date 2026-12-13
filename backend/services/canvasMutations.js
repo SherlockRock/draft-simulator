@@ -9,6 +9,7 @@ const {
   getRestrictedChampionsForGroup,
 } = require("../utils/draftRestrictions");
 const sequelize = require("../config/database");
+const { contentEditStamp } = require("./draftEdits");
 const Pool = require("../models/Pool");
 const {
   applyPoolChampionOp,
@@ -263,6 +264,7 @@ function createCanvasMutationGate({ io }) {
         picks,
         picksVersion: sequelize.literal('"picksVersion" + 1'),
         lastPickMutationId: null,
+        ...contentEditStamp(actor.userId),
       },
       { where: { id: draftId }, returning: true },
     );
@@ -322,6 +324,7 @@ function createCanvasMutationGate({ io }) {
       draft.picks = picks;
       draft.picksVersion += 1;
       draft.lastPickMutationId = mutationId;
+      Object.assign(draft, contentEditStamp(actor.userId));
       await draft.save({ transaction });
       return state();
     });

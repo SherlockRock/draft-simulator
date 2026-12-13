@@ -34,6 +34,7 @@ const { protect, getUserFromRequest } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
 const { assertCanvasAccess } = require("../services/canvasMutations");
 const viewportPersistence = require("../services/viewportPersistence");
+const { contentEditStamp } = require("../services/draftEdits");
 const {
   SERIES_GAME_STEP,
   nextSeriesCardOrigin,
@@ -279,6 +280,7 @@ function getSeriesMetadata(versusDraft) {
 
 async function syncManualSeriesLength({
   canvasId,
+  actorId,
   group,
   versusDraft,
   targetLength,
@@ -328,6 +330,7 @@ async function syncManualSeriesLength({
           is_locked: false,
           group_id: group.id,
           source_type: "versus",
+          added_by: actorId ?? null,
         },
         { transaction },
       );
@@ -701,6 +704,14 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
       },
     });
 
+    // A content edit (result, sides, first pick, card team names) records
+    // its author; a pure move or regroup does not, so tidying the canvas never
+    // reads as "changed" to whoever comes back to it.
+    const contentEdited =
+      Object.keys(draftUpdates).length > 0 ||
+      canvasDraftUpdates.team1Name !== undefined ||
+      canvasDraftUpdates.team2Name !== undefined;
+
     if (canvasDraft) {
       // Answer Q3 A: esclub owns these on an imported game. Looked up only when
       // the request carries one of them, so a card move costs no query.
@@ -714,10 +725,11 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
       if (Object.keys(canvasDraftUpdates).length > 0) {
         await canvasDraft.update(canvasDraftUpdates);
       }
-      if (Object.keys(draftUpdates).length > 0) {
-        await Draft.update(draftUpdates, {
-          where: { id: draftId },
-        });
+      if (contentEdited) {
+        await Draft.update(
+          { ...draftUpdates, ...contentEditStamp(req.user.id) },
+          { where: { id: draftId } },
+        );
       }
       await touchCanvasTimestamp(canvasId);
 
@@ -1449,7 +1461,10 @@ router.put("/:canvasId/draft/:draftId/lanes", protect, async (req, res) => {
       return res.status(400).json({ error: "Champion must be picked in this draft" });
     }
     const next = setLane(draft.lanes, draft.picks, champion, lane);
-    await draft.update({ lanes: next, lanesEdited: true }, { transaction });
+    await draft.update(
+      { lanes: next, lanesEdited: true, ...contentEditStamp(req.user.id) },
+      { transaction },
+    );
     await transaction.commit();
     await touchCanvasTimestamp(canvasId);
     // The same Draft row can sit on several canvases (draft/series imports
@@ -1537,6 +1552,7 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
     const newCanvasDraft = await CanvasDraft.create({
       canvas_id: canvasId,
       draft_id: newDraft.id,
+      added_by: req.user.id,
       positionX:
         typeof positionX === "number"
           ? positionX
@@ -1745,6 +1761,7 @@ router.post("/", async (req, res) => {
     const canvasDraft = await CanvasDraft.create({
       canvas_id: canvas.id,
       draft_id: draft.id,
+      added_by: user.id,
     });
     const userCanvas = await UserCanvas.create({
       canvas_id: canvas.id,
@@ -1806,6 +1823,7 @@ router.post("/:canvasId/import/draft", protect, async (req, res) => {
       positionY: positionY ?? 50,
       is_locked: isLocked,
       source_type: sourceType,
+      added_by: req.user.id,
     });
 
     await touchCanvasTimestamp(canvasId);
@@ -1919,6 +1937,7 @@ router.post("/:canvasId/import/series", protect, async (req, res) => {
           is_locked: true,
           group_id: group.id,
           source_type: "versus",
+          added_by: req.user.id,
         },
         { transaction: t },
       );
@@ -2151,6 +2170,7 @@ router.post(
             is_locked: false,
             group_id: groupId,
             source_type: "versus",
+            added_by: req.user.id,
           },
           { transaction: t },
         );
@@ -2741,6 +2761,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
         ) {
           await syncManualSeriesLength({
             canvasId,
+            actorId: req.user.id,
             group,
             versusDraft,
             targetLength: nextLength,

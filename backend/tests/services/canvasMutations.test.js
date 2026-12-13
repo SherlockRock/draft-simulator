@@ -373,7 +373,14 @@ describe("applyDraftPicks — persistence and broadcast", () => {
     await gate.applyDraftPicks({ actor: ACTOR, draftId: "d-1", picks });
 
     expect(Draft.update).toHaveBeenCalledWith(
-      { picks, picksVersion: sequelize.literal('"picksVersion" + 1'), lastPickMutationId: null },
+      {
+        picks,
+        picksVersion: sequelize.literal('"picksVersion" + 1'),
+        lastPickMutationId: null,
+        // "Changed since your last visit": the writer is the last editor.
+        last_edited_at: expect.any(Date),
+        last_edited_by: ACTOR.userId,
+      },
       { where: { id: "d-1" }, returning: true },
     );
     expect(to).toHaveBeenCalledWith("d-1");
