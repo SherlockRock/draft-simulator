@@ -22,14 +22,6 @@ type Slider = {
 
 const SLIDERS: Slider[] = [
     {
-        key: "enterZoom",
-        label: "Header on below zoom",
-        min: 0.2,
-        max: 1,
-        step: 0.01,
-        format: (v) => v.toFixed(2)
-    },
-    {
         key: "nameMinPx",
         label: "Name never under",
         min: 8,

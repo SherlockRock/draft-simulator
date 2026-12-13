@@ -29,7 +29,7 @@ type ZoomedOutCardNameProps = {
 export const ZoomedOutCardName = (props: ZoomedOutCardNameProps) => (
     <div
         data-zoomed-out-name="header"
-        class="absolute inset-x-0 top-0 z-20 overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-card-hover px-[0.7em] pb-[0.4em] pt-[0.45em] shadow-[0_6px_16px_rgba(15,23,42,0.45)]"
+        class="absolute inset-x-0 top-0 z-20 overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-card-hover px-[0.7em] pb-[0.4em] pt-[0.45em]"
         style={{
             "font-size": `min(calc(var(--zo-name, 12px) / var(--cz, 1)), ${props.cardWidthPx * 0.11}px, calc(${props.nativeHeaderPx / HEADER_HEIGHT_EM}px * var(--zo-scale, 1)))`,
             "max-height": `calc(${props.nativeHeaderPx}px * var(--zo-scale, 1))`

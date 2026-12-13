@@ -272,7 +272,6 @@ import {
 import {
     cardModeFor,
     groupLabelsOn,
-    nextGrowState,
     readZoomedOutLook,
     readZoomedOutTuning,
     writeZoomedOutLook,
@@ -941,9 +940,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         false
     );
 
-    // Zoomed-out names (utils/zoomedOutNames.ts), on trial against "off" via
-    // the pill at the bottom of the canvas. Same shape as lodActive: a few
-    // shared memos that settle to unchanged values while panning, never one per card.
+    // Zoomed-out names (utils/zoomedOutNames.ts), tuned from the test panel at
+    // the bottom of the canvas. They switch with lodActive, so the header and
+    // the mosaic change in the same frame. Shared memos, never one per card.
     const [zoomedOutLook, setZoomedOutLookSignal] =
         createSignal<ZoomedOutLook>(readZoomedOutLook());
     const setZoomedOutLook = (look: ZoomedOutLook) => {
@@ -956,16 +955,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         setZoomedOutTuningSignal(tuning);
         writeZoomedOutTuning(tuning);
     };
-    const zoomedOutGrowBand = createMemo(
-        (previous: boolean) =>
-            nextGrowState(previous, viewportZoom(), zoomedOutTuning().enterZoom),
-        false
-    );
-    const zoomedOutCardMode = createMemo(() =>
-        cardModeFor(zoomedOutLook(), zoomedOutGrowBand())
-    );
+    const zoomedOutCardMode = createMemo(() => cardModeFor(zoomedOutLook(), lodActive()));
     const zoomedOutGroupNames = createMemo(() =>
-        groupLabelsOn(zoomedOutLook(), zoomedOutGrowBand())
+        groupLabelsOn(zoomedOutLook(), lodActive())
     );
     const zoomedOutCz = createMemo(() => zoomedOutCssZoom(viewportZoom()));
 
