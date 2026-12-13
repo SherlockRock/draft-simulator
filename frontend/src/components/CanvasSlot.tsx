@@ -16,7 +16,8 @@ import { ROLE_LABELS } from "../utils/championRoles";
 import { X } from "lucide-solid";
 import { getSplashUrl, resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
-import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
+import type { RemoteFocus } from "../hooks/useInputFocusPresence";
+import { RemoteFocusMarker } from "./RemoteFocusMarker";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 
 export type SlotDisplayMode = "full" | "compact" | "wide-art";
@@ -36,7 +37,7 @@ type CanvasSlotProps = {
     canEditLane?: boolean;
     onLaneChange?: (lane: Lane | null) => void;
     /** Co-coaches whose champion picker is open on this slot. */
-    remoteFocus?: RemoteSlotFocus | null;
+    remoteFocus?: RemoteFocus | null;
     /** World-space scale for the name tag, so it stays legible zoomed out. */
     remoteFocusTagScale?: number;
     /** Series games: this slot is the game's first pick (gold underline). */
@@ -77,46 +78,6 @@ const SlotTint: Component<{
         />
     </Show>
 );
-
-// Presence-colour ring plus a name tag. Pointer-transparent and drawn over the
-// slot, so it never changes the slot's layout or swallows a click on it.
-const RemoteFocusMarker: Component<{
-    focus: RemoteSlotFocus;
-    side?: "team1" | "team2";
-    rounded: string;
-    tagScale: number;
-}> = (props) => {
-    const lead = () => props.focus.coaches[0];
-    const label = () =>
-        props.focus.coaches.length > 1
-            ? `${lead().name} +${props.focus.coaches.length - 1}`
-            : lead().name;
-    return (
-        <div
-            class={`pointer-events-none absolute -inset-[3px] z-[6] ${props.rounded}`}
-            style={{
-                "box-shadow": `0 0 0 2px ${lead().color}, 0 0 10px 1px ${lead().color}66`
-            }}
-            data-remote-focus={props.focus.coaches.map((c) => c.userId).join(" ")}
-        >
-            <div
-                class="absolute top-0 max-w-32 truncate whitespace-nowrap rounded-full px-1.5 text-[10px] font-semibold leading-4 text-darius-bg shadow"
-                classList={{
-                    "right-1": props.side !== "team2",
-                    "left-1": props.side === "team2"
-                }}
-                style={{
-                    "background-color": lead().color,
-                    transform: `translateY(-100%) scale(${props.tagScale})`,
-                    "transform-origin": props.side === "team2" ? "0 100%" : "100% 100%"
-                }}
-                title={`${props.focus.coaches.map((c) => c.name).join(", ")} picking here`}
-            >
-                {label()}
-            </div>
-        </div>
-    );
-};
 
 export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
     const isCompact = createMemo(() => props.displayMode === "compact");
@@ -448,7 +409,8 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                 {(focus) => (
                     <RemoteFocusMarker
                         focus={focus()}
-                        side={props.side}
+                        tagSide={props.side === "team2" ? "right" : "left"}
+                        tagVisibleClass="hidden group-hover/lane-slot:block"
                         rounded={isWideArt() ? "rounded-xl" : "rounded-lg"}
                         tagScale={props.remoteFocusTagScale ?? 1}
                     />

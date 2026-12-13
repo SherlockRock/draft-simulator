@@ -1,15 +1,23 @@
-import { createEffect, createMemo, onCleanup, untrack, type Accessor } from "solid-js";
+import {
+    createEffect,
+    createMemo,
+    createSignal,
+    onCleanup,
+    untrack,
+    type Accessor
+} from "solid-js";
 import type { Socket } from "socket.io-client";
-import type { InputFocusTarget } from "@draft-sim/shared-types";
+import type { InputFocusTarget, Role } from "@draft-sim/shared-types";
 import { presenceColor, type PresenceUser } from "../utils/presence";
 import {
     inputFocusKey,
+    poolRoleFocusKey,
     slotFocusKey,
     type RemoteInputFocus
 } from "../utils/remoteInputFocus";
 
-/** Co-coaches focused on one slot. `coaches[0]` owns the ring colour. */
-export type RemoteSlotFocus = {
+/** Co-coaches focused on one input. `coaches[0]` owns the ring colour. */
+export type RemoteFocus = {
     coaches: { userId: string; name: string; color: string }[];
 };
 
@@ -17,19 +25,44 @@ export type RemoteSlotFocus = {
 // into one packet, so a fast picker sends its resting slot, not every hop.
 const PUBLISH_DELAY_MS = 60;
 
+const pageIsActive = () =>
+    typeof document === "undefined" ||
+    (document.visibilityState === "visible" && document.hasFocus());
+
+/**
+ * Whether this tab is the one in use: visible and focused. A coach who switches
+ * tabs or windows stops showing a ring, and it comes back on return if the
+ * picker is still open (Rourke, 2026-12-13).
+ */
+const usePageActive = (): Accessor<boolean> => {
+    const [active, setActive] = createSignal(pageIsActive());
+    if (typeof window === "undefined") return active;
+    const update = () => setActive(pageIsActive());
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    document.addEventListener("visibilitychange", update);
+    onCleanup(() => {
+        window.removeEventListener("focus", update);
+        window.removeEventListener("blur", update);
+        document.removeEventListener("visibilitychange", update);
+    });
+    return active;
+};
+
 export const useInputFocusPresence = (deps: {
     canvasId: Accessor<string>;
     socket: Accessor<Socket | undefined>;
     connected: Accessor<boolean>;
     admissionVersion: Accessor<number>;
     isLocalMode: Accessor<boolean>;
-    /** The local champion-input focus (the open picker's slot), or null. */
+    /** The local champion-input focus (the open picker's slot or pool role), or null. */
     target: Accessor<InputFocusTarget | null>;
     remoteFocuses: Accessor<RemoteInputFocus[]>;
     users: Accessor<PresenceUser[]>;
 }) => {
+    const pageActive = usePageActive();
     const targetKey = createMemo(() => {
-        const target = deps.target();
+        const target = pageActive() ? deps.target() : null;
         return target ? JSON.stringify(target) : "";
     });
 
@@ -78,7 +111,7 @@ export const useInputFocusPresence = (deps: {
 
     const bySlot = createMemo(() => {
         const names = new Map(deps.users().map((u) => [u.userId, u.displayName]));
-        const map = new Map<string, RemoteSlotFocus>();
+        const map = new Map<string, RemoteFocus>();
         const focuses = [...deps.remoteFocuses()].sort((a, b) =>
             a.userId.localeCompare(b.userId)
         );
@@ -96,7 +129,9 @@ export const useInputFocusPresence = (deps: {
     });
 
     return {
-        slotFocusOf: (draftId: string, pickIndex: number): RemoteSlotFocus | null =>
-            bySlot().get(slotFocusKey(draftId, pickIndex)) ?? null
+        slotFocusOf: (draftId: string, pickIndex: number): RemoteFocus | null =>
+            bySlot().get(slotFocusKey(draftId, pickIndex)) ?? null,
+        poolRoleFocusOf: (placementId: string, role: Role): RemoteFocus | null =>
+            bySlot().get(poolRoleFocusKey(placementId, role)) ?? null
     };
 };

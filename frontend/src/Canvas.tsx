@@ -4351,9 +4351,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         users: presenceUsers,
         worldRectOf: canvasSelection.worldRectOf
     });
-    // Co-coach champion-input focus: publishes which slot our picker is open
-    // on, and resolves co-coaches' open slots for the cards to ring.
-    const { slotFocusOf } = useInputFocusPresence({
+    // Co-coach champion-input focus: publishes which slot or pool role our
+    // picker is open on, and resolves co-coaches' open ones for cards to ring.
+    const { slotFocusOf, poolRoleFocusOf } = useInputFocusPresence({
         canvasId,
         socket: socketAccessor,
         connected: () => connectionStatus() === "connected",
@@ -4361,11 +4361,18 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         isLocalMode,
         target: () => {
             const target = pickerTarget();
-            return target
+            if (target)
+                return {
+                    kind: "draftSlot",
+                    draftId: target.draftId,
+                    pickIndex: target.pickIndex
+                };
+            const poolTarget = poolPickerTarget();
+            return poolTarget
                 ? {
-                      kind: "draftSlot",
-                      draftId: target.draftId,
-                      pickIndex: target.pickIndex
+                      kind: "poolRole",
+                      placementId: poolTarget.placementId,
+                      role: poolTarget.role
                   }
                 : null;
         },
@@ -9307,6 +9314,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 onCancelRename={() => setRenamingPoolId(null)}
                                 onMouseDown={onPoolMouseDown}
                                 onOpenRolePicker={openPoolPicker}
+                                remoteRoleFocus={(role) => poolRoleFocusOf(pool.id, role)}
                                 onOpenOverlay={() => setOverlayPlacement(pool)}
                                 onPortraitMouseDown={onPortraitMouseDown}
                                 dropPreview={() => {

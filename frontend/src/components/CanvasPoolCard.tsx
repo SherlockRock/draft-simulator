@@ -21,6 +21,9 @@ import {
     poolChampionTotal
 } from "../utils/poolCard";
 
+import type { RemoteFocus } from "../hooks/useInputFocusPresence";
+import { RemoteFocusMarker } from "./RemoteFocusMarker";
+
 type CanvasPoolCardProps = {
     zoom?: () => number;
     onMeasure?: (id: string, element: HTMLDivElement) => () => void;
@@ -69,6 +72,8 @@ type CanvasPoolCardProps = {
     // (role, championId), not championId alone: a flexed champion has a tile
     // in several rows and only the one actually grabbed is in transit.
     dragSource: () => { role: Role; championId: string } | null;
+    /** Co-coaches with this card's "+" picker open on a role, for the ring. */
+    remoteRoleFocus?: (role: Role) => RemoteFocus | null;
 };
 
 type PoolNameInputProps = {
@@ -281,12 +286,26 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
                     return (
                         <div
                             data-role={role}
-                            class="flex min-h-[48px] items-start gap-2 border-b border-darius-border/40 px-3 py-1.5 last:rounded-b-lg last:border-b-0"
+                            class="group/pool-role relative flex min-h-[48px] items-start gap-2 border-b border-darius-border/40 px-3 py-1.5 last:rounded-b-lg last:border-b-0"
                             classList={{
                                 "bg-darius-purple-bright/10 ring-1 ring-inset ring-darius-purple-bright":
                                     caretIndex() !== null
                             }}
                         >
+                            <Show when={props.remoteRoleFocus?.(role)}>
+                                {(focus) => (
+                                    <RemoteFocusMarker
+                                        focus={focus()}
+                                        tagSide="right"
+                                        tagVisibleClass="hidden group-hover/pool-role:block"
+                                        rounded="rounded-md"
+                                        tagScale={Math.min(
+                                            2.5,
+                                            Math.max(1, 1 / (props.zoom?.() ?? 1))
+                                        )}
+                                    />
+                                )}
+                            </Show>
                             {/* RoleIcon is already exported from
                                 scouting/PlayerPanel.tsx (~36) and does the
                                 CSS-mask + ROLE_COLOR tint correctly — reuse it.

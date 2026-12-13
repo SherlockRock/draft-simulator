@@ -16,8 +16,14 @@ export type RemoteInputFocus = { userId: string; target: InputFocusTarget };
 export const slotFocusKey = (draftId: string, pickIndex: number) =>
     `${draftId}:${pickIndex}`;
 
+/** Map key for a focused pool role row (its per-role "+" picker). */
+export const poolRoleFocusKey = (placementId: string, role: string) =>
+    `pool:${placementId}:${role}`;
+
 export const inputFocusKey = (target: InputFocusTarget) =>
-    slotFocusKey(target.draftId, target.pickIndex);
+    target.kind === "poolRole"
+        ? poolRoleFocusKey(target.placementId, target.role)
+        : slotFocusKey(target.draftId, target.pickIndex);
 
 // Same contract as createRemoteSelectionTracker: quiet validation, per-canvas
 // events, self filtered at receive time (covers this user's other tabs).
