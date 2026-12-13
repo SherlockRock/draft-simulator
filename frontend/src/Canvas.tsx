@@ -46,6 +46,7 @@ import {
     createCanvasPool,
     updateCanvasPool,
     deleteCanvasPool,
+    bulkDeleteCanvasItems,
     refreshEsclubSeries,
     fetchEsclubSync,
     applyLeagueRefresh
@@ -7902,32 +7903,20 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             for (const id of plan.pools) attempt(() => localDeletePool(id));
             refreshFromLocal();
         } else {
-            const id = canvasId();
-            // Groups first, one at a time: each can promote or remove what the
-            // next one (or a loose item) refers to.
-            for (const groupId of plan.groups) {
-                await deleteCanvasGroup({
-                    canvasId: id,
-                    groupId,
-                    keepDrafts: keepContents
-                }).catch(() => failed++);
-            }
-            const rest: (() => Promise<unknown>)[] = [
-                ...plan.drafts.map(
-                    (draft) => () => deleteDraftFromCanvas({ canvas: id, draft })
-                ),
-                ...plan.annotations.map(
-                    (annotationId) => () =>
-                        deleteAnnotation({ canvasId: id, annotationId })
-                ),
-                ...plan.pools.map(
-                    (placementId) => () => deleteCanvasPool({ canvasId: id, placementId })
-                )
-            ];
-            for (let i = 0; i < rest.length; i += 4) {
-                await Promise.all(
-                    rest.slice(i, i + 4).map((run) => run().catch(() => failed++))
-                );
+            // One request, one canvasUpdate: per-item requests each broadcast
+            // a snapshot that briefly restored items not yet deleted.
+            try {
+                const result = await bulkDeleteCanvasItems({
+                    canvasId: canvasId(),
+                    groups: plan.groups,
+                    keepContents,
+                    drafts: plan.drafts,
+                    annotations: plan.annotations,
+                    pools: plan.pools
+                });
+                failed = result.failed.length;
+            } catch {
+                failed = total;
             }
             if (failed) void canvasContext.refetchCanvas();
         }

@@ -7,6 +7,10 @@ const Pool = require("../models/Pool");
 const { CanvasPoolPlacement } = require("../models/Canvas.js");
 const { assertCanvasAccess } = require("../services/canvasMutations");
 const {
+  CanvasItemDeleteError,
+  removePoolFromCanvas,
+} = require("../services/canvasItemDeletes");
+const {
   respondCanvasMutationError,
 } = require("../middleware/canvasMutationErrors");
 const { touchCanvasTimestamp } = require("../services/canvasWriteGuards");
@@ -184,23 +188,16 @@ router.delete("/:canvasId/pools/:placementId", protect, async (req, res) => {
     const { canvasId, placementId } = req.params;
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    const placement = await CanvasPoolPlacement.findOne({
-      where: { id: placementId, canvas_id: canvasId },
-      include: [{ model: Pool }],
-    });
-    if (!placement) {
-      return res.status(404).json({ error: "Pool not found" });
-    }
-
-    // The Pool row is the unit of deletion (design §1.4); the placement dies
-    // by CASCADE.
-    await placement.Pool.destroy();
+    await removePoolFromCanvas({ canvasId, placementId });
 
     await touchCanvasTimestamp(canvasId);
     const snapshot = await buildCanvasSnapshot(canvasId);
     res.status(200).json({ success: true, message: "Pool deleted" });
     socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
+    if (error instanceof CanvasItemDeleteError) {
+      return res.status(error.status).json(error.body);
+    }
     if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
     console.error("Failed to delete canvas pool:", error);
     res.status(500).json({ error: "Failed to delete canvas pool" });

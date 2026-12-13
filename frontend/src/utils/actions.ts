@@ -611,6 +611,29 @@ export const deleteCanvasGroup = async (data: {
     );
 };
 
+const BulkDeleteResponseSchema = z.object({
+    success: z.boolean(),
+    deleted: z.number(),
+    failed: z.array(z.object({ kind: z.string(), id: z.string(), status: z.number() }))
+});
+
+/**
+ * The toolbar's delete in one request: the server runs the single-item deletes
+ * in order (groups first) and broadcasts one canvasUpdate. Partial failure is
+ * reported per item, not thrown.
+ */
+export const bulkDeleteCanvasItems = async (data: {
+    canvasId: string;
+    groups: string[];
+    keepContents: boolean;
+    drafts: string[];
+    annotations: string[];
+    pools: string[];
+}) => {
+    const { canvasId, ...body } = data;
+    return apiPost(`/canvas/${canvasId}/bulk-delete`, body, BulkDeleteResponseSchema);
+};
+
 // =============================================================================
 // Annotations
 // =============================================================================
