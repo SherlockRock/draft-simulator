@@ -150,6 +150,16 @@ export const fetchCanvas = async (canvasId: string) => {
     return apiGet(`/canvas/${canvasId}`, CanvasResponseSchema);
 };
 
+/** "Changed since your last visit": these drafts were on screen long enough. */
+export const markCanvasChangesSeen = async (canvasId: string, draftIds: string[]) => {
+    return apiPost(`/canvas/${canvasId}/changes/seen`, { draftIds }, SuccessSchema);
+};
+
+/** "Mark all seen": close the window now. */
+export const markAllCanvasChangesSeen = async (canvasId: string) => {
+    return apiPost(`/canvas/${canvasId}/changes/seen-all`, {}, SuccessSchema);
+};
+
 export const generateNewCanvas = async (draftId: string) => {
     return apiPost("/canvas/", { draftId }, CanvasResponseSchema);
 };

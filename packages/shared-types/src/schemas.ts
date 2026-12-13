@@ -1069,6 +1069,24 @@ export const VersusRoleSelectResponseSchema = z.object({
 // API Response Schemas
 // =============================================================================
 
+// "Changed since your last visit": drafts edited (or added by a co-coach)
+// while this member was away. editorId null = league sync. Only the canvas
+// load carries it; snapshots and broadcasts never do.
+export const CanvasChangeSchema = z.object({
+  draftId: z.string(),
+  at: z.string(),
+  editorId: z.string().nullable(),
+  editorName: z.string().nullable(),
+});
+
+export const CanvasChangesSchema = z.object({
+  since: z.string(),
+  items: z.array(CanvasChangeSchema),
+});
+
+export type CanvasChange = z.infer<typeof CanvasChangeSchema>;
+export type CanvasChanges = z.infer<typeof CanvasChangesSchema>;
+
 export const CanvasResponseSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -1082,6 +1100,7 @@ export const CanvasResponseSchema = z.object({
   pools: z.array(CanvasPoolPlacementSchema).default([]),
   lastViewport: ViewportSchema,
   userPermissions: z.enum(["view", "edit", "admin"]),
+  changes: CanvasChangesSchema.nullable().optional().catch(null),
 });
 
 export const ShareLinkResponseSchema = z.object({

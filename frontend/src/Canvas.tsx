@@ -8680,6 +8680,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     flyTo={jumpToViewport}
                     selfId={() => currentUser()?.id}
                     isLocalMode={isLocalMode}
+                    changes={() => canvasContext.canvas()?.changes}
                 />
                 <Show when={props.isFetching}>
                     <div class="absolute right-4 top-16 z-40 rounded border border-darius-purple-bright/40 bg-darius-card px-3 py-1 text-sm text-darius-purple-bright shadow">
