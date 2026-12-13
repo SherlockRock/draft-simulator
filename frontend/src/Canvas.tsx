@@ -1771,6 +1771,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         });
     });
 
+    // A newly created card or group comes out selected, so the toolbar is ready.
+    // The row has to be in the store first: selection prunes unknown ids.
+    const selectCreated = (item: SelectionItem) =>
+        canvasSelection.setSelection(selectOnly(item));
+
     const newDraftMutation = useMutation(() => ({
         mutationFn: (data: {
             name: string;
@@ -1800,7 +1805,23 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             setCanvasDrafts([...canvasDrafts, tempDraft]);
             return { tempId };
         },
-        onSuccess: () => {
+        onSuccess: (draft, _vars, context) => {
+            // Swap the temp row for the real id (unless the room snapshot
+            // already brought the real row in) so the new card can be selected.
+            setCanvasDrafts((rows) =>
+                rows.some((d) => d.Draft.id === draft.id)
+                    ? rows.filter((d) => d.Draft.id !== context?.tempId)
+                    : rows.map((d) =>
+                          d.Draft.id === context?.tempId
+                              ? {
+                                    ...d,
+                                    draft_id: draft.id,
+                                    Draft: { ...d.Draft, id: draft.id }
+                                }
+                              : d
+                      )
+            );
+            selectCreated({ kind: "draft", id: draft.id });
             toast.success("Successfully created new draft!");
         },
         onError: (error, _vars, context) => {
@@ -2485,7 +2506,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const copyDraftMutation = useMutation(() => ({
         mutationFn: copyDraftInCanvas,
-        onSuccess: () => {
+        onSuccess: (result) => {
+            upsertCanvasDrafts([result.canvasDraft]);
+            selectCreated({ kind: "draft", id: result.canvasDraft.Draft.id });
             toast.success("Draft copied successfully");
         },
         onError: (error: Error) => {
@@ -4889,6 +4912,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     });
                 }
                 refreshFromLocal();
+                selectCreated({ kind: "group", id: result.group.id });
                 toast.success(data.convertToSeries ? "Series created" : "Group created");
             } else {
                 createCanvasGroup({
@@ -4922,6 +4946,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     .then((result) => {
                         upsertCanvasGroup(result.group);
                         upsertCanvasDrafts(result.group.CanvasDrafts ?? []);
+                        selectCreated({ kind: "group", id: result.group.id });
                         toast.success(
                             data.convertToSeries ? "Series created" : "Group created"
                         );
@@ -6424,7 +6449,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
 
         if (isLocalMode()) {
-            localNewDraft({
+            const created = localNewDraft({
                 name: "New Draft",
                 picks: Array(20).fill(""),
                 positionX: placement.positionX,
@@ -6432,6 +6457,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 group_id: placement.group_id
             });
             refreshFromLocal();
+            selectCreated({ kind: "draft", id: created.Draft.id });
             toast.success("Successfully created new draft!");
         } else {
             newDraftMutation.mutate({
@@ -6481,12 +6507,13 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
 
         if (isLocalMode()) {
-            localCopyDraft(draft.Draft.id, {
+            const copied = localCopyDraft(draft.Draft.id, {
                 positionX: placement.positionX,
                 positionY: placement.positionY,
                 group_id: placement.group_id
             });
             refreshFromLocal();
+            selectCreated({ kind: "draft", id: copied.canvasDraft.Draft.id });
             toast.success("Draft copied successfully");
         } else {
             copyDraftMutation.mutate({
@@ -8016,8 +8043,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             }
             return;
         }
-        canvasSelection.setSelection(selectOnly({ kind: "group", id: group.id }));
-        setEditingGroupId(group.id);
+        selectCreated({ kind: "group", id: group.id });
         if (reparent.skipped)
             toast(
                 `${reparent.skipped} item${reparent.skipped === 1 ? "" : "s"} left out (pools and series games stay put)`
