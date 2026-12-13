@@ -28,6 +28,7 @@ import { hintRowOffsets, rowMetricsAt } from "../utils/gridRows";
 import { containerContentsLabel, isContainerEmpty } from "../utils/containerContents";
 import { cardWidth } from "../utils/helpers";
 import type { CardLayout } from "../utils/canvasCardLayout";
+import { ZoomedOutGroupName } from "./ZoomedOutGroupName";
 
 type CustomGroupContainerProps = {
     isSelected?: () => boolean;
@@ -42,6 +43,8 @@ type CustomGroupContainerProps = {
     /** Direct child notes, counted independently of Cards and nested Groups. */
     childAnnotationCount: number;
     zoom: Accessor<number>;
+    /** Zoomed out: show the name above the box (utils/zoomedOutNames.ts). */
+    zoomedOutName?: Accessor<boolean>;
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
     onBodyMouseDown: (e: MouseEvent) => void;
@@ -316,6 +319,24 @@ export const CustomGroupContainer = (props: CustomGroupContainerProps) => {
                 ...highlightOutline()
             }}
         >
+            <Show when={props.zoomedOutName?.()}>
+                <ZoomedOutGroupName
+                    name={props.group.name}
+                    detail={
+                        <span class="shrink-0 text-[0.75em] text-darius-text-secondary">
+                            {containerContentsLabel(contents())}
+                        </span>
+                    }
+                    // Clear the grid's column labels, which sit just above the box.
+                    liftPx={
+                        isGrid() &&
+                        (props.group.metadata.colLabels ?? []).some((l) => l.trim())
+                            ? 24
+                            : 0
+                    }
+                    onMouseDown={(e) => props.onGroupMouseDown(props.group.id, e)}
+                />
+            </Show>
             {/* Header */}
             <div
                 class="flex items-center justify-between rounded-t-xl border-b border-darius-border/80 bg-darius-bg/70 px-3"

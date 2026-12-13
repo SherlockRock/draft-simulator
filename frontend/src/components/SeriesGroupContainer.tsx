@@ -29,6 +29,7 @@ import {
 import { sortedSeriesDrafts } from "../utils/canvasWorldPosition";
 import { GroupAnchorPoints } from "./CustomGroupContainer";
 import { GameTypeChip } from "./GameTypeChip";
+import { ZoomedOutGroupName } from "./ZoomedOutGroupName";
 import type { CardLayout } from "../utils/canvasCardLayout";
 import { scaledStrokePx } from "../utils/viewport";
 
@@ -37,6 +38,8 @@ type SeriesGroupContainerProps = {
     group: CanvasGroup;
     drafts: CanvasDraft[];
     zoom: Accessor<number>;
+    /** Zoomed out: show the name above the box (utils/zoomedOutNames.ts). */
+    zoomedOutName?: Accessor<boolean>;
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
     onBodyMouseDown: (e: MouseEvent) => void;
@@ -197,6 +200,26 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                     : undefined
             }}
         >
+            <Show when={props.zoomedOutName?.()}>
+                <ZoomedOutGroupName
+                    name={props.group.name}
+                    detail={
+                        <span class="shrink-0 text-[0.75em] font-semibold">
+                            <span class="text-darius-purple-bright">
+                                {props.group.metadata.blueTeamName ?? "Team 1"}
+                            </span>
+                            <span class="text-darius-text-primary">
+                                {" "}
+                                {teamScore().blue}–{teamScore().red}{" "}
+                            </span>
+                            <span class="text-darius-crimson">
+                                {props.group.metadata.redTeamName ?? "Team 2"}
+                            </span>
+                        </span>
+                    }
+                    onMouseDown={(e) => props.onGroupMouseDown(props.group.id, e)}
+                />
+            </Show>
             {/* Header */}
             <div
                 class="flex items-center justify-between overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-bg/70 px-4"
