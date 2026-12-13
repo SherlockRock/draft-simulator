@@ -26,7 +26,7 @@ import { cardHeight, cardWidth } from "../utils/helpers";
 import type { SlotPhase } from "../utils/canvasSearch";
 import { fieldForColumn } from "../utils/teamNames";
 import { CanvasCardMosaic } from "./CanvasCardMosaic";
-import { ZoomedOutNameHeader, ZoomedOutThirdsFace } from "./ZoomedOutCardName";
+import { ZoomedOutNameHeader } from "./ZoomedOutCardName";
 import { nativeHeaderPx, type ZoomedOutCardMode } from "../utils/zoomedOutNames";
 import { scaledStrokePx, screenConstantPx } from "../utils/viewport";
 
@@ -321,12 +321,8 @@ export const CanvasCard = (props: CanvasCardProps) => {
     const showMosaic = createMemo(
         () => props.lodActive() && (isWide() || isWideDraftOrder())
     );
-    // Zoomed-out names (utils/zoomedOutNames.ts). "thirds" re-lays the mosaic
-    // face, so it needs a card that has one; any other layout gets the name header.
-    const zoomedOutMode = createMemo(() => props.zoomedOutMode?.() ?? null);
-    const showThirdsFace = () => zoomedOutMode() === "thirds" && showMosaic();
-    const showNameHeader = () =>
-        zoomedOutMode() === "name" || (zoomedOutMode() === "thirds" && !showMosaic());
+    // Zoomed-out name header (utils/zoomedOutNames.ts).
+    const showNameHeader = createMemo(() => props.zoomedOutMode?.() === "name");
 
     const getPhaseRailClass = (label: string) =>
         label === "Bans" ? "bg-darius-crimson/80" : "bg-darius-ember/80";
@@ -739,22 +735,6 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     nativeHeaderPx={nativeHeaderPx(isCompact())}
                 />
             </Show>
-            <Show when={showThirdsFace()}>
-                <ZoomedOutThirdsFace
-                    name={nameSignal() || DRAFT_NAME_PLACEHOLDER}
-                    cardWidthPx={cardWidth(props.cardLayout())}
-                    cardHeightPx={cardHeight(props.cardLayout())}
-                    mosaic={
-                        <CanvasCardMosaic
-                            arrangement="rows"
-                            picks={props.canvasDraft.Draft.picks}
-                            searchSlotPhase={props.searchSlotPhase}
-                            isPickerTarget={isSlotTargeted}
-                            remoteFocus={slotRemoteFocus}
-                        />
-                    }
-                />
-            </Show>
             <div class={headerPaddingClass()}>
                 <div class={`flex items-start justify-between ${inputRowGapClass()}`}>
                     <div
@@ -927,7 +907,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     on every crossing, because `transition-all` on the slot delays the
                     inherited `visibility: hidden` — a visibility transition holds the old
                     value for its whole duration. */}
-                <Show when={showMosaic() && !showThirdsFace()}>
+                <Show when={showMosaic()}>
                     <div class={`absolute inset-0 z-10 ${bodyPaddingClass()}`}>
                         <CanvasCardMosaic
                             picks={props.canvasDraft.Draft.picks}

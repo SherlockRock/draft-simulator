@@ -7,7 +7,6 @@ import {
 } from "../utils/zoomedOutNames";
 
 const LOOK_LABELS: Record<ZoomedOutLook, string> = {
-    thirds: "Thirds",
     name: "Name only",
     off: "Off"
 };
@@ -42,7 +41,7 @@ const SLIDERS: Slider[] = [
 
 /**
  * TRIAL panel for the zoomed-out names (utils/zoomedOutNames.ts): the live zoom,
- * the look, and the "name" look's two numbers. Screen space, bottom centre;
+ * on/off, and the two numbers being tuned. Screen space, bottom centre;
  * remove once the values are settled.
  */
 export const ZoomedOutTestPanel = (props: {
@@ -86,11 +85,7 @@ export const ZoomedOutTestPanel = (props: {
         </div>
         <For each={SLIDERS}>
             {(slider) => (
-                <label
-                    class="flex items-center gap-2"
-                    classList={{ "opacity-40": props.look !== "name" }}
-                    title="Name only look"
-                >
+                <label class="flex items-center gap-2">
                     <span class="w-36 shrink-0">{slider.label}</span>
                     <input
                         type="range"

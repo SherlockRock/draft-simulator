@@ -7,14 +7,11 @@
  * names are dropped from the zoomed-out card (his call); series groups still
  * show teams and score in their name above the box.
  *
- * Two card looks on trial, picked in the test panel:
- * - "thirds": wide layouts (the ones with a mosaic) re-lay their zoomed-out
- *   face: the top third is the name, up to two lines, and the bottom two thirds
- *   hold the mosaic as four rows of five. Other layouts fall back to "name".
- * - "name": the card keeps its mosaic, and a name-only header overlay sits where
- *   the card's own header is. Its text never drops under `nameMinPx` on screen,
- *   up to a cap of `maxHeaderScale` × the card's own header height; past the cap
- *   it shrinks with the card and a long name ends in "…".
+ * Each card gets a name-only header over its own header (Rourke picked it
+ * over a "thirds" face that re-laid the mosaic, 2026-12-12). Its text never
+ * drops under `nameMinPx` on screen, up to a cap of `maxHeaderScale` × the
+ * card's own header height; past the cap it shrinks with the card and a long
+ * name ends in "…". The picks' mosaic is untouched.
  *
  * Group and series names sit just above the group box at a constant screen size.
  *
@@ -22,14 +19,14 @@
  * variables, written once on the world layer — see `zoomedOutCssZoom`.
  */
 
-export type ZoomedOutLook = "thirds" | "name" | "off";
-export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["thirds", "name", "off"];
+export type ZoomedOutLook = "name" | "off";
+export const ZOOMED_OUT_LOOKS: readonly ZoomedOutLook[] = ["name", "off"];
 
-/** What the card layer draws at the current zoom (before a card's layout check). */
-export type ZoomedOutCardMode = "thirds" | "name" | null;
+/** What a card draws at the current zoom. */
+export type ZoomedOutCardMode = "name" | null;
 
 /**
- * The tunable numbers for the "name" look, adjustable live from the test panel;
+ * The tunable numbers, adjustable live from the test panel;
  * the defaults are the current best guess.
  *
  * - nameMinPx: the name's minimum ON-SCREEN size.
@@ -120,7 +117,7 @@ export const readZoomedOutLook = (): ZoomedOutLook => {
     } catch {
         // Storage blocked: fall through to the default.
     }
-    return "thirds";
+    return "name";
 };
 
 export const writeZoomedOutLook = (look: ZoomedOutLook): void => {

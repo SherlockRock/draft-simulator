@@ -1,8 +1,7 @@
-import { JSX } from "solid-js";
 import { HEADER_HEIGHT_EM } from "../utils/zoomedOutNames";
 
 /**
- * The "name" look's header (see utils/zoomedOutNames.ts): the draft name only,
+ * The zoomed-out header (see utils/zoomedOutNames.ts): the draft name only,
  * over the card's own header, with the mosaic left as it is.
  *
  * Purely an overlay: the card's real header and slots stay mounted underneath,
@@ -34,38 +33,5 @@ export const ZoomedOutNameHeader = (props: {
         <div class="truncate font-bold leading-[1.2] text-darius-text-primary">
             {props.name}
         </div>
-    </div>
-);
-
-/**
- * The "thirds" look's face for wide cards: the name in the top third (up to two
- * lines), the picks below as the four-rows mosaic (passed in as `mosaic`).
- *
- * The name is a fixed WORLD size, as big as the third holds (two 1.15 lines plus
- * padding ≈ 2.9em) and ~18 glyphs a line, so it scales with the card like the
- * mosaic does: about 19px on screen at zoom 0.3 on a wide card.
- */
-export const ZoomedOutThirdsFace = (props: {
-    name: string;
-    cardWidthPx: number;
-    cardHeightPx: number;
-    mosaic: JSX.Element;
-}) => (
-    <div
-        data-zoomed-out-name="thirds"
-        class="absolute inset-0 z-20 flex flex-col overflow-hidden rounded-xl bg-darius-card-hover"
-    >
-        <div
-            class="flex shrink-0 items-center px-[0.45em]"
-            style={{
-                height: "33.333%",
-                "font-size": `${Math.min(props.cardWidthPx * 0.09, props.cardHeightPx / 3 / 2.9)}px`
-            }}
-        >
-            <div class="line-clamp-2 break-words font-bold leading-[1.15] text-darius-text-primary">
-                {props.name}
-            </div>
-        </div>
-        <div class="min-h-0 flex-1 px-3 pb-3">{props.mosaic}</div>
     </div>
 );
