@@ -9,6 +9,7 @@
  */
 import { ancestorsOf, descendantGroupsOf, type CanvasTree } from "./canvasTree";
 import { parentageRejection } from "./groupParentage";
+import { isPointInGroup } from "./canvasHitTest";
 import { isGridGroup, GRID_HEADER_HEIGHT } from "./gridLayout";
 import { GROUP_BORDER_WIDTH } from "./helpers";
 import { unionRect, type SelectionItem, type WorldRect } from "./canvasSelection";
@@ -19,7 +20,8 @@ export const BULK_GROUP_PADDING = 24;
 /** A free group's content starts one header below its origin (`insetOf`). */
 export const FREE_GROUP_CONTENT_INSET = GROUP_BORDER_WIDTH + GRID_HEADER_HEIGHT;
 
-const parentOfItem = (tree: CanvasTree, item: SelectionItem): string | null => {
+/** The group an item sits directly in, or null at top level (pools always). */
+export const parentOfItem = (tree: CanvasTree, item: SelectionItem): string | null => {
     if (item.kind === "draft")
         return tree.drafts.find((d) => d.draft_id === item.id)?.group_id ?? null;
     if (item.kind === "annotation")
@@ -474,4 +476,51 @@ export const planMoveToGroup = (
         : target.positionY + FREE_GROUP_CONTENT_INSET + BULK_GROUP_PADDING;
     const delta = { x: left - union.x, y: top - union.y };
     return buildReparent(tree, movable, rects, target, delta, skipped);
+};
+
+// ---------------------------------------------------------------------------
+// Multi-select drop
+
+/**
+ * Where each root of a multi-select drop lands: the deepest custom group under
+ * its centre (paint order, topmost wins), or null for the top level. Groups
+ * travelling with the drop can't receive anything, a group that may not nest
+ * in its target stays in its current parent, and pools are always top level.
+ * Series aren't custom, so a drop onto one falls through to what holds it.
+ */
+export const resolveDropTargets = (
+    tree: CanvasTree,
+    roots: readonly SelectionItem[],
+    rectOf: RectOf,
+    paintOrder: readonly CanvasGroup[]
+): Map<SelectionItem, string | null> => {
+    const moving = new Set<string>();
+    for (const item of roots) {
+        if (item.kind !== "group") continue;
+        moving.add(item.id);
+        for (const g of descendantGroupsOf(tree, item.id)) moving.add(g.id);
+    }
+    const targets = new Map<SelectionItem, string | null>();
+    for (const item of roots) {
+        const parentId = parentOfItem(tree, item);
+        const rect = item.kind === "pool" ? null : rectOf(item);
+        if (!rect) {
+            targets.set(item, parentId);
+            continue;
+        }
+        const cx = rect.x + rect.width / 2;
+        const cy = rect.y + rect.height / 2;
+        let target: string | null = null;
+        for (const g of paintOrder)
+            if (g.type === "custom" && !moving.has(g.id) && isPointInGroup(cx, cy, g))
+                target = g.id;
+        if (
+            item.kind === "group" &&
+            target !== parentId &&
+            parentageRejection(tree, item.id, target)
+        )
+            target = parentId;
+        targets.set(item, target);
+    }
+    return targets;
 };

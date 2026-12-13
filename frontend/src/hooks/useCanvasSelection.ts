@@ -16,7 +16,6 @@ import {
 import type { CardLayout } from "../utils/canvasCardLayout";
 import { getDraftWorldPosition } from "../utils/canvasWorldPosition";
 import { cardHeight, cardWidth } from "../utils/helpers";
-import { isGridGroup } from "../utils/gridLayout";
 import type { CanvasAnnotation, CanvasPoolPlacement } from "../utils/schemas";
 import {
     commitPayload,
@@ -74,6 +73,11 @@ type SelectionDeps = {
     writePool: (id: string, position: { positionX: number; positionY: number }) => void;
     moveGroup: (id: string, dx: number, dy: number) => void;
     commit: (payload: MultiDragCommitPayload) => void;
+    /**
+     * Resolve where each dragged root lands (grid cell, free group, top level)
+     * and persist it. When given, replaces `commit` + `resyncGroupSize` on drop.
+     */
+    commitDrop?: (plan: MultiDragPlan) => void;
     resyncGroupSize: (id: string) => void;
     // Rollbacks must bypass the frame throttle so observers cannot miss cancellation.
     emitSelectionMove: (payload: MultiDragRelayPayload, immediate?: boolean) => void;
@@ -277,9 +281,9 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
                 return (
                     !deps.canEdit() ||
                     (root.kind === "annotation" && deps.isAnnotationPinned(root.id)) ||
-                    (!!parent &&
-                        (isGridGroup(parent) ||
-                            (root.kind === "draft" && parent.type === "series")))
+                    // Only series games stay put; everything else moves and
+                    // the drop decides where it lands (`commitDrop`).
+                    (!!parent && root.kind === "draft" && parent.type === "series")
                 );
             }
         });
@@ -396,7 +400,9 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         if (!md) return false;
         setMultiDrag(null);
         if (!md.moved) setSelection(selectOnly(md.pressed));
-        else if (deps.canEdit()) {
+        else if (deps.canEdit() && deps.commitDrop) {
+            deps.commitDrop(md.plan);
+        } else if (deps.canEdit()) {
             const payload = commitPayload(md.plan, current);
             if (
                 payload.positions.length ||

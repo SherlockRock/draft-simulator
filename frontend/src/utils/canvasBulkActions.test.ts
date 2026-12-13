@@ -7,6 +7,7 @@ import {
     planBulkDelete,
     planGroupSelection,
     planMoveToGroup,
+    resolveDropTargets,
     summarizeBulkDelete
 } from "./canvasBulkActions";
 import type { CanvasTree } from "./canvasTree";
@@ -367,5 +368,74 @@ describe("move to group", () => {
         expect(planMoveToGroup(tree, [d("existing")], "target", rectOf)).toEqual({
             rejection: "Already in that group"
         });
+    });
+});
+
+describe("multi-select drop targets", () => {
+    // Free group "free" at (0,0), grid "grid" at (1000,0), series "series" at
+    // (2000,0) inside free group "holder" at (1900,0); each 400x300.
+    const tree: CanvasTree = {
+        groups: [
+            group("free"),
+            group("grid", { grid: true, x: 1000 }),
+            group("holder", { x: 1900 }),
+            group("series", { type: "series", parent: "holder", x: 2000 }),
+            group("moving", { x: 5000 })
+        ],
+        drafts: [card("c")],
+        annotations: [note("n")]
+    };
+    const paintOrder = tree.groups;
+    // Each item's rect is whatever the test puts it at (100x50).
+    const at =
+        (positions: Record<string, [number, number]>) =>
+        (item: SelectionItem): WorldRect | null => {
+            const pos = positions[item.id];
+            return pos ? { x: pos[0], y: pos[1], width: 100, height: 50 } : null;
+        };
+
+    it("each item joins the group under its centre: free, grid or top level", () => {
+        const targets = resolveDropTargets(
+            tree,
+            [d("c"), a("n"), g("moving")],
+            at({ c: [1100, 100], n: [50, 50], moving: [3000, 3000] }),
+            paintOrder
+        );
+        expect([...targets.values()]).toEqual(["grid", "free", null]);
+    });
+
+    it("a drop onto a series lands in what holds it; pools stay top level", () => {
+        const targets = resolveDropTargets(
+            tree,
+            [d("c"), p("pool")],
+            at({ c: [2050, 50], pool: [50, 50] }),
+            paintOrder
+        );
+        expect([...targets.values()]).toEqual(["holder", null]);
+    });
+
+    it("a moving group can't receive, and a group that can't nest stays put", () => {
+        const nested: CanvasTree = {
+            ...tree,
+            groups: [...tree.groups, group("inner", { parent: "moving", x: 5050, y: 50 })]
+        };
+        const targets = resolveDropTargets(
+            nested,
+            [g("moving"), d("c")],
+            // the card is dropped over "inner", which travels with "moving"
+            at({ moving: [5000, 0], c: [5100, 100] }),
+            [...nested.groups]
+        );
+        expect([...targets.values()]).toEqual([null, null]);
+
+        const series = resolveDropTargets(
+            tree,
+            [g("free")],
+            at({ free: [1100, 100] }),
+            paintOrder
+        );
+        // A group may nest inside a grid; a cycle is refused (free into itself
+        // is excluded as moving, so it falls to the grid underneath).
+        expect([...series.values()]).toEqual(["grid"]);
     });
 });
