@@ -105,12 +105,17 @@ import { useInputFocusPresence } from "./hooks/useInputFocusPresence";
 import { usePoolSelectionSizes } from "./hooks/usePoolSelectionSizes";
 import { RemoteSelectionOverlay } from "./components/RemoteSelectionOverlay";
 import {
+    isItemSelected,
     selectOnly,
     selectionSize,
     unionRect,
     type SelectionItem,
     type WorldPoint
 } from "./utils/canvasSelection";
+import {
+    INTERACTIVE_TARGET_SELECTOR,
+    interactiveOwnerOf
+} from "./utils/interactiveOwner";
 import {
     BULK_GROUP_PADDING,
     FREE_GROUP_CONTENT_INSET,
@@ -4285,12 +4290,19 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     });
 
     const isInteractiveCardTarget = (target: EventTarget | null) => {
-        return (
-            target instanceof Element &&
-            !!target.closest(
-                '[data-canvas-slot-root="true"], input, button, select, textarea, [contenteditable="true"]'
-            )
-        );
+        return target instanceof Element && !!target.closest(INTERACTIVE_TARGET_SELECTOR);
+    };
+
+    // Capture phase: slots and several fields stop mousedown in the bubble
+    // phase. Working in an item's own control (a slot, a field, a toggle)
+    // selects that item, so the toolbar follows the work rather than lingering
+    // on what was selected before. An item already in the selection, a
+    // multi-selection included, is left alone, and Shift keeps its toggle.
+    const onInteractivePress = (e: MouseEvent) => {
+        if (e.button !== 0 || e.shiftKey || isConnectionMode()) return;
+        const owner = interactiveOwnerOf(e.target);
+        if (!owner || isItemSelected(canvasSelection.selection(), owner)) return;
+        canvasSelection.setSelection(selectOnly(owner));
     };
 
     const emitSelectionMove = (payload: MultiDragRelayPayload) => {
@@ -8613,6 +8625,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     // surfaces (vertices, anchors) stop mousedown propagation
                     // in the bubble phase. The listener dies with the element.
                     el.addEventListener("mousedown", onAuxMouseDown, true);
+                    el.addEventListener("mousedown", onInteractivePress, true);
                     el.addEventListener("mousedown", onPrimaryMouseDown, true);
                 }}
                 onContextMenu={handleCanvasContextMenu}
