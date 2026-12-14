@@ -40,6 +40,8 @@ type CanvasSlotProps = {
     remoteFocus?: RemoteFocus | null;
     /** World-space scale for the name tag, so it stays legible zoomed out. */
     remoteFocusTagScale?: number;
+    /** The focus ring's width in world px (scaledStrokePx of the zoom). */
+    remoteFocusStrokePx?: number;
     /** Series games: this slot is the game's first pick (gold underline). */
     firstPick?: boolean;
     onOpen: () => void;
@@ -413,6 +415,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                         tagVisibleClass="hidden group-hover/lane-slot:block"
                         rounded={isWideArt() ? "rounded-xl" : "rounded-lg"}
                         tagScale={props.remoteFocusTagScale ?? 1}
+                        strokePx={props.remoteFocusStrokePx ?? 2}
                     />
                 )}
             </Show>

@@ -299,6 +299,7 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
                                         tagSide="right"
                                         tagVisibleClass="hidden group-hover/pool-role:block"
                                         rounded="rounded-md"
+                                        strokePx={scaledStrokePx(2, props.zoom?.() ?? 1)}
                                         tagScale={Math.min(
                                             2.5,
                                             Math.max(1, 1 / (props.zoom?.() ?? 1))

@@ -6,6 +6,11 @@ import type { RemoteFocus } from "../hooks/useInputFocusPresence";
  * the host (a draft slot or a pool role row) and pointer-transparent, so it
  * never changes the host's layout or swallows a click.
  *
+ * Drawn on the inside of the host's edge: an outside ring was overlapped by the
+ * neighbouring slot where slots sit 2px apart, and a fixed 2px world-space line
+ * dropped below a screen pixel when zoomed out. `strokePx` comes from
+ * scaledStrokePx so the ring stays visible at any zoom.
+ *
  * The colour alone says who it is most of the time (Rourke, 2026-12-13), so the
  * name tag only shows while the host is hovered. It sits just outside the
  * host's outer edge, vertically centred, so it never covers a neighbouring pick.
@@ -19,6 +24,7 @@ export const RemoteFocusMarker: Component<{
     tagVisibleClass: string;
     rounded: string;
     tagScale: number;
+    strokePx: number;
 }> = (props) => {
     const lead = () => props.focus.coaches[0];
     const label = () =>
@@ -27,9 +33,9 @@ export const RemoteFocusMarker: Component<{
             : lead().name;
     return (
         <div
-            class={`pointer-events-none absolute -inset-[3px] z-[6] ${props.rounded}`}
+            class={`pointer-events-none absolute inset-0 z-[6] ${props.rounded}`}
             style={{
-                "box-shadow": `0 0 0 2px ${lead().color}, 0 0 10px 1px ${lead().color}66`
+                "box-shadow": `inset 0 0 0 ${props.strokePx}px ${lead().color}, inset 0 0 ${3 * props.strokePx}px ${lead().color}66`
             }}
             data-remote-focus={props.focus.coaches.map((c) => c.userId).join(" ")}
         >

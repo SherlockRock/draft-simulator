@@ -407,6 +407,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
             isPickerTarget={isSlotTargeted(pickIndex)}
             remoteFocus={slotRemoteFocus(pickIndex)}
             remoteFocusTagScale={remoteFocusTagScale()}
+            remoteFocusStrokePx={scaledStrokePx(2, props.zoom())}
             firstPick={pickIndex === firstPickSlot()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}
