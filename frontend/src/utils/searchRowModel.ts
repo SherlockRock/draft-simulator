@@ -1,3 +1,4 @@
+import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
 import type { CanvasDraft, CanvasGroup } from "./schemas";
 import {
     isDraftInProgress,
@@ -19,6 +20,8 @@ export type SearchRowModel = {
     picks: string[];
     /** Matched slot index -> phase from the CURRENT query; {} for pinned rows it doesn't match. */
     matchedSlots: Record<number, SlotPhase>;
+    /** Pick slot index -> confirmed role (Draft.lanes); picks without one are absent. */
+    lanes: Record<number, Lane>;
     leftTeam: string | null;
     rightTeam: string | null;
     label: string;
@@ -52,6 +55,11 @@ export const buildSearchRowModel = (
     const names = resolveTeamNames(canvasDraft, group);
     const matchedSlots: Record<number, SlotPhase> = {};
     for (const slot of match?.slots ?? []) matchedSlots[slot.index] = slot.phase;
+    const lanes: Record<number, Lane> = {};
+    for (const index of PICK_SLOTS) {
+        const lane = laneOf(canvasDraft.Draft.lanes, canvasDraft.Draft.picks, index);
+        if (lane) lanes[index] = lane;
+    }
     const playedAt = canvasDraft.Draft.playedAt ?? null;
     const isSeriesGame = group?.type === "series";
     const addedAt = canvasDraft.Draft.createdAt ?? canvasDraft.createdAt ?? null;
@@ -59,6 +67,7 @@ export const buildSearchRowModel = (
         draftId: canvasDraft.Draft.id,
         picks: [...canvasDraft.Draft.picks],
         matchedSlots,
+        lanes,
         leftTeam: names.left ?? null,
         rightTeam: names.right ?? null,
         label: canvasDraft.Draft.name,

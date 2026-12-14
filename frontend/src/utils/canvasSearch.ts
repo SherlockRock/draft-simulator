@@ -4,6 +4,7 @@ import {
     effectiveGameType,
     type SearchScope
 } from "./gameClassification";
+import { laneOf, type Lane } from "@draft-sim/shared-types";
 import type { CanvasDraft, CanvasGroup } from "./schemas";
 import type { SearchTeamKey, TeamKeyIndex } from "./searchTeamKeys";
 
@@ -40,6 +41,12 @@ export type SearchQuery = {
      * appearsInScope.
      */
     scope: SearchScope;
+    /**
+     * Only with a champion: keep the slots where that champion was PICKED with
+     * this confirmed role (Draft.lanes). Bans and picks without a confirmed
+     * role never match. Absent/null = any. Ignored by team-only search.
+     */
+    role?: Lane | null;
 };
 
 export type MatchSlot = {
@@ -276,8 +283,14 @@ export const computeSearchResults = (
         }
 
         const allSlots: MatchSlot[] = [];
+        const role = query.role ?? null;
         canvasDraft.Draft.picks.forEach((value, index) => {
             if (value === "" || resolvePick(value) !== championId) return;
+            if (
+                role !== null &&
+                laneOf(canvasDraft.Draft.lanes, canvasDraft.Draft.picks, index) !== role
+            )
+                return;
             const kind = classifySlot(index);
             allSlots.push({
                 index,

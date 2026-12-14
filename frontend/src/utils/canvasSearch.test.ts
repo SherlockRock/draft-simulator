@@ -1247,3 +1247,67 @@ describe("placeholder team names never count", () => {
         expect(sideOf(game, group, "id:t1")).toBe("blue");
     });
 });
+
+describe("computeSearchResults — confirmed role filter", () => {
+    const groups = [makeGroup("g1", { blueTeamName: "T1", redTeamName: "GenG" })];
+    const drafts = [
+        // Jinx picked bot (confirmed) by blue.
+        makeDraft("bot", fullPicks({ 13: "Jinx" }), {
+            group_id: "g1",
+            lanes: { Jinx: "bot" },
+            completed: true,
+            winner: "blue"
+        }),
+        // Jinx picked mid (confirmed) by red.
+        makeDraft("mid", fullPicks({ 17: "Jinx" }), {
+            group_id: "g1",
+            lanes: { Jinx: "mid" },
+            completed: true,
+            winner: "blue"
+        }),
+        // Jinx picked with no confirmed role.
+        makeDraft("unset", fullPicks({ 14: "Jinx" }), { group_id: "g1" }),
+        // Jinx banned: a ban never has a role.
+        makeDraft("ban", fullPicks({ 1: "Jinx" }), { group_id: "g1" })
+    ];
+
+    it("keeps only picks with that confirmed role", () => {
+        const results = search(
+            drafts,
+            groups,
+            { ...championOnly("Jinx"), role: "bot" },
+            identity
+        );
+        expect(results.matches.map((m) => m.draftId)).toEqual(["bot"]);
+        expect(results.matches[0].slots.map((slot) => slot.index)).toEqual([13]);
+    });
+
+    it("any role (null or absent) keeps every pick and ban", () => {
+        const ids = (role?: SearchQuery["role"]) =>
+            search(drafts, groups, { ...championOnly("Jinx"), role }, identity)
+                .matches.map((m) => m.draftId)
+                .sort();
+        expect(ids(null)).toEqual(["ban", "bot", "mid", "unset"]);
+        expect(ids()).toEqual(["ban", "bot", "mid", "unset"]);
+    });
+
+    it("counts buckets over the role-filtered slots only", () => {
+        const results = search(
+            drafts,
+            groups,
+            {
+                championId: "Jinx",
+                teamKey: nameKey("T1"),
+                opponentKey: null,
+                bucket: null,
+                scope: "all",
+                role: "mid"
+            },
+            identity
+        );
+        expect(results.matches.map((m) => m.draftId)).toEqual(["mid"]);
+        expect(results.buckets?.pickedAgainst.games).toBe(1);
+        expect(results.buckets?.pickedBy.games).toBe(0);
+        expect(results.buckets?.bannedAgainst.games).toBe(0);
+    });
+});

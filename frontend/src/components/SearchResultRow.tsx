@@ -1,6 +1,9 @@
 import { Component, For, Show } from "solid-js";
 import { Crown, Pin } from "lucide-solid";
+import type { Lane } from "@draft-sim/shared-types";
 import { FIRST_PICK_GOLD } from "./CanvasSlot";
+import { RoleIcon } from "./RoleIcon";
+import { laneRole } from "../utils/draftLanes";
 import { resolveChampion } from "../utils/constants";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 import type { SearchRowModel } from "../utils/searchRowModel";
@@ -45,6 +48,9 @@ const SlotIcon: Component<{
     pick: string;
     highlight: "pick" | "ban" | null;
     variant: "pick" | "ban";
+    /** Confirmed role, shown as the cards' badge in the inner bottom corner. */
+    lane?: Lane | null;
+    side?: "blue" | "red";
 }> = (props) => {
     const champ = () =>
         props.pick !== "" ? (resolveChampion(props.pick) ?? null) : null;
@@ -53,7 +59,7 @@ const SlotIcon: Component<{
         // img would desaturate the ring with it, and a matched ban should read
         // as a knocked-out icon inside a full-colour crimson ring.
         <div
-            class="aspect-square min-w-7 flex-1 rounded"
+            class="relative aspect-square min-w-7 flex-1 rounded"
             classList={{
                 "ring-2 ring-darius-ember/90": props.highlight === "pick",
                 "ring-2 ring-darius-crimson/90": props.highlight === "ban"
@@ -69,6 +75,20 @@ const SlotIcon: Component<{
                     "opacity-50": champ() === null
                 }}
             />
+            <Show when={champ() !== null && props.lane}>
+                {(lane) => (
+                    <span
+                        data-row-lane={lane()}
+                        class="absolute bottom-0 flex rounded bg-slate-900/90 p-px"
+                        classList={{
+                            "right-0": props.side !== "red",
+                            "left-0": props.side === "red"
+                        }}
+                    >
+                        <RoleIcon role={laneRole(lane())} active class="h-2.5 w-2.5" />
+                    </span>
+                )}
+            </Show>
         </div>
     );
 };
@@ -156,6 +176,8 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                                             props.row.matchedSlots[base + offset] ?? null
                                         }
                                         variant="pick"
+                                        lane={props.row.lanes[base + offset] ?? null}
+                                        side={side}
                                     />
                                 )}
                             </For>

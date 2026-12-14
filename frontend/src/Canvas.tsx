@@ -1486,6 +1486,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const [searchTeamKey, setSearchTeamKey] = createSignal<SearchTeamKey | null>(null);
     const [searchBucket, setSearchBucket] = createSignal<SearchBucket | null>(null);
     const [searchScope, setSearchScope] = createSignal<SearchScope>("all");
+    const [searchRole, setSearchRole] = createSignal<Lane | null>(null);
     const [searchFocusNonce, setSearchFocusNonce] = createSignal(0);
     const [searchOpponentKey, setSearchOpponentKey] = createSignal<SearchTeamKey | null>(
         null
@@ -1539,7 +1540,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 teamKey,
                 opponentKey: searchOpponentKey(),
                 bucket: searchBucket(),
-                scope: searchScope()
+                scope: searchScope(),
+                role: searchRole()
             },
             resolveChampionId,
             teamKeyIndex()
@@ -1653,7 +1655,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 teamKey,
                 opponentKey,
                 bucket: searchBucket(),
-                scope: searchScope()
+                scope: searchScope(),
+                role: searchRole()
             },
             resolveChampionId,
             teamKeyIndex()
@@ -1703,6 +1706,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const setSearchQueryChampion = (championId: string | null) => {
         setSearchChampionId(championId);
+        // The role filter belongs to a champion search; clearing the champion clears it.
+        if (championId === null) setSearchRole(null);
     };
     const setSearchQueryTeam = (teamKey: SearchTeamKey | null) => {
         setSearchTeamKey(teamKey);
@@ -9449,6 +9454,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         onBucketChange={setSearchQueryBucket}
                         scope={searchScope}
                         onScopeChange={setSearchQueryScope}
+                        role={searchRole}
+                        onRoleChange={setSearchRole}
                         results={searchResults}
                         pinnedRows={searchPinnedRowModels}
                         resultRows={searchResultRowModels}

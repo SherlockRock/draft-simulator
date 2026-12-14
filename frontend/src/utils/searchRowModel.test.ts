@@ -88,6 +88,21 @@ describe("buildSearchRowModel", () => {
         ).toBeNull();
     });
 
+    it("maps confirmed roles to pick slots, dropping stale and unset ones", () => {
+        const picks = fullPicks();
+        picks[10] = "Gnar";
+        picks[16] = "Ahri";
+        const cd = makeDraft("d17", picks);
+        cd.Draft.lanes = { Gnar: "top", Ahri: "mid", Nobody: "bot" };
+        expect(buildSearchRowModel(cd, undefined, null).lanes).toEqual({
+            10: "top",
+            16: "mid"
+        });
+        expect(
+            buildSearchRowModel(makeDraft("d18", picks), undefined, null).lanes
+        ).toEqual({});
+    });
+
     it("carries firstPick through, defaulting to blue when the draft omits it", () => {
         expect(
             buildSearchRowModel(makeDraft("d10", fullPicks()), undefined, null).firstPick
