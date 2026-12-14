@@ -9315,6 +9315,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         {(pool) => (
                             <CanvasPoolCard
                                 zoom={viewportZoom}
+                                zoomedOutName={lodActive}
                                 onMeasure={poolSelectionSizes.observe}
                                 placement={pool}
                                 canEdit={canEdit}

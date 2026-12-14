@@ -7,6 +7,12 @@ import { champions as catalogChampions } from "./constants";
  *  (design §1.3/§7); fits 8 portrait tiles per row. */
 export const POOL_CARD_WIDTH = 440;
 export const POOL_PORTRAIT_PX = 40;
+/**
+ * The pool card header's padding box in world px (py-2 + a text-sm line; 38
+ * with the edit button). Only caps the zoomed-out name band's font, so the
+ * smaller value: the band never needs more room than the header has.
+ */
+export const POOL_HEADER_PX = 36;
 
 export type PoolGridEntry = { id: string; name: string; img: string | null };
 
