@@ -8,6 +8,7 @@ import {
     Show,
     createMemo,
     untrack,
+    on,
     Setter,
     Accessor,
     JSX
@@ -664,7 +665,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     });
     const [pickerTarget, setPickerTarget] = createSignal<PickerTarget | null>(null);
     const [pickerAnchorSession, setPickerAnchorSession] = createSignal(0);
+    // A champion picker is its input's toolbar, and only one toolbar-like thing
+    // shows at a time: opening one clears the selection (and with it the
+    // selection toolbar), and selecting anything closes it (effect below).
     const openPicker = (draftId: string, pickIndex: number) => {
+        canvasSelection.clearSelection();
         setPickerTarget({ draftId, pickIndex });
         setPickerAnchorSession((n) => n + 1);
     };
@@ -677,6 +682,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     } | null>(null);
     const [poolPickerAnchorSession, setPoolPickerAnchorSession] = createSignal(0);
     const openPoolPicker = (placementId: string, role: Role) => {
+        canvasSelection.clearSelection();
         setPoolPickerTarget({ placementId, role });
         setPoolPickerAnchorSession((n) => n + 1);
     };
@@ -7754,6 +7760,22 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         container: canvasContainerEl,
         enabled: () => !isConnectionMode() && !canvasSelection.isGestureActive()
     });
+    // Covers the hover-dwell toolbar too: with a picker open nothing else pops up.
+    const isChampionPickerOpen = () =>
+        pickerTarget() !== null ||
+        poolPickerTarget() !== null ||
+        insertPickerAnnotationId() !== null;
+    createEffect(
+        on(
+            () => selectionSize(canvasSelection.selection()) > 0,
+            (hasSelection) => {
+                if (!hasSelection) return;
+                closePicker();
+                closePoolPicker();
+            },
+            { defer: true }
+        )
+    );
     const isItemDragActive = () =>
         dragState().activeBoxId !== null ||
         dragState().isPanning ||
@@ -7783,6 +7805,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     });
     const toolbarItems = createMemo((): SelectionItem[] => {
         if (
+            isChampionPickerOpen() ||
             isConnectionMode() ||
             canvasSelection.isGestureActive() ||
             isItemDragActive() ||

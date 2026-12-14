@@ -12,12 +12,10 @@ const mount = (html: string) => {
 };
 
 describe("interactiveOwnerOf", () => {
-    it("a champion slot in a card inside a series: the card, not the series", () => {
+    it("a field in a card inside a series: the card, not the series", () => {
         const q = mount(`
             <div data-group-id="s1">
-                <div class="canvas-card" data-draft-id="d1">
-                    <div data-canvas-slot-root="true"><span id="t">B1</span></div>
-                </div>
+                <div class="canvas-card" data-draft-id="d1"><input id="t" /></div>
             </div>`);
         expect(interactiveOwnerOf(q("#t"))).toEqual({ kind: "draft", id: "d1" });
     });
@@ -27,14 +25,24 @@ describe("interactiveOwnerOf", () => {
         expect(interactiveOwnerOf(q("#t"))).toEqual({ kind: "group", id: "s1" });
     });
 
-    it("a pool's role picker and a note's text", () => {
+    it("a note's text: the note", () => {
         const q = mount(`
-            <div class="canvas-pool-card" data-pool-id="p1"><button id="a">+</button></div>
             <div class="canvas-annotation" data-annotation-id="n1">
-                <div contenteditable="true" id="b">text</div>
+                <div contenteditable="true" id="t">text</div>
             </div>`);
-        expect(interactiveOwnerOf(q("#a"))).toEqual({ kind: "pool", id: "p1" });
-        expect(interactiveOwnerOf(q("#b"))).toEqual({ kind: "annotation", id: "n1" });
+        expect(interactiveOwnerOf(q("#t"))).toEqual({ kind: "annotation", id: "n1" });
+    });
+
+    it("champion inputs select nothing: their picker is their toolbar", () => {
+        const q = mount(`
+            <div class="canvas-card" data-draft-id="d1">
+                <div data-canvas-slot-root="true"><span id="slot">B1</span></div>
+            </div>
+            <div class="canvas-pool-card" data-pool-id="p1">
+                <button data-champion-input="true" id="role">+</button>
+            </div>`);
+        expect(interactiveOwnerOf(q("#slot"))).toBeNull();
+        expect(interactiveOwnerOf(q("#role"))).toBeNull();
     });
 
     it("the item body, or a control outside every item: null", () => {

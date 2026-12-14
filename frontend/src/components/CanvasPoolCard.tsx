@@ -472,6 +472,7 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
                                             height: `${POOL_PORTRAIT_PX}px`
                                         }}
                                         title={`Add to ${ROLE_LABELS[role]}`}
+                                        data-champion-input="true"
                                         // Must not start a card drag: the row's
                                         // ancestor mousedown handler (props.onMouseDown
                                         // on the card root) would otherwise fire first.
