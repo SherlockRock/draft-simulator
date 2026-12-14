@@ -60,9 +60,14 @@ export const ZoomedOutBandName = (props: { children: JSX.Element }) => (
 );
 
 /** A secondary run (teams, a count, status): gives way before the name does. */
-export const ZoomedOutBandDetail = (props: { class?: string; children: JSX.Element }) => (
+export const ZoomedOutBandDetail = (props: {
+    class?: string;
+    /** Font size (and chip shape); defaults to three quarters of the name. */
+    sizeClass?: string;
+    children: JSX.Element;
+}) => (
     <span
-        class={`min-w-0 truncate text-[0.75em] ${props.class ?? ""}`}
+        class={`min-w-0 truncate ${props.sizeClass ?? "text-[0.75em]"} ${props.class ?? ""}`}
         style={{ "flex-shrink": 100 }}
     >
         {props.children}

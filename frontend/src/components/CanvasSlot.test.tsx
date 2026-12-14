@@ -6,8 +6,8 @@ import type { RemoteFocus } from "../hooks/useInputFocusPresence";
 
 vi.mock("lucide-solid", () => ({
     X: () => null,
-    Crown: (p: Record<string, unknown>) => (
-        <svg data-winner-mark={p["data-winner-mark"]} />
+    Crown: (p: { class?: string; classList?: Record<string, boolean> }) => (
+        <svg data-winner-mark="slot" class={p.class} classList={p.classList} />
     )
 }));
 
@@ -64,39 +64,52 @@ describe("first-pick underline under a co-coach's focus ring", () => {
 });
 
 describe("series winner's crown", () => {
-    const renderWinner = (side: "team1" | "team2", winner: boolean) =>
+    const renderWinner = (
+        side: "team1" | "team2",
+        winner: boolean,
+        pick = "",
+        disabled = true
+    ) =>
         render(() => (
             <CanvasSlot
-                pick=""
+                pick={pick}
                 label={side === "team1" ? "B1" : "R1"}
                 displayMode="wide-art"
                 side={side}
-                disabled
+                disabled={disabled}
                 isPickerTarget={false}
                 winner={winner}
                 onOpen={() => {}}
                 onClear={() => {}}
             />
         ));
+    const crownOf = (container: HTMLElement) =>
+        container.querySelector<SVGElement>('[data-winner-mark="slot"]');
 
-    it("sits inside the slot, in the label's row", () => {
+    it("blue: the slot's top-left corner, above B1 rather than beside it", () => {
         const { container, getByText } = renderWinner("team1", true);
-        const crown = container.querySelector('[data-winner-mark="slot"]');
-        expect(crown).not.toBeNull();
-        expect(crown!.parentElement).toBe(getByText("B1").parentElement);
+        const crown = crownOf(container)!;
+        expect(crown.classList.contains("top-2")).toBe(true);
+        expect(crown.classList.contains("left-3")).toBe(true);
+        expect(crown.parentElement).not.toBe(getByText("B1").parentElement);
     });
 
-    it("mirrors on red: same row, which runs right to left", () => {
-        const { container, getByText } = renderWinner("team2", true);
-        const row = getByText("R1").parentElement!;
-        expect(container.querySelector('[data-winner-mark="slot"]')!.parentElement).toBe(
-            row
-        );
-        expect(row.classList.contains("flex-row-reverse")).toBe(true);
+    it("red: mirrored to the top-right corner", () => {
+        const { container } = renderWinner("team2", true);
+        const crown = crownOf(container)!;
+        expect(crown.classList.contains("right-3")).toBe(true);
+        expect(crown.classList.contains("left-3")).toBe(false);
+    });
+
+    it("red: steps inward past the clear button when there is one", () => {
+        const { container } = renderWinner("team2", true, "Ahri", false);
+        const crown = crownOf(container)!;
+        expect(crown.classList.contains("right-9")).toBe(true);
+        expect(crown.classList.contains("right-3")).toBe(false);
     });
 
     it("is absent on every other slot", () => {
         const { container } = renderWinner("team1", false);
-        expect(container.querySelector('[data-winner-mark="slot"]')).toBeNull();
+        expect(crownOf(container)).toBeNull();
     });
 });

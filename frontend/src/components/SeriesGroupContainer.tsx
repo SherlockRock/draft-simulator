@@ -26,6 +26,10 @@ import { groupInsetPx } from "../utils/canvasTree";
 import type { CardLayout } from "../utils/canvasCardLayout";
 import { scaledStrokePx } from "../utils/viewport";
 
+/** A header chip at band scale: the header's text-xs against its base name,
+ *  rounded and padded in em so it grows with the band's font. */
+const BAND_CHIP = "rounded-[0.3em] px-[0.5em] py-[0.15em] text-[0.6em]";
+
 type SeriesGroupContainerProps = {
     isSelected?: () => boolean;
     group: CanvasGroup;
@@ -182,25 +186,64 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                     widthPx={groupDimensions().width}
                     onMouseDown={(e) => props.onGroupMouseDown(props.group.id, e)}
                 >
+                    {/* The header's own contents and order, scaled up: name,
+                        teams and score, the league chip on the left; series
+                        type, game type and status on the right. Chips keep the
+                        header's colours, sized in em so they scale with the band. */}
                     <ZoomedOutBandName>{props.group.name}</ZoomedOutBandName>
                     <ZoomedOutBandDetail class="font-semibold text-darius-purple-bright">
                         {props.group.metadata.blueTeamName ?? "Team 1"}
                     </ZoomedOutBandDetail>
                     <span class="shrink-0 text-[0.75em] font-bold text-darius-text-primary">
-                        {teamScore().blue}–{teamScore().red}
+                        {teamScore().blue} - {teamScore().red}
                     </span>
                     <ZoomedOutBandDetail class="font-semibold text-darius-crimson">
                         {props.group.metadata.redTeamName ?? "Team 2"}
                     </ZoomedOutBandDetail>
-                    <ZoomedOutBandDetail
-                        class={
-                            isCompleted()
-                                ? "text-darius-purple-bright"
-                                : "text-darius-ember"
-                        }
+                    <Show when={leagueImport()}>
+                        {(imported) => (
+                            <ZoomedOutBandDetail
+                                sizeClass={BAND_CHIP}
+                                class={`border border-darius-purple-bright/40 bg-darius-purple/20 text-darius-purple-bright`}
+                            >
+                                {importedHeaderLabel(imported())}
+                            </ZoomedOutBandDetail>
+                        )}
+                    </Show>
+                    <span
+                        data-band-chips="right"
+                        class="ml-auto flex min-w-0 items-baseline gap-[0.4em] pl-[0.5em]"
+                        style={{ "flex-shrink": 100 }}
                     >
-                        {isCompleted() ? "✓ Completed" : "● In progress"}
-                    </ZoomedOutBandDetail>
+                        <Show when={versusTypeLabel()}>
+                            <ZoomedOutBandDetail
+                                sizeClass={BAND_CHIP}
+                                class={
+                                    props.group.metadata.seriesType === "fearless"
+                                        ? "bg-darius-ember/20 text-darius-ember"
+                                        : props.group.metadata.seriesType === "ironman"
+                                          ? "bg-darius-crimson/20 text-darius-crimson"
+                                          : "bg-darius-card-hover text-darius-text-secondary"
+                                }
+                            >
+                                {versusTypeLabel()}
+                            </ZoomedOutBandDetail>
+                        </Show>
+                        <GameTypeChip
+                            gameType={props.group.metadata.gameType}
+                            sizeClass={`${BAND_CHIP} shrink-0`}
+                        />
+                        <ZoomedOutBandDetail
+                            sizeClass="text-[0.6em]"
+                            class={
+                                isCompleted()
+                                    ? "text-darius-purple-bright"
+                                    : "text-darius-ember"
+                            }
+                        >
+                            {isCompleted() ? "✓ Completed" : "● In Progress"}
+                        </ZoomedOutBandDetail>
+                    </span>
                 </ZoomedOutGroupBand>
             </Show>
             {/* Header */}

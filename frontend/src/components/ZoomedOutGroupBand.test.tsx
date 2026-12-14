@@ -30,7 +30,12 @@ const renderSeries = (initiallyZoomedOut: boolean, onGroupMouseDown = vi.fn()) =
         <SeriesGroupContainer
             group={group({
                 type: "series",
-                metadata: { blueTeamName: "Aurora", redTeamName: "Nova" }
+                metadata: {
+                    blueTeamName: "Aurora",
+                    redTeamName: "Nova",
+                    seriesType: "fearless",
+                    gameType: "official"
+                }
             })}
             drafts={[]}
             zoom={() => 0.2}
@@ -107,9 +112,13 @@ describe("zoomed-out name band", () => {
         expect(el.style.bottom).toBe("");
         expect(el.textContent).toContain("Spring Split W4");
         expect(el.textContent).toContain("Aurora");
-        expect(el.textContent).toContain("0–0");
+        expect(el.textContent).toContain("0 - 0");
         expect(el.textContent).toContain("Nova");
-        expect(el.textContent).toContain("In progress");
+        // The rest of the header, as chips on the right like the header's.
+        const chips = el.querySelector('[data-band-chips="right"]')!;
+        expect(chips.textContent).toContain("Fearless");
+        expect(chips.textContent).toContain("Official");
+        expect(chips.textContent).toContain("In Progress");
         // The covered header is hidden (and so leaves the tab order).
         const header = container.querySelector<HTMLElement>(
             `div[style*="height: ${SERIES_HEADER_HEIGHT}px"]`

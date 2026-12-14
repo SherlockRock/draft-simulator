@@ -61,7 +61,7 @@ const MosaicTile: Component<{
     remoteFocus: RemoteFocus | null;
     dim: boolean;
     firstPick: boolean;
-    /** Crown in the tile's bottom corner on its team's outer edge. */
+    /** Crown in the tile's top corner on its team's outer edge. */
     winner: "left" | "right" | null;
 }> = (props) => {
     const champion = createMemo(() => {
@@ -116,14 +116,14 @@ const MosaicTile: Component<{
                     style={{ "background-color": FIRST_PICK_GOLD }}
                 />
             </Show>
-            {/* Where the slot's crown sits next to B1 / R1: the outer bottom
-                corner. Screen-constant ~16px, capped so it never fills the tile. */}
+            {/* Where the slot's crown sits above B1 / R1: the tile's outer top
+                corner. Screen-constant ~18px, capped so it never fills the tile. */}
             <Show when={props.winner}>
                 {(side) => (
                     <div
                         data-winner-mark="tile"
                         aria-label="Won"
-                        class="pointer-events-none absolute bottom-[6%] z-[5] flex items-center justify-center rounded-full bg-darius-bg/85 text-darius-ember"
+                        class="pointer-events-none absolute top-[6%] z-[5] flex items-center justify-center rounded-full bg-darius-bg/85 text-darius-ember"
                         classList={{
                             "left-[5%]": side() === "left",
                             "right-[5%]": side() === "right"

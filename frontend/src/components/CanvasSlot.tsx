@@ -342,6 +342,28 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     )}
                                 </Show>
                                 <div class="absolute inset-0 bg-darius-bg/35" />
+                                {/* Series winner: the slot's top corner, straight
+                                    above the B1 / R1 label (same px-3 inset). On red
+                                    it steps inward past the clear button. */}
+                                <Show when={props.winner}>
+                                    <Crown
+                                        size={18}
+                                        data-winner-mark="slot"
+                                        aria-label="Won"
+                                        class="absolute top-2 z-[3] text-darius-ember drop-shadow-lg"
+                                        classList={{
+                                            "left-3": props.side !== "team2",
+                                            "right-3":
+                                                props.side === "team2" &&
+                                                (selectedChampion() === null ||
+                                                    props.disabled),
+                                            "right-9":
+                                                props.side === "team2" &&
+                                                selectedChampion() !== null &&
+                                                !props.disabled
+                                        }}
+                                    />
+                                </Show>
                                 <SlotTint
                                     isPickerTarget={props.isPickerTarget}
                                     searchHighlight={props.searchHighlight ?? null}
@@ -353,19 +375,11 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     />
                                 </Show>
                                 <div
-                                    class="relative z-[3] flex w-full items-end gap-1.5 px-3 py-2"
+                                    class="relative z-[3] flex w-full items-end px-3 py-2"
                                     classList={{
                                         "flex-row-reverse": props.side === "team2"
                                     }}
                                 >
-                                    <Show when={props.winner}>
-                                        <Crown
-                                            size={16}
-                                            data-winner-mark="slot"
-                                            aria-label="Won"
-                                            class="mb-0.5 shrink-0 text-darius-ember drop-shadow-lg"
-                                        />
-                                    </Show>
                                     <div
                                         class="min-w-0 truncate drop-shadow-lg"
                                         classList={{
