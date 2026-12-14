@@ -5,10 +5,8 @@ import { createSignal } from "solid-js";
 import { SeriesGroupContainer } from "./SeriesGroupContainer";
 import { CustomGroupContainer } from "./CustomGroupContainer";
 import type { CanvasGroup } from "../utils/schemas";
-import { GROUP_BORDER_WIDTH } from "../utils/helpers";
+import { GROUP_BORDER_WIDTH, SERIES_HEADER_HEIGHT } from "../utils/helpers";
 import { groupInsetPx } from "../utils/canvasTree";
-
-vi.mock("@solidjs/router", () => ({ useNavigate: () => () => {} }));
 
 afterEach(() => cleanup());
 
@@ -40,13 +38,10 @@ const renderSeries = (initiallyZoomedOut: boolean, onGroupMouseDown = vi.fn()) =
             isPanning={false}
             onGroupMouseDown={onGroupMouseDown}
             onBodyMouseDown={noop}
-            onDeleteGroup={noop}
-            onEditDisabledChampions={noop}
             canEdit={() => true}
             isConnectionMode={false}
             cardLayout={() => "wide"}
             onUpdateDraftMetadata={noop}
-            onRefreshFromLeague={noop}
             isLeagueRefreshing={() => false}
             renderDraftCard={() => null}
         />
@@ -71,8 +66,6 @@ const renderCustom = (
             isPanning={false}
             onGroupMouseDown={onGroupMouseDown}
             onBodyMouseDown={noop}
-            onDeleteGroup={noop}
-            onEditDisabledChampions={noop}
             onRenameGroup={noop}
             onResizeGroup={noop}
             onResizeEnd={noop}
@@ -118,9 +111,9 @@ describe("zoomed-out name band", () => {
         expect(el.textContent).toContain("Nova");
         expect(el.textContent).toContain("In progress");
         // The covered header is hidden (and so leaves the tab order).
-        const header = container
-            .querySelector<HTMLElement>('[title="Disabled champions"]')!
-            .closest("div.flex.items-center.justify-between")!;
+        const header = container.querySelector<HTMLElement>(
+            `div[style*="height: ${SERIES_HEADER_HEIGHT}px"]`
+        )!;
         expect(header.classList.contains("invisible")).toBe(true);
 
         fireEvent.mouseDown(el);
@@ -157,5 +150,15 @@ describe("zoomed-out name band", () => {
                 expect(el.style.bottom).not.toContain("100%");
             }
         }
+    });
+});
+
+describe("group headers are information only", () => {
+    it("have no buttons at normal zoom", () => {
+        const { container } = renderSeries(false);
+        const { container: custom } = renderCustom(false);
+        expect(container.querySelectorAll("button").length).toBe(0);
+        expect(container.querySelectorAll("a").length).toBe(0);
+        expect(custom.querySelectorAll("button").length).toBe(0);
     });
 });

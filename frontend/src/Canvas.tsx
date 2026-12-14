@@ -143,6 +143,7 @@ import {
     type GroupMoved
 } from "@draft-sim/shared-types";
 import { CanvasPoolCard } from "./components/CanvasPoolCard";
+import { buildScoutLink, scoutLinkPath } from "./utils/scoutLink";
 import { PoolChampionPicker } from "./components/PoolChampionPicker";
 import { PoolOverlayEditor } from "./components/PoolOverlayEditor";
 import { NewPoolFromSavedDialog } from "./components/NewPoolFromSavedDialog";
@@ -8507,6 +8508,14 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         viewSeries: (group) => {
             if (group.versus_draft_id) navigate(`/versus/${group.versus_draft_id}`);
         },
+        scoutSeries: (group) => {
+            const link = buildScoutLink(group.Team1 ?? null, group.Team2 ?? null);
+            if (link) navigate(scoutLinkPath(link));
+        },
+        openOnEsclub: (group) => {
+            const url = group.LeagueImport?.esclubUrl;
+            if (url) window.open(url, "_blank", "noopener,noreferrer");
+        },
         refreshFromLeague: (group) => handleRefreshFromLeague(group.id),
         deleteGroup: (group) => handleDeleteGroup(group.id),
         editNote: (note) => setEditingAnnotationId(note.id),
@@ -8828,10 +8837,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                         }
                                         onGroupMouseDown={onGroupMouseDown}
                                         onBodyMouseDown={onBackgroundMouseDown}
-                                        onDeleteGroup={handleDeleteGroup}
-                                        onEditDisabledChampions={
-                                            handleEditDisabledChampions
-                                        }
                                         onRenameGroup={handleRenameGroup}
                                         onResizeGroup={handleResizeGroup}
                                         onResizeEnd={handleResizeEnd}
@@ -9035,8 +9040,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     isSelected={() => selection().groups.has(group.id)}
                                     onGroupMouseDown={onGroupMouseDown}
                                     onBodyMouseDown={onBackgroundMouseDown}
-                                    onDeleteGroup={handleDeleteGroup}
-                                    onEditDisabledChampions={handleEditDisabledChampions}
                                     canEdit={canEdit}
                                     isConnectionMode={isConnectionMode()}
                                     cardLayout={props.cardLayout}
@@ -9044,7 +9047,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     isGroupSelected={groupConnectionSource() === group.id}
                                     sourceAnchor={sourceAnchor()}
                                     onUpdateDraftMetadata={handleUpdateDraftMetadata}
-                                    onRefreshFromLeague={handleRefreshFromLeague}
                                     isLeagueRefreshing={isLeagueRefreshing}
                                     renderDraftCard={(cd) => {
                                         return (

@@ -1,5 +1,6 @@
 import {
     Copy,
+    Crosshair,
     ExternalLink,
     FilePlus,
     FolderInput,
@@ -14,6 +15,7 @@ import {
     ZoomIn
 } from "lucide-solid";
 import type { ToolbarAction, ToolbarMenuItem } from "./SelectionToolbar";
+import { buildScoutLink, scoutLabelFor } from "../utils/scoutLink";
 import type { SelectionItem } from "../utils/canvasSelection";
 import type {
     CanvasAnnotation,
@@ -47,6 +49,10 @@ export type ToolbarContext = {
     groupSettings: (group: CanvasGroup) => void;
     moveToTopLevel: (group: CanvasGroup) => void;
     viewSeries: (group: CanvasGroup) => void;
+    /** Opens /scout prefilled from the series' rostered teams. */
+    scoutSeries: (group: CanvasGroup) => void;
+    /** Opens the series' esclub page in a new tab. */
+    openOnEsclub: (group: CanvasGroup) => void;
     refreshFromLeague: (group: CanvasGroup) => void;
     deleteGroup: (group: CanvasGroup) => void;
     // Notes
@@ -142,6 +148,22 @@ const groupActions = (ctx: ToolbarContext, group: CanvasGroup): ToolbarModel => 
             icon: <ExternalLink size={ICON} />,
             showLabel: true,
             onClick: () => ctx.viewSeries(group)
+        });
+    // Read-only, so not canEdit-gated: they were header buttons until the
+    // header became information only (Rourke, 2026-12-13).
+    if (series && buildScoutLink(group.Team1 ?? null, group.Team2 ?? null))
+        actions.push({
+            id: "scout",
+            label: scoutLabelFor(group.Team1, group.Team2),
+            icon: <Crosshair size={ICON} />,
+            onClick: () => ctx.scoutSeries(group)
+        });
+    if (series && group.LeagueImport?.esclubUrl)
+        actions.push({
+            id: "esclub",
+            label: "Open on esclub",
+            icon: <ExternalLink size={ICON} />,
+            onClick: () => ctx.openOnEsclub(group)
         });
     actions.push(zoomAction(ctx, [{ kind: "group", id: group.id }]));
     if (ctx.canEdit) {

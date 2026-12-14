@@ -7,7 +7,6 @@ import {
     Accessor,
     JSX
 } from "solid-js";
-import { Trash2, Settings } from "lucide-solid";
 import { GameTypeChip } from "./GameTypeChip";
 import { scaledStrokePx } from "../utils/viewport";
 import { resizeHandleWorldPx } from "../utils/resizeHandle";
@@ -53,8 +52,6 @@ type CustomGroupContainerProps = {
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
     onBodyMouseDown: (e: MouseEvent) => void;
-    onDeleteGroup: (groupId: string) => void;
-    onEditDisabledChampions: (groupId: string) => void;
     onRenameGroup: (groupId: string, newName: string) => void;
     onResizeGroup: (
         groupId: string,
@@ -382,31 +379,6 @@ export const CustomGroupContainer = (props: CustomGroupContainerProps) => {
                     {/* Only when tagged — an untagged custom group looks as before. */}
                     <GameTypeChip gameType={props.group.metadata.gameType} />
                 </div>
-
-                <Show when={props.canEdit()}>
-                    <div class="flex items-center gap-1">
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                props.onEditDisabledChampions(props.group.id);
-                            }}
-                            class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                            title="Disabled champions"
-                        >
-                            <Settings size={16} />
-                        </button>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                props.onDeleteGroup(props.group.id);
-                            }}
-                            class="rounded p-1 text-darius-text-secondary transition-colors hover:bg-darius-card-hover hover:text-darius-crimson"
-                            title="Delete group"
-                        >
-                            <Trash2 size={16} />
-                        </button>
-                    </div>
-                </Show>
             </div>
 
             {/* Drag-time grid cell hints (under the cards) */}

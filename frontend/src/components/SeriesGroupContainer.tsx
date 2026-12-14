@@ -1,21 +1,8 @@
 import { For, Show, createMemo, createSignal, Accessor, JSX } from "solid-js";
-import { useNavigate } from "@solidjs/router";
-import {
-    ArrowLeftRight,
-    Crown,
-    Crosshair,
-    ExternalLink,
-    Check,
-    Trash2,
-    Settings,
-    Trophy,
-    RefreshCw
-} from "lucide-solid";
-import { buildScoutLink, scoutLinkPath } from "../utils/scoutLink";
+import { ArrowLeftRight, Crown, Check, Trophy, RefreshCw } from "lucide-solid";
 import {
     canEditSeriesGames,
     importedHeaderLabel,
-    refreshButtonTitle,
     seriesGameControlTitle
 } from "../utils/leagueImport";
 import { CanvasDraft, CanvasGroup, AnchorType } from "../utils/schemas";
@@ -49,8 +36,6 @@ type SeriesGroupContainerProps = {
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
     onBodyMouseDown: (e: MouseEvent) => void;
-    onDeleteGroup: (groupId: string) => void;
-    onEditDisabledChampions: (groupId: string) => void;
     canEdit: () => boolean;
     isConnectionMode: boolean;
     cardLayout: () => CardLayout;
@@ -62,9 +47,7 @@ type SeriesGroupContainerProps = {
             firstPick?: "blue" | "red";
         }
     ) => void;
-    /** "Refresh from league" on an imported series (S3 D6); Canvas runs it. */
-    onRefreshFromLeague: (groupId: string) => void;
-    /** True while that group's league refresh runs (spinner, no second press). */
+    /** True while that group's league refresh runs (header spinner). */
     isLeagueRefreshing: (groupId: string) => boolean;
     // Pass-through for CanvasCard rendering
     renderDraftCard: (draft: CanvasDraft) => JSX.Element;
@@ -75,8 +58,6 @@ type SeriesGroupContainerProps = {
 };
 
 export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
-    const navigate = useNavigate();
-
     // The order the games actually paint in — the flexbox below follows DOM
     // order. This was a fourth verbatim copy of the same comparator; the panel's
     // copy had drifted to `seriesIndex ?? 0`, which sorts an index-less game
@@ -122,22 +103,6 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
         return type.charAt(0).toUpperCase() + type.slice(1);
     });
 
-    const supportsLiveSeries = createMemo(
-        () => props.group.versus_draft_id && props.group.metadata.origin !== "manual"
-    );
-    // "Scout this team" — prefill /scout from the linked Team entities' rosters.
-    // Null (no rostered team linked) hides the button entirely. Keyed on
-    // non-empty roster count so the sole rostered team scouts single-team.
-    const scoutLink = createMemo(() =>
-        buildScoutLink(props.group.Team1 ?? null, props.group.Team2 ?? null)
-    );
-    const scoutLabel = createMemo(() => {
-        const t1Rostered = (props.group.Team1?.TeamPlayers?.length ?? 0) > 0;
-        const t2Rostered = (props.group.Team2?.TeamPlayers?.length ?? 0) > 0;
-        if (t1Rostered && t2Rostered) return "Scout matchup";
-        const name = t1Rostered ? props.group.Team1?.name : props.group.Team2?.name;
-        return `Scout ${name ?? "team"}`;
-    });
     const teamOneName = () => props.group.metadata.blueTeamName ?? "Team 1";
     const teamTwoName = () => props.group.metadata.redTeamName ?? "Team 2";
     const teamNameForTeam = (team: 1 | 2) => (team === 1 ? teamOneName() : teamTwoName());
@@ -253,20 +218,6 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                         {props.group.name}
                     </span>
 
-                    {/* Navigate to Series Overview */}
-                    <Show when={supportsLiveSeries()}>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                navigate(`/versus/${props.group.versus_draft_id}`);
-                            }}
-                            class="rounded p-1 text-darius-ember transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                            title="Go to series overview"
-                        >
-                            <ExternalLink size={16} />
-                        </button>
-                    </Show>
-
                     {/* Team Score */}
                     <div class="flex items-center gap-2 text-sm">
                         <span class="text-darius-purple-bright">
@@ -284,20 +235,14 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                       Sent from the league (S3 D7): one truncating chip on the
                       header's single row. A second row would make the frame
                       taller than getSeriesGroupDimensions says, and a bulk-sent
-                      column (rowStepFor) would overlap.
+                      column (rowStepFor) would overlap. Information only: the
+                      link is "Open on esclub" on the toolbar.
                     */}
                     <Show when={leagueImport()}>
                         {(imported) => (
-                            <a
-                                href={imported().esclubUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onMouseDown={(e) => e.stopPropagation()}
-                                class="min-w-0 max-w-[18rem] shrink truncate rounded border border-darius-purple-bright/40 bg-darius-purple/20 px-2 py-0.5 text-xs text-darius-purple-bright transition-colors hover:bg-darius-purple/35 hover:text-darius-text-primary"
-                                title="Open this series on esclub"
-                            >
+                            <span class="min-w-0 max-w-[18rem] shrink truncate rounded border border-darius-purple-bright/40 bg-darius-purple/20 px-2 py-0.5 text-xs text-darius-purple-bright">
                                 {importedHeaderLabel(imported())}
-                            </a>
+                            </span>
                         )}
                     </Show>
                 </div>
@@ -345,67 +290,16 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                         </span>
                     </Show>
 
-                    {/* Scout this team / matchup — read-only, so not canEdit-gated */}
-                    <Show when={scoutLink()}>
-                        {(link) => (
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    navigate(scoutLinkPath(link()));
-                                }}
-                                class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                                title={scoutLabel()}
-                            >
-                                <Crosshair size={16} />
-                            </button>
-                        )}
-                    </Show>
-
-                    {/* Settings + Delete Buttons */}
-                    <Show when={props.canEdit()}>
-                        <Show when={leagueImport()}>
-                            {(imported) => (
-                                <button
-                                    type="button"
-                                    disabled={isRefreshing()}
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        props.onRefreshFromLeague(props.group.id);
-                                    }}
-                                    class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary disabled:cursor-wait disabled:opacity-70"
-                                    title={refreshButtonTitle(imported(), isRefreshing())}
-                                    aria-label={refreshButtonTitle(
-                                        imported(),
-                                        isRefreshing()
-                                    )}
-                                >
-                                    <RefreshCw
-                                        size={16}
-                                        class={isRefreshing() ? "animate-spin" : ""}
-                                    />
-                                </button>
-                            )}
-                        </Show>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                props.onEditDisabledChampions(props.group.id);
-                            }}
-                            class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                            title="Disabled champions"
-                        >
-                            <Settings size={16} />
-                        </button>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                props.onDeleteGroup(props.group.id);
-                            }}
-                            class="rounded p-1 text-darius-text-secondary transition-colors hover:bg-darius-card-hover hover:text-darius-crimson"
-                            title="Remove series from canvas"
-                        >
-                            <Trash2 size={16} />
-                        </button>
+                    {/* The header is information only (Rourke, 2026-12-13): Edit,
+                        View series, Scout, Open on esclub, Refresh and Remove
+                        live on the selection toolbar; only a running league
+                        refresh shows here. */}
+                    <Show when={isRefreshing()}>
+                        <RefreshCw
+                            size={16}
+                            class="animate-spin text-darius-purple-bright"
+                            aria-label="Refreshing from league"
+                        />
                     </Show>
                 </div>
             </div>
