@@ -1,5 +1,6 @@
 import { Component, For, Show } from "solid-js";
-import { Pin } from "lucide-solid";
+import { Crown, Pin } from "lucide-solid";
+import { FIRST_PICK_GOLD } from "./CanvasSlot";
 import { resolveChampion } from "../utils/constants";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 import type { SearchRowModel } from "../utils/searchRowModel";
@@ -107,6 +108,16 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
         </div>
     );
 
+    // The cards' winner mark (lucide Crown, ember), after the winner's name.
+    const crown = () => (
+        <Crown
+            size={12}
+            data-winner-mark="row"
+            aria-label="Won"
+            class="shrink-0 text-darius-ember"
+        />
+    );
+
     const pickSide = (base: number, side: "blue" | "red") => (
         <div class="flex justify-between gap-1.5">
             <For
@@ -114,13 +125,23 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                     props.row.firstPick === side ? FIRST_PICK_GROUPS : SECOND_PICK_GROUPS
                 }
             >
-                {(group) => {
+                {(group, groupIndex) => {
+                    // A series game's first pick gets the cards' gold underline:
+                    // the first-pick side's opening group holds just that pick.
+                    const firstPickMark = () =>
+                        props.row.isSeriesGame &&
+                        props.row.firstPick === side &&
+                        groupIndex() === 0;
                     return (
                         <div
                             class="flex min-w-0 basis-0 gap-0.5 border-b-2 pb-1"
+                            data-first-pick={firstPickMark() ? "" : undefined}
                             style={{
                                 "flex-grow": String(group.length),
-                                "max-width": groupMaxWidth(group.length)
+                                "max-width": groupMaxWidth(group.length),
+                                ...(firstPickMark()
+                                    ? { "border-bottom-color": FIRST_PICK_GOLD }
+                                    : {})
                             }}
                             classList={{
                                 "border-sky-400/50": side === "blue",
@@ -170,22 +191,14 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                         />
                     )}
                 </Show>
-                <Show when={props.row.outcome}>
-                    {(outcome) => (
-                        <span
-                            class="font-bold"
-                            classList={{
-                                "text-emerald-400": outcome() === "win",
-                                "text-darius-crimson": outcome() === "loss",
-                                "text-darius-text-secondary": outcome() === "noResult"
-                            }}
-                        >
-                            {outcome() === "win" ? "W" : outcome() === "loss" ? "L" : "–"}
-                        </span>
-                    )}
-                </Show>
-                <span class="min-w-0 truncate font-semibold text-darius-text-primary">
-                    {props.row.leftTeam ?? "—"} vs {props.row.rightTeam ?? "—"}
+                <span class="flex min-w-0 items-center gap-1 font-semibold text-darius-text-primary">
+                    <span class="truncate">{props.row.leftTeam ?? "—"}</span>
+                    <Show when={props.row.winner === "left"}>{crown()}</Show>
+                    <span class="shrink-0 font-normal text-darius-text-secondary">
+                        vs
+                    </span>
+                    <span class="truncate">{props.row.rightTeam ?? "—"}</span>
+                    <Show when={props.row.winner === "right"}>{crown()}</Show>
                 </span>
                 <Show when={props.row.inProgress}>
                     <span class="shrink-0 text-darius-ember">in progress</span>

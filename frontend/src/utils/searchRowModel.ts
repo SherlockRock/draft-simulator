@@ -2,15 +2,15 @@ import type { CanvasDraft, CanvasGroup } from "./schemas";
 import {
     isDraftInProgress,
     type DraftMatch,
-    type MatchOutcome,
     type SlotPhase,
     type SlotSide
 } from "./canvasSearch";
+import { winnerColumn } from "./seriesResult";
 import { resolveTeamNames } from "./teamNames";
 
 /**
  * Everything one result row renders (design decision 4: the complete draft —
- * all 20 slots, picks and bans, plus teams, W/L + side, label, date). Plain
+ * all 20 slots, picks and bans, plus teams, winner + side, label, date). Plain
  * serializable data so the panel's store can reconcile it keyed by draftId.
  */
 export type SearchRowModel = {
@@ -30,7 +30,13 @@ export type SearchRowModel = {
     date: string | null;
     /** Which of the two `date` is; null with no date. */
     dateKind: "played" | "added" | null;
-    outcome: MatchOutcome | null;
+    /**
+     * A series game: the only cards that mark the first pick (gold underline)
+     * and the winner (crown), so the rows match them.
+     */
+    isSeriesGame: boolean;
+    /** The winner's column (left = blue), series games only; else null. */
+    winner: "left" | "right" | null;
     /** Side the searched team played (R2's side marker); null without a team filter. */
     teamSide: SlotSide | null;
     /** Side that picked first this game (blue when unset); drives the pick-order underlines. */
@@ -47,6 +53,7 @@ export const buildSearchRowModel = (
     const matchedSlots: Record<number, SlotPhase> = {};
     for (const slot of match?.slots ?? []) matchedSlots[slot.index] = slot.phase;
     const playedAt = canvasDraft.Draft.playedAt ?? null;
+    const isSeriesGame = group?.type === "series";
     const addedAt = canvasDraft.Draft.createdAt ?? canvasDraft.createdAt ?? null;
     return {
         draftId: canvasDraft.Draft.id,
@@ -57,7 +64,8 @@ export const buildSearchRowModel = (
         label: canvasDraft.Draft.name,
         date: playedAt ?? addedAt,
         dateKind: playedAt ? "played" : addedAt ? "added" : null,
-        outcome: match?.outcome ?? null,
+        isSeriesGame,
+        winner: isSeriesGame ? winnerColumn(canvasDraft.Draft.winner) : null,
         teamSide: match?.teamSide ?? null,
         firstPick: canvasDraft.Draft.firstPick ?? "blue",
         inProgress: match?.inProgress ?? isDraftInProgress(canvasDraft)
