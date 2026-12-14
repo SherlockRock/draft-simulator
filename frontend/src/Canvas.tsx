@@ -8779,7 +8779,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         // rather than every frame, and a pan never does.
                         "--cz": String(zoomedOutCz()),
                         "--zo-name": `${zoomedOutTuning.nameMinPx}px`,
-                        "--zo-scale": String(zoomedOutTuning.maxHeaderScale)
+                        "--zo-scale": String(zoomedOutTuning.maxHeaderScale),
+                        "--zo-group": `${zoomedOutTuning.groupNameMinPx}px`
                     }}
                 >
                     <RemoteSelectionOverlay

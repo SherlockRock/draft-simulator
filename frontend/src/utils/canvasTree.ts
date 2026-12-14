@@ -406,7 +406,16 @@ export const insetOf = (
     if (node.kind === "card" || node.kind === "annotation") {
         return GROUP_BORDER_WIDTH;
     }
-    if (node.group.type === "series") {
+    return groupInsetPx(node.group);
+};
+
+/**
+ * A group's `insetOf`: what its layout reserves above its first child. The
+ * zoomed-out name band (ZoomedOutGroupBand) covers exactly this, less the
+ * border, so it never reaches a card and never needs space outside the box.
+ */
+export const groupInsetPx = (group: CanvasGroup): number => {
+    if (group.type === "series") {
         return (
             GROUP_BORDER_WIDTH +
             SERIES_HEADER_HEIGHT +
@@ -414,7 +423,7 @@ export const insetOf = (
             SERIES_GAME_CONTROLS_HEIGHT
         );
     }
-    if (isGridGroup(node.group)) {
+    if (isGridGroup(group)) {
         return GROUP_BORDER_WIDTH + GRID_HEADER_HEIGHT + GRID_PADDING;
     }
     return GROUP_BORDER_WIDTH + GRID_HEADER_HEIGHT;

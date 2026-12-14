@@ -20,6 +20,7 @@ import {
 } from "../utils/leagueImport";
 import { CanvasDraft, CanvasGroup, AnchorType } from "../utils/schemas";
 import {
+    GROUP_BORDER_WIDTH,
     getSeriesGroupDimensions,
     SERIES_CARD_GAP,
     SERIES_HEADER_HEIGHT,
@@ -29,7 +30,12 @@ import {
 import { sortedSeriesDrafts } from "../utils/canvasWorldPosition";
 import { GroupAnchorPoints } from "./CustomGroupContainer";
 import { GameTypeChip } from "./GameTypeChip";
-import { ZoomedOutGroupName } from "./ZoomedOutGroupName";
+import {
+    ZoomedOutBandDetail,
+    ZoomedOutBandName,
+    ZoomedOutGroupBand
+} from "./ZoomedOutGroupBand";
+import { groupInsetPx } from "../utils/canvasTree";
 import type { CardLayout } from "../utils/canvasCardLayout";
 import { scaledStrokePx } from "../utils/viewport";
 
@@ -38,7 +44,7 @@ type SeriesGroupContainerProps = {
     group: CanvasGroup;
     drafts: CanvasDraft[];
     zoom: Accessor<number>;
-    /** Zoomed out: show the name above the box (utils/zoomedOutNames.ts). */
+    /** Zoomed out: a name band replaces the header + panels (utils/zoomedOutNames.ts). */
     zoomedOutName?: Accessor<boolean>;
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
@@ -76,6 +82,8 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
     // copy had drifted to `seriesIndex ?? 0`, which sorts an index-less game
     // first here and last everywhere else.
     const sortedDrafts = createMemo(() => sortedSeriesDrafts(props.drafts));
+
+    const zoomedOut = () => props.zoomedOutName?.() ?? false;
 
     const groupDimensions = createMemo(() =>
         getSeriesGroupDimensions(props.drafts.length, props.cardLayout())
@@ -200,29 +208,40 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                     : undefined
             }}
         >
-            <Show when={props.zoomedOutName?.()}>
-                <ZoomedOutGroupName
-                    name={props.group.name}
-                    detail={
-                        <span class="shrink-0 text-[0.75em] font-semibold">
-                            <span class="text-darius-purple-bright">
-                                {props.group.metadata.blueTeamName ?? "Team 1"}
-                            </span>
-                            <span class="text-darius-text-primary">
-                                {" "}
-                                {teamScore().blue}–{teamScore().red}{" "}
-                            </span>
-                            <span class="text-darius-crimson">
-                                {props.group.metadata.redTeamName ?? "Team 2"}
-                            </span>
-                        </span>
-                    }
+            {/* Zoomed out, one band covers the header AND the per-game panels:
+                the whole strip above the cards, which is unreadable there
+                anyway. Both stay mounted but `invisible` underneath. */}
+            <Show when={zoomedOut()}>
+                <ZoomedOutGroupBand
+                    bandPx={groupInsetPx(props.group) - GROUP_BORDER_WIDTH}
+                    widthPx={groupDimensions().width}
                     onMouseDown={(e) => props.onGroupMouseDown(props.group.id, e)}
-                />
+                >
+                    <ZoomedOutBandName>{props.group.name}</ZoomedOutBandName>
+                    <ZoomedOutBandDetail class="font-semibold text-darius-purple-bright">
+                        {props.group.metadata.blueTeamName ?? "Team 1"}
+                    </ZoomedOutBandDetail>
+                    <span class="shrink-0 text-[0.75em] font-bold text-darius-text-primary">
+                        {teamScore().blue}–{teamScore().red}
+                    </span>
+                    <ZoomedOutBandDetail class="font-semibold text-darius-crimson">
+                        {props.group.metadata.redTeamName ?? "Team 2"}
+                    </ZoomedOutBandDetail>
+                    <ZoomedOutBandDetail
+                        class={
+                            isCompleted()
+                                ? "text-darius-purple-bright"
+                                : "text-darius-ember"
+                        }
+                    >
+                        {isCompleted() ? "✓ Completed" : "● In progress"}
+                    </ZoomedOutBandDetail>
+                </ZoomedOutGroupBand>
             </Show>
             {/* Header */}
             <div
                 class="flex items-center justify-between overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-bg/70 px-4"
+                classList={{ invisible: zoomedOut() }}
                 style={{
                     height: `${SERIES_HEADER_HEIGHT}px`,
                     cursor: props.canEdit() ? "move" : "default"
@@ -507,6 +526,7 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                             <div class="flex flex-col gap-2">
                                 <div
                                     class="flex items-stretch gap-1.5"
+                                    classList={{ invisible: zoomedOut() }}
                                     onMouseDown={(e) => e.stopPropagation()}
                                 >
                                     {panel(1)}

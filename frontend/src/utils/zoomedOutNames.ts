@@ -5,7 +5,7 @@
  * Everything switches with the card LOD, the same frame the picks swap to the
  * mosaic, so there is one change rather than two (Rourke, 2026-12-12). Team
  * names are dropped from the zoomed-out card (his call); series groups still
- * show teams and score in their name above the box.
+ * show teams and score in their name band.
  *
  * Each card gets a name-only header over its own header (Rourke picked it
  * over a "thirds" face that re-laid the mosaic, 2026-12-12). Its text never
@@ -13,7 +13,12 @@
  * card's own header height; past the cap it shrinks with the card and a long
  * name ends in "…". The picks' mosaic is untouched.
  *
- * Group and series names sit just above the group box at a constant screen size.
+ * Groups, series and pools do the same thing in their own space: a name band
+ * covers the header (for a series, the header AND the per-game panels: the
+ * whole strip the layout reserves above the cards) instead of sitting above
+ * the box (Rourke, 2026-12-13; audit 2026-12-13-canvas-zoomed-out-scaling-audit).
+ * Same rule as the card: constant on screen until the band is full, then it
+ * shrinks with the box. Nothing is ever drawn outside the box.
  *
  * The text sizing is pure CSS on `--cz` (the quantised zoom) and the tuning
  * variables, written once on the world layer — see `zoomedOutCssZoom`.
@@ -32,12 +37,31 @@ export type ZoomedOutCardMode = "name" | null;
 export type ZoomedOutTuning = {
     nameMinPx: number;
     maxHeaderScale: number;
+    /** A group's / series' / pool's name, on screen (Rourke: 14, a step above cards). */
+    groupNameMinPx: number;
 };
 export const DEFAULT_ZOOMED_OUT_TUNING: ZoomedOutTuning = {
     nameMinPx: 12,
-    maxHeaderScale: 1
+    maxHeaderScale: 1,
+    groupNameMinPx: 14
 };
-export const GROUP_NAME_MIN_PX = 14;
+
+/** A band holds one line: ~1.25em of text plus breathing room. */
+export const BAND_LINE_EM = 1.6;
+/** Like the card header's 0.11: ~9 glyphs always fit the box's width. */
+const BAND_WIDTH_FONT_RATIO = 0.11;
+
+/**
+ * The font of a name band `bandPx` tall in a box `widthPx` wide, as CSS: the
+ * smallest of `--zo-group` on screen, what one line of the band holds, and
+ * what the width holds. Pure CSS on `--cz`, so a zoom step runs no Solid code.
+ */
+export const zoomedOutBandFont = (bandPx: number, widthPx: number): string => {
+    const byHeight = round2(bandPx / BAND_LINE_EM);
+    const byWidth = round2(widthPx * BAND_WIDTH_FONT_RATIO);
+    return `min(calc(var(--zo-group, 14px) / var(--cz, 1)), ${byHeight}px, ${byWidth}px)`;
+};
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * The "name" overlay is ~2.05em tall (one name line plus padding), so its font

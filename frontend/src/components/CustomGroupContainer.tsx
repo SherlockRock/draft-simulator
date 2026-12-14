@@ -26,9 +26,14 @@ import {
 } from "../utils/gridLayout";
 import { hintRowOffsets, rowMetricsAt } from "../utils/gridRows";
 import { containerContentsLabel, isContainerEmpty } from "../utils/containerContents";
-import { cardWidth } from "../utils/helpers";
+import { GROUP_BORDER_WIDTH, cardWidth } from "../utils/helpers";
+import { groupInsetPx } from "../utils/canvasTree";
 import type { CardLayout } from "../utils/canvasCardLayout";
-import { ZoomedOutGroupName } from "./ZoomedOutGroupName";
+import {
+    ZoomedOutBandDetail,
+    ZoomedOutBandName,
+    ZoomedOutGroupBand
+} from "./ZoomedOutGroupBand";
 
 type CustomGroupContainerProps = {
     isSelected?: () => boolean;
@@ -43,7 +48,7 @@ type CustomGroupContainerProps = {
     /** Direct child notes, counted independently of Cards and nested Groups. */
     childAnnotationCount: number;
     zoom: Accessor<number>;
-    /** Zoomed out: show the name above the box (utils/zoomedOutNames.ts). */
+    /** Zoomed out: a name band replaces the header (utils/zoomedOutNames.ts). */
     zoomedOutName?: Accessor<boolean>;
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
@@ -114,6 +119,7 @@ export const CustomGroupContainer = (props: CustomGroupContainerProps) => {
         }
     });
 
+    const showBand = () => (props.zoomedOutName?.() ?? false) && !isEditing();
     const groupWidth = () => localWidth() ?? props.group.width ?? DEFAULT_GROUP_WIDTH;
     const groupHeight = () => localHeight() ?? props.group.height ?? DEFAULT_GROUP_HEIGHT;
 
@@ -319,27 +325,25 @@ export const CustomGroupContainer = (props: CustomGroupContainerProps) => {
                 ...highlightOutline()
             }}
         >
-            <Show when={props.zoomedOutName?.()}>
-                <ZoomedOutGroupName
-                    name={props.group.name}
-                    detail={
-                        <span class="shrink-0 text-[0.75em] text-darius-text-secondary">
-                            {containerContentsLabel(contents())}
-                        </span>
-                    }
-                    // Clear the grid's column labels, which sit just above the box.
-                    liftPx={
-                        isGrid() &&
-                        (props.group.metadata.colLabels ?? []).some((l) => l.trim())
-                            ? 24
-                            : 0
-                    }
+            {/* Zoomed out, a band replaces the header: the header plus, for a
+                grid, its top padding (all the layout reserves above row 0).
+                A rename in progress keeps the real header. */}
+            <Show when={showBand()}>
+                <ZoomedOutGroupBand
+                    bandPx={groupInsetPx(props.group) - GROUP_BORDER_WIDTH}
+                    widthPx={groupWidth()}
                     onMouseDown={(e) => props.onGroupMouseDown(props.group.id, e)}
-                />
+                >
+                    <ZoomedOutBandName>{props.group.name}</ZoomedOutBandName>
+                    <ZoomedOutBandDetail class="text-darius-text-secondary">
+                        {containerContentsLabel(contents())}
+                    </ZoomedOutBandDetail>
+                </ZoomedOutGroupBand>
             </Show>
             {/* Header */}
             <div
                 class="flex items-center justify-between rounded-t-xl border-b border-darius-border/80 bg-darius-bg/70 px-3"
+                classList={{ invisible: showBand() }}
                 style={{
                     height: `${HEADER_HEIGHT}px`,
                     cursor: props.canEdit() ? "move" : "default"
@@ -424,8 +428,9 @@ export const CustomGroupContainer = (props: CustomGroupContainerProps) => {
                 </div>
             </Show>
 
-            {/* Row / column labels rendered just outside the container edges */}
-            <Show when={isGrid()}>
+            {/* Row / column labels rendered just outside the container edges.
+                Hidden zoomed out: at ~3px on screen they are only noise. */}
+            <Show when={isGrid() && !props.zoomedOutName?.()}>
                 <For each={props.group.metadata.colLabels ?? []}>
                     {(label, i) => (
                         <Show when={label.trim().length > 0}>
@@ -571,7 +576,9 @@ export const GroupAnchorPoints = (props: {
         }`;
 
     return (
-        <div class="pointer-events-none absolute inset-0">
+        // z-20: above the zoomed-out name band (z-10), which would otherwise
+        // cover the top anchor's lower half.
+        <div class="pointer-events-none absolute inset-0 z-20">
             {/* Top */}
             <div
                 class={anchorClass("top")}
