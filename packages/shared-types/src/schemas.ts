@@ -1467,13 +1467,18 @@ export const SelectionPresenceEventSchema = SelectionPresenceSchema.omit({
   userId: z.string().min(1),
 });
 
-// Which champion input a coach has open. Discriminated so pool role pickers
-// can join later without a schema break. A draft has 20 slots (0–19).
+// Which champion input a coach has open: a draft slot's picker (a draft has
+// 20 slots, 0–19) or a pool card's per-role "+" picker.
 export const InputFocusTargetSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("draftSlot"),
     draftId: z.string().min(1),
     pickIndex: z.number().int().min(0).max(19),
+  }),
+  z.object({
+    kind: z.literal("poolRole"),
+    placementId: z.string().min(1),
+    role: RoleSchema,
   }),
 ]);
 

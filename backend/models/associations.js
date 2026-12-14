@@ -21,8 +21,10 @@ const LeagueGame = require("./LeagueGame");
 const LeaguePlayerName = require("./LeaguePlayerName");
 
 const setupAssociations = () => {
-  User.hasMany(UserToken);
-  UserToken.belongsTo(User);
+  // The baseline migration creates UserTokens.user_id; without an explicit
+  // foreignKey Sequelize would use "UserId", which only sync()-built DBs have.
+  User.hasMany(UserToken, { foreignKey: "user_id" });
+  UserToken.belongsTo(User, { foreignKey: "user_id" });
 
   User.hasMany(Draft, { foreignKey: "owner_id" });
   Draft.belongsTo(User, { as: "owner", foreignKey: "owner_id" });

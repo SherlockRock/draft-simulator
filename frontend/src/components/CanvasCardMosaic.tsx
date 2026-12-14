@@ -1,7 +1,7 @@
 import { Component, For, Show, createMemo } from "solid-js";
 import { resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
-import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
+import type { RemoteFocus } from "../hooks/useInputFocusPresence";
 import { FIRST_PICK_GOLD } from "./CanvasSlot";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 
@@ -34,7 +34,7 @@ type CanvasCardMosaicProps = {
     picks: string[];
     searchSlotPhase?: (pickIndex: number) => SlotPhase | null;
     isPickerTarget: (pickIndex: number) => boolean;
-    remoteFocus?: (pickIndex: number) => RemoteSlotFocus | null;
+    remoteFocus?: (pickIndex: number) => RemoteFocus | null;
     /** Series games: the first-pick slot index, marked with a gold underline. */
     firstPickSlot?: number | null;
 };
@@ -55,7 +55,7 @@ const MosaicTile: Component<{
     pick: string;
     phase: SlotPhase | null;
     isPickerTarget: boolean;
-    remoteFocus: RemoteSlotFocus | null;
+    remoteFocus: RemoteFocus | null;
     dim: boolean;
     firstPick: boolean;
 }> = (props) => {

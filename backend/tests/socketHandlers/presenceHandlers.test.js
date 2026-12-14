@@ -268,9 +268,23 @@ describe("inputFocusPresence", () => {
     }
   });
 
+  it("relays a pool role picker focus", async () => {
+    const { handlers, roomEmit, store } = await joined();
+    const poolTarget = { kind: "poolRole", placementId: "p-1", role: "mid" };
+    await handlers.get("inputFocusPresence")({ canvasId: "c-1", target: poolTarget });
+    expect(roomEmit).toHaveBeenCalledExactlyOnceWith("inputFocusPresence", {
+      ...event,
+      target: poolTarget,
+    });
+    expect(store.inputFocusesSnapshot("c-1")).toEqual([{ userId: "u-alice", target: poolTarget }]);
+  });
+
   it.each([
     ["missing", undefined],
-    ["unknown kind", { kind: "poolRole", draftId: "d-1", pickIndex: 0 }],
+    ["unknown kind", { kind: "note", draftId: "d-1", pickIndex: 0 }],
+    ["poolRole with slot fields", { kind: "poolRole", draftId: "d-1", pickIndex: 0 }],
+    ["poolRole with an unknown role", { kind: "poolRole", placementId: "p-1", role: "bot" }],
+    ["poolRole with empty placementId", { kind: "poolRole", placementId: "", role: "mid" }],
     ["empty draftId", { ...target, draftId: "" }],
     ["negative index", { ...target, pickIndex: -1 }],
     ["index 20", { ...target, pickIndex: 20 }],

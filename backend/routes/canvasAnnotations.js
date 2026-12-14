@@ -5,6 +5,10 @@ const { protect } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
 const { assertCanvasAccess } = require("../services/canvasMutations");
 const {
+  CanvasItemDeleteError,
+  removeAnnotationFromCanvas,
+} = require("../services/canvasItemDeletes");
+const {
   respondCanvasMutationError,
 } = require("../middleware/canvasMutationErrors");
 const {
@@ -154,50 +158,15 @@ router.delete("/:canvasId/annotations/:annotationId", protect, async (req, res) 
     const { canvasId, annotationId } = req.params;
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    const annotation = await CanvasAnnotation.findOne({
-      where: { id: annotationId, canvas_id: canvasId },
-    });
-    if (!annotation) {
-      return res.status(404).json({ error: "Annotation not found" });
-    }
-
-    // Trim endpoints pointing at this note, from one pre-write snapshot, and
-    // destroy any connection left with an empty side — the same rule the draft
-    // delete applies (canvas.js:1297). Before annotations could be endpoints
-    // this route correctly did nothing here.
-    const allConnections = await CanvasConnection.findAll({
-      where: { canvas_id: canvasId },
-    });
-    for (const connection of allConnections) {
-      const isThisNote = (endpoint) =>
-        endpoint.type === "annotation" && endpoint.annotation_id === annotationId;
-      const filteredSources = (connection.source_draft_ids || []).filter(
-        (source) => !isThisNote(source),
-      );
-      const filteredTargets = (connection.target_draft_ids || []).filter(
-        (target) => !isThisNote(target),
-      );
-
-      if (filteredSources.length === 0 || filteredTargets.length === 0) {
-        await connection.destroy();
-      } else if (
-        filteredSources.length !== connection.source_draft_ids.length ||
-        filteredTargets.length !== connection.target_draft_ids.length
-      ) {
-        connection.source_draft_ids = filteredSources;
-        connection.target_draft_ids = filteredTargets;
-        connection.changed("source_draft_ids", true);
-        connection.changed("target_draft_ids", true);
-        await connection.save();
-      }
-    }
-
-    await annotation.destroy();
+    await removeAnnotationFromCanvas({ canvasId, annotationId });
     await touchCanvasTimestamp(canvasId);
     const snapshot = await buildCanvasSnapshot(canvasId);
     res.status(200).json({ success: true, message: "Annotation deleted" });
     socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
+    if (error instanceof CanvasItemDeleteError) {
+      return res.status(error.status).json(error.body);
+    }
     if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
     console.error("Failed to delete annotation:", error);
     res.status(500).json({ error: "Failed to delete annotation" });

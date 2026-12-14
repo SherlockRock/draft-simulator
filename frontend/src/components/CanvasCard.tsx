@@ -14,7 +14,7 @@ import { AnchorPoints } from "./AnchorPoints";
 import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
 import { CanvasSlot, type SlotDisplayMode } from "./CanvasSlot";
 import { PickerTarget } from "./CanvasChampionPicker";
-import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
+import type { RemoteFocus } from "../hooks/useInputFocusPresence";
 import { CUSTOM_GROUP_HEADER_HEIGHT } from "./CustomGroupContainer";
 import {
     CardLayout,
@@ -57,7 +57,7 @@ type CanvasCardProps = {
     sourceAnchor: () => { type: AnchorType } | null;
     pickerTarget: () => PickerTarget | null;
     /** Co-coach champion-input focus on this card's slots (presence). */
-    remoteSlotFocus?: (draftId: string, pickIndex: number) => RemoteSlotFocus | null;
+    remoteSlotFocus?: (draftId: string, pickIndex: number) => RemoteFocus | null;
     onSlotOpen: (draftId: string, pickIndex: number) => void;
     canEdit: () => boolean;
     isGrouped?: boolean;
@@ -434,6 +434,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
             isPickerTarget={isSlotTargeted(pickIndex)}
             remoteFocus={slotRemoteFocus(pickIndex)}
             remoteFocusTagScale={remoteFocusTagScale()}
+            strokePx={scaledStrokePx(2, props.zoom())}
             firstPick={pickIndex === firstPickSlot()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}

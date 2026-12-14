@@ -46,6 +46,7 @@ import {
     createCanvasPool,
     updateCanvasPool,
     deleteCanvasPool,
+    bulkDeleteCanvasItems,
     refreshEsclubSeries,
     fetchEsclubSync,
     applyLeagueRefresh
@@ -4350,9 +4351,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         users: presenceUsers,
         worldRectOf: canvasSelection.worldRectOf
     });
-    // Co-coach champion-input focus: publishes which slot our picker is open
-    // on, and resolves co-coaches' open slots for the cards to ring.
-    const { slotFocusOf } = useInputFocusPresence({
+    // Co-coach champion-input focus: publishes which slot or pool role our
+    // picker is open on, and resolves co-coaches' open ones for cards to ring.
+    const { slotFocusOf, poolRoleFocusOf } = useInputFocusPresence({
         canvasId,
         socket: socketAccessor,
         connected: () => connectionStatus() === "connected",
@@ -4360,11 +4361,18 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         isLocalMode,
         target: () => {
             const target = pickerTarget();
-            return target
+            if (target)
+                return {
+                    kind: "draftSlot",
+                    draftId: target.draftId,
+                    pickIndex: target.pickIndex
+                };
+            const poolTarget = poolPickerTarget();
+            return poolTarget
                 ? {
-                      kind: "draftSlot",
-                      draftId: target.draftId,
-                      pickIndex: target.pickIndex
+                      kind: "poolRole",
+                      placementId: poolTarget.placementId,
+                      role: poolTarget.role
                   }
                 : null;
         },
@@ -7902,32 +7910,20 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             for (const id of plan.pools) attempt(() => localDeletePool(id));
             refreshFromLocal();
         } else {
-            const id = canvasId();
-            // Groups first, one at a time: each can promote or remove what the
-            // next one (or a loose item) refers to.
-            for (const groupId of plan.groups) {
-                await deleteCanvasGroup({
-                    canvasId: id,
-                    groupId,
-                    keepDrafts: keepContents
-                }).catch(() => failed++);
-            }
-            const rest: (() => Promise<unknown>)[] = [
-                ...plan.drafts.map(
-                    (draft) => () => deleteDraftFromCanvas({ canvas: id, draft })
-                ),
-                ...plan.annotations.map(
-                    (annotationId) => () =>
-                        deleteAnnotation({ canvasId: id, annotationId })
-                ),
-                ...plan.pools.map(
-                    (placementId) => () => deleteCanvasPool({ canvasId: id, placementId })
-                )
-            ];
-            for (let i = 0; i < rest.length; i += 4) {
-                await Promise.all(
-                    rest.slice(i, i + 4).map((run) => run().catch(() => failed++))
-                );
+            // One request, one canvasUpdate: per-item requests each broadcast
+            // a snapshot that briefly restored items not yet deleted.
+            try {
+                const result = await bulkDeleteCanvasItems({
+                    canvasId: canvasId(),
+                    groups: plan.groups,
+                    keepContents,
+                    drafts: plan.drafts,
+                    annotations: plan.annotations,
+                    pools: plan.pools
+                });
+                failed = result.failed.length;
+            } catch {
+                failed = total;
             }
             if (failed) void canvasContext.refetchCanvas();
         }
@@ -9318,6 +9314,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                 onCancelRename={() => setRenamingPoolId(null)}
                                 onMouseDown={onPoolMouseDown}
                                 onOpenRolePicker={openPoolPicker}
+                                remoteRoleFocus={(role) => poolRoleFocusOf(pool.id, role)}
                                 onOpenOverlay={() => setOverlayPlacement(pool)}
                                 onPortraitMouseDown={onPortraitMouseDown}
                                 dropPreview={() => {

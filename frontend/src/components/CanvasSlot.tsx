@@ -16,7 +16,8 @@ import { ROLE_LABELS } from "../utils/championRoles";
 import { X } from "lucide-solid";
 import { getSplashUrl, resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
-import type { RemoteSlotFocus } from "../hooks/useInputFocusPresence";
+import type { RemoteFocus } from "../hooks/useInputFocusPresence";
+import { RemoteFocusMarker } from "./RemoteFocusMarker";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 
 export type SlotDisplayMode = "full" | "compact" | "wide-art";
@@ -36,9 +37,15 @@ type CanvasSlotProps = {
     canEditLane?: boolean;
     onLaneChange?: (lane: Lane | null) => void;
     /** Co-coaches whose champion picker is open on this slot. */
-    remoteFocus?: RemoteSlotFocus | null;
+    remoteFocus?: RemoteFocus | null;
     /** World-space scale for the name tag, so it stays legible zoomed out. */
     remoteFocusTagScale?: number;
+    /**
+     * Line width in world px for the focus ring and the first-pick underline:
+     * scaledStrokePx(2, zoom), so neither thins below a visible screen width
+     * when zoomed out.
+     */
+    strokePx?: number;
     /** Series games: this slot is the game's first pick (gold underline). */
     firstPick?: boolean;
     onOpen: () => void;
@@ -51,13 +58,26 @@ export const FIRST_PICK_GOLD = "#F5B841";
 /**
  * A thin gold line along the bottom of the series game's first-pick slot: enough
  * to find the first pick while reading the picks, without changing the slot.
+ *
+ * While a co-coach's focus ring is on the slot, the line is drawn above the ring
+ * and lifted just clear of its inner edge (`liftPx` = the ring's width), so the
+ * first pick stays readable while someone is picking there. Its thickness is
+ * `heightPx` (the zoom-scaled stroke), so it doesn't vanish when zoomed out.
  */
-const FirstPickUnderline: Component = () => (
+const FirstPickUnderline: Component<{ heightPx: number; liftPx?: number }> = (props) => (
     <div
         data-first-pick-mark="slot"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-x-1.5 bottom-px z-[3] h-0.5 rounded-full"
-        style={{ "background-color": FIRST_PICK_GOLD }}
+        class="pointer-events-none absolute inset-x-1.5 rounded-full"
+        classList={{
+            "bottom-px z-[3]": props.liftPx === undefined,
+            "z-[7]": props.liftPx !== undefined
+        }}
+        style={{
+            "background-color": FIRST_PICK_GOLD,
+            height: `${props.heightPx}px`,
+            bottom: props.liftPx !== undefined ? `${props.liftPx + 1}px` : undefined
+        }}
     />
 );
 
@@ -78,49 +98,10 @@ const SlotTint: Component<{
     </Show>
 );
 
-// Presence-colour ring plus a name tag. Pointer-transparent and drawn over the
-// slot, so it never changes the slot's layout or swallows a click on it.
-const RemoteFocusMarker: Component<{
-    focus: RemoteSlotFocus;
-    side?: "team1" | "team2";
-    rounded: string;
-    tagScale: number;
-}> = (props) => {
-    const lead = () => props.focus.coaches[0];
-    const label = () =>
-        props.focus.coaches.length > 1
-            ? `${lead().name} +${props.focus.coaches.length - 1}`
-            : lead().name;
-    return (
-        <div
-            class={`pointer-events-none absolute -inset-[3px] z-[6] ${props.rounded}`}
-            style={{
-                "box-shadow": `0 0 0 2px ${lead().color}, 0 0 10px 1px ${lead().color}66`
-            }}
-            data-remote-focus={props.focus.coaches.map((c) => c.userId).join(" ")}
-        >
-            <div
-                class="absolute top-0 max-w-32 truncate whitespace-nowrap rounded-full px-1.5 text-[10px] font-semibold leading-4 text-darius-bg shadow"
-                classList={{
-                    "right-1": props.side !== "team2",
-                    "left-1": props.side === "team2"
-                }}
-                style={{
-                    "background-color": lead().color,
-                    transform: `translateY(-100%) scale(${props.tagScale})`,
-                    "transform-origin": props.side === "team2" ? "0 100%" : "100% 100%"
-                }}
-                title={`${props.focus.coaches.map((c) => c.name).join(", ")} picking here`}
-            >
-                {label()}
-            </div>
-        </div>
-    );
-};
-
 export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
     const isCompact = createMemo(() => props.displayMode === "compact");
     const isWideArt = createMemo(() => props.displayMode === "wide-art");
+    const underlineLift = () => (props.remoteFocus ? (props.strokePx ?? 2) : undefined);
 
     const [laneMenuOpen, setLaneMenuOpen] = createSignal(false);
     const [laneMenuPosition, setLaneMenuPosition] = createSignal({ left: 0, top: 0 });
@@ -251,7 +232,10 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
                                 <Show when={props.firstPick}>
-                                    <FirstPickUnderline />
+                                    <FirstPickUnderline
+                                        heightPx={props.strokePx ?? 2}
+                                        liftPx={underlineLift()}
+                                    />
                                 </Show>
                                 <div
                                     class="relative z-[3] flex min-w-0 flex-1 items-center gap-2"
@@ -353,7 +337,10 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
                                 <Show when={props.firstPick}>
-                                    <FirstPickUnderline />
+                                    <FirstPickUnderline
+                                        heightPx={props.strokePx ?? 2}
+                                        liftPx={underlineLift()}
+                                    />
                                 </Show>
                                 <div
                                     class="relative z-[3] flex w-full items-end px-3 py-2"
@@ -448,9 +435,11 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                 {(focus) => (
                     <RemoteFocusMarker
                         focus={focus()}
-                        side={props.side}
+                        tagSide={props.side === "team2" ? "right" : "left"}
+                        tagVisibleClass="hidden group-hover/lane-slot:block"
                         rounded={isWideArt() ? "rounded-xl" : "rounded-lg"}
                         tagScale={props.remoteFocusTagScale ?? 1}
+                        strokePx={props.strokePx ?? 2}
                     />
                 )}
             </Show>
