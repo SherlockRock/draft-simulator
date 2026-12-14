@@ -40,8 +40,12 @@ type CanvasSlotProps = {
     remoteFocus?: RemoteFocus | null;
     /** World-space scale for the name tag, so it stays legible zoomed out. */
     remoteFocusTagScale?: number;
-    /** The focus ring's width in world px (scaledStrokePx of the zoom). */
-    remoteFocusStrokePx?: number;
+    /**
+     * Line width in world px for the focus ring and the first-pick underline:
+     * scaledStrokePx(2, zoom), so neither thins below a visible screen width
+     * when zoomed out.
+     */
+    strokePx?: number;
     /** Series games: this slot is the game's first pick (gold underline). */
     firstPick?: boolean;
     onOpen: () => void;
@@ -57,19 +61,21 @@ export const FIRST_PICK_GOLD = "#F5B841";
  *
  * While a co-coach's focus ring is on the slot, the line is drawn above the ring
  * and lifted just clear of its inner edge (`liftPx` = the ring's width), so the
- * first pick stays readable while someone is picking there.
+ * first pick stays readable while someone is picking there. Its thickness is
+ * `heightPx` (the zoom-scaled stroke), so it doesn't vanish when zoomed out.
  */
-const FirstPickUnderline: Component<{ liftPx?: number }> = (props) => (
+const FirstPickUnderline: Component<{ heightPx: number; liftPx?: number }> = (props) => (
     <div
         data-first-pick-mark="slot"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-x-1.5 h-0.5 rounded-full"
+        class="pointer-events-none absolute inset-x-1.5 rounded-full"
         classList={{
             "bottom-px z-[3]": props.liftPx === undefined,
             "z-[7]": props.liftPx !== undefined
         }}
         style={{
             "background-color": FIRST_PICK_GOLD,
+            height: `${props.heightPx}px`,
             bottom: props.liftPx !== undefined ? `${props.liftPx + 1}px` : undefined
         }}
     />
@@ -95,8 +101,7 @@ const SlotTint: Component<{
 export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
     const isCompact = createMemo(() => props.displayMode === "compact");
     const isWideArt = createMemo(() => props.displayMode === "wide-art");
-    const underlineLift = () =>
-        props.remoteFocus ? (props.remoteFocusStrokePx ?? 2) : undefined;
+    const underlineLift = () => (props.remoteFocus ? (props.strokePx ?? 2) : undefined);
 
     const [laneMenuOpen, setLaneMenuOpen] = createSignal(false);
     const [laneMenuPosition, setLaneMenuPosition] = createSignal({ left: 0, top: 0 });
@@ -227,7 +232,10 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
                                 <Show when={props.firstPick}>
-                                    <FirstPickUnderline liftPx={underlineLift()} />
+                                    <FirstPickUnderline
+                                        heightPx={props.strokePx ?? 2}
+                                        liftPx={underlineLift()}
+                                    />
                                 </Show>
                                 <div
                                     class="relative z-[3] flex min-w-0 flex-1 items-center gap-2"
@@ -329,7 +337,10 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
                                 <Show when={props.firstPick}>
-                                    <FirstPickUnderline liftPx={underlineLift()} />
+                                    <FirstPickUnderline
+                                        heightPx={props.strokePx ?? 2}
+                                        liftPx={underlineLift()}
+                                    />
                                 </Show>
                                 <div
                                     class="relative z-[3] flex w-full items-end px-3 py-2"
@@ -428,7 +439,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                         tagVisibleClass="hidden group-hover/lane-slot:block"
                         rounded={isWideArt() ? "rounded-xl" : "rounded-lg"}
                         tagScale={props.remoteFocusTagScale ?? 1}
-                        strokePx={props.remoteFocusStrokePx ?? 2}
+                        strokePx={props.strokePx ?? 2}
                     />
                 )}
             </Show>

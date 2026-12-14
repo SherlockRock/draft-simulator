@@ -22,7 +22,7 @@ const renderSlot = (remoteFocus: RemoteFocus | null, strokePx?: number) =>
             isPickerTarget={false}
             firstPick
             remoteFocus={remoteFocus}
-            remoteFocusStrokePx={strokePx}
+            strokePx={strokePx}
             onOpen={() => {}}
             onClear={() => {}}
         />
@@ -36,6 +36,14 @@ describe("first-pick underline under a co-coach's focus ring", () => {
         )!;
         expect(mark.classList.contains("bottom-px")).toBe(true);
         expect(mark.style.bottom).toBe("");
+    });
+
+    it("thickens with the zoom-scaled stroke so it stays visible zoomed out", () => {
+        const { container } = renderSlot(null, 5);
+        const mark = container.querySelector<HTMLElement>(
+            '[data-first-pick-mark="slot"]'
+        )!;
+        expect(mark.style.height).toBe("5px");
     });
 
     it("draws above the ring, lifted clear of its width", () => {
