@@ -1,4 +1,11 @@
-import { createEffect, createMemo, onCleanup, untrack, type Accessor } from "solid-js";
+import {
+    createEffect,
+    createMemo,
+    createSignal,
+    onCleanup,
+    untrack,
+    type Accessor
+} from "solid-js";
 import type { Socket } from "socket.io-client";
 import type { InputFocusTarget, Role } from "@draft-sim/shared-types";
 import { presenceColor, type PresenceUser } from "../utils/presence";
@@ -18,6 +25,38 @@ export type RemoteFocus = {
 // into one packet, so a fast picker sends its resting slot, not every hop.
 const PUBLISH_DELAY_MS = 60;
 
+/** A picker left open in a hidden tab stops showing after this long. */
+export const HIDDEN_FOCUS_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * True once this tab has been hidden for HIDDEN_FOCUS_TIMEOUT_MS. A hidden tab
+ * stays connected, so without this a forgotten picker would ring forever. The
+ * ring comes back as soon as the tab is visible again with the picker still
+ * open (Rourke, 2026-12-13). Window blur is deliberately ignored: a coach on a
+ * second monitor is still watching.
+ */
+const useHiddenTooLong = (): Accessor<boolean> => {
+    const [hiddenTooLong, setHiddenTooLong] = createSignal(false);
+    if (typeof document === "undefined") return hiddenTooLong;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = () => {
+        clearTimeout(timer);
+        timer = undefined;
+        if (document.visibilityState === "hidden") {
+            timer = setTimeout(() => setHiddenTooLong(true), HIDDEN_FOCUS_TIMEOUT_MS);
+        } else {
+            setHiddenTooLong(false);
+        }
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    onCleanup(() => {
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", update);
+    });
+    return hiddenTooLong;
+};
+
 export const useInputFocusPresence = (deps: {
     canvasId: Accessor<string>;
     socket: Accessor<Socket | undefined>;
@@ -29,8 +68,9 @@ export const useInputFocusPresence = (deps: {
     remoteFocuses: Accessor<RemoteInputFocus[]>;
     users: Accessor<PresenceUser[]>;
 }) => {
+    const hiddenTooLong = useHiddenTooLong();
     const targetKey = createMemo(() => {
-        const target = deps.target();
+        const target = hiddenTooLong() ? null : deps.target();
         return target ? JSON.stringify(target) : "";
     });
 

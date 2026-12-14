@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal } from "solid-js";
 import type { Socket } from "socket.io-client";
 import type { InputFocusTarget } from "@draft-sim/shared-types";
-import { useInputFocusPresence } from "./useInputFocusPresence";
+import { HIDDEN_FOCUS_TIMEOUT_MS, useInputFocusPresence } from "./useInputFocusPresence";
 import type { RemoteInputFocus } from "../utils/remoteInputFocus";
 import { presenceColor } from "../utils/presence";
 
@@ -12,6 +12,15 @@ afterEach(() => {
     for (const dispose of disposers.splice(0)) dispose();
     vi.useRealTimers();
 });
+
+const setVisibility = (state: "visible" | "hidden") => {
+    Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => state
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+};
+afterEach(() => setVisibility("visible"));
 
 const poolRole = (role: "top" | "mid"): InputFocusTarget => ({
     kind: "poolRole",
@@ -160,5 +169,52 @@ describe("input focus presence", () => {
         expect(s.hook.poolRoleFocusOf("p-1", "top")?.coaches[0].name).toBe("Bob");
         expect(s.hook.poolRoleFocusOf("p-1", "mid")).toBeNull();
         expect(s.hook.slotFocusOf("p-1", 0)).toBeNull();
+    });
+    it("keeps the focus while hidden briefly, clears it after the timeout, restores on return", () => {
+        vi.useFakeTimers();
+        const s = setup();
+        s.setTarget(slot(3));
+        vi.advanceTimersByTime(60);
+        s.socket.emit.mockClear();
+
+        setVisibility("hidden");
+        vi.advanceTimersByTime(HIDDEN_FOCUS_TIMEOUT_MS - 1);
+        expect(s.socket.emit).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1 + 60);
+        expect(s.socket.emit).toHaveBeenCalledExactlyOnceWith("inputFocusPresence", {
+            canvasId: "canvas",
+            target: null
+        });
+
+        setVisibility("visible");
+        vi.advanceTimersByTime(60);
+        expect(s.socket.emit).toHaveBeenLastCalledWith("inputFocusPresence", {
+            canvasId: "canvas",
+            target: slot(3)
+        });
+    });
+
+    it("a short trip to another tab sends nothing", () => {
+        vi.useFakeTimers();
+        const s = setup();
+        s.setTarget(slot(3));
+        vi.advanceTimersByTime(60);
+        s.socket.emit.mockClear();
+        setVisibility("hidden");
+        vi.advanceTimersByTime(60_000);
+        setVisibility("visible");
+        vi.advanceTimersByTime(HIDDEN_FOCUS_TIMEOUT_MS);
+        expect(s.socket.emit).not.toHaveBeenCalled();
+    });
+
+    it("ignores window blur", () => {
+        vi.useFakeTimers();
+        const s = setup();
+        s.setTarget(slot(3));
+        vi.advanceTimersByTime(60);
+        s.socket.emit.mockClear();
+        window.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(HIDDEN_FOCUS_TIMEOUT_MS + 60);
+        expect(s.socket.emit).not.toHaveBeenCalled();
     });
 });
