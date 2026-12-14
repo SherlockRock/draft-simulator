@@ -1073,6 +1073,40 @@ describe("sortDraftMatches", () => {
         ]);
     });
 
+    it("orders blocks by played date when they have one (series start = earliest game)", () => {
+        // g-old was played after g-new and the loose card, though placed first.
+        const played = drafts.map((cd) =>
+            cd.Draft.id === "old-g1"
+                ? { ...cd, Draft: { ...cd.Draft, playedAt: "2026-09-02T18:00:00Z" } }
+                : cd.Draft.id === "old-g2"
+                  ? { ...cd, Draft: { ...cd.Draft, playedAt: "2026-09-01T18:00:00Z" } }
+                  : cd.Draft.id === "loose-mid"
+                    ? { ...cd, Draft: { ...cd.Draft, playedAt: "2026-07-01T00:00:00Z" } }
+                    : cd
+        );
+        expect(sortDraftMatches(matches, played, groups).map((m) => m.draftId)).toEqual([
+            "old-g1",
+            "old-g2",
+            "new-g1",
+            "loose-mid"
+        ]);
+    });
+
+    it("dates a series by all its games, not only the matched ones", () => {
+        const withUnmatched = [
+            ...drafts,
+            makeDraft("new-g0", fullPicks(), {
+                group_id: "g-new",
+                seriesIndex: 0,
+                playedAt: "2026-07-15T00:00:00Z"
+            })
+        ];
+        // new-g0 isn't a match, but it dates g-new to July: below everything.
+        expect(
+            sortDraftMatches(matches, withUnmatched, groups).map((m) => m.draftId)
+        ).toEqual(["loose-mid", "old-g1", "old-g2", "new-g1"]);
+    });
+
     it("is deterministic regardless of input order", () => {
         const reversed = [...matches].reverse();
         expect(sortDraftMatches(reversed, drafts, groups).map((m) => m.draftId)).toEqual(

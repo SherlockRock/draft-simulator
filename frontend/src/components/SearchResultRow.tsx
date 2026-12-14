@@ -3,6 +3,7 @@ import { Pin } from "lucide-solid";
 import { resolveChampion } from "../utils/constants";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 import type { SearchRowModel } from "../utils/searchRowModel";
+import { formatRowDate, rowDateTitle } from "../utils/searchRowDate";
 
 /** picks[] layout: 0-4 blue bans, 5-9 red bans, 10-14 blue picks, 15-19 red picks. */
 const BLUE_BAN_BASE = 0;
@@ -38,9 +39,6 @@ type SearchResultRowProps = {
     onJump: (draftId: string) => void;
     onTogglePin: (draftId: string) => void;
 };
-
-const formatDate = (iso: string): string =>
-    new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 const SlotIcon: Component<{
     pick: string;
@@ -197,8 +195,11 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                 </span>
                 <Show when={props.row.date}>
                     {(date) => (
-                        <span class="shrink-0 text-darius-text-secondary">
-                            {formatDate(date())}
+                        <span
+                            class="shrink-0 text-darius-text-secondary"
+                            title={rowDateTitle(date(), props.row.dateKind)}
+                        >
+                            {formatRowDate(date())}
                         </span>
                     )}
                 </Show>

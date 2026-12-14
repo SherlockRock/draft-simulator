@@ -22,8 +22,14 @@ export type SearchRowModel = {
     leftTeam: string | null;
     rightTeam: string | null;
     label: string;
-    /** ISO date string or null; Draft.createdAt wins over the card's. */
+    /**
+     * ISO date string or null: when the game was played (Draft.playedAt, esclub
+     * imports and live versus games) or else when it reached the canvas
+     * (Draft.createdAt, then the card's createdAt).
+     */
     date: string | null;
+    /** Which of the two `date` is; null with no date. */
+    dateKind: "played" | "added" | null;
     outcome: MatchOutcome | null;
     /** Side the searched team played (R2's side marker); null without a team filter. */
     teamSide: SlotSide | null;
@@ -40,6 +46,8 @@ export const buildSearchRowModel = (
     const names = resolveTeamNames(canvasDraft, group);
     const matchedSlots: Record<number, SlotPhase> = {};
     for (const slot of match?.slots ?? []) matchedSlots[slot.index] = slot.phase;
+    const playedAt = canvasDraft.Draft.playedAt ?? null;
+    const addedAt = canvasDraft.Draft.createdAt ?? canvasDraft.createdAt ?? null;
     return {
         draftId: canvasDraft.Draft.id,
         picks: [...canvasDraft.Draft.picks],
@@ -47,7 +55,8 @@ export const buildSearchRowModel = (
         leftTeam: names.left ?? null,
         rightTeam: names.right ?? null,
         label: canvasDraft.Draft.name,
-        date: canvasDraft.Draft.createdAt ?? canvasDraft.createdAt ?? null,
+        date: playedAt ?? addedAt,
+        dateKind: playedAt ? "played" : addedAt ? "added" : null,
         outcome: match?.outcome ?? null,
         teamSide: match?.teamSide ?? null,
         firstPick: canvasDraft.Draft.firstPick ?? "blue",

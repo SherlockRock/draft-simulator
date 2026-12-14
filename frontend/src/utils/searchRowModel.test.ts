@@ -76,7 +76,7 @@ describe("buildSearchRowModel", () => {
         expect(row.picks).not.toBe(picks);
     });
 
-    it("date precedence: Draft.createdAt wins over the card's createdAt", () => {
+    it("date precedence without a played date: Draft.createdAt wins over the card's createdAt", () => {
         const cd: CanvasDraft = {
             ...makeDraft("d5", fullPicks()),
             createdAt: "2026-08-02T00:00:00Z"
@@ -94,6 +94,26 @@ describe("buildSearchRowModel", () => {
         );
         expect(
             buildSearchRowModel(makeDraft("d7", fullPicks()), undefined, null).date
+        ).toBeNull();
+    });
+
+    it("a played date wins over every canvas date and is marked played", () => {
+        const cd: CanvasDraft = {
+            ...makeDraft("d12", fullPicks()),
+            createdAt: "2026-08-02T00:00:00Z"
+        };
+        cd.Draft.createdAt = "2026-08-01T00:00:00Z";
+        cd.Draft.playedAt = "2026-03-04T18:12:00.000Z";
+        const row = buildSearchRowModel(cd, undefined, null);
+        expect(row.date).toBe("2026-03-04T18:12:00.000Z");
+        expect(row.dateKind).toBe("played");
+        cd.Draft.playedAt = null;
+        expect(buildSearchRowModel(cd, undefined, null)).toMatchObject({
+            date: "2026-08-01T00:00:00Z",
+            dateKind: "added"
+        });
+        expect(
+            buildSearchRowModel(makeDraft("d13", fullPicks()), undefined, null).dateKind
         ).toBeNull();
     });
 
