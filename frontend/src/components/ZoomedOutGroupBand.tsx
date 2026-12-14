@@ -35,7 +35,7 @@ export const ZoomedOutGroupBand = (props: ZoomedOutGroupBandProps) => (
     <div
         data-zoomed-out-name="band"
         // `visible`: a pool's band lives inside its `invisible` header.
-        class={`visible absolute inset-x-0 top-0 z-10 flex items-center overflow-hidden border-b border-darius-border/80 bg-darius-card-hover px-[0.7em] leading-[1.25] ${
+        class={`visible absolute inset-x-0 top-0 z-10 flex items-center overflow-hidden border-b border-darius-border bg-darius-bg px-[0.7em] leading-[1.25] ${
             props.roundedClass ?? "rounded-t-[10px]"
         }`}
         style={{
