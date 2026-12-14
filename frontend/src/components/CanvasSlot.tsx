@@ -54,13 +54,24 @@ export const FIRST_PICK_GOLD = "#F5B841";
 /**
  * A thin gold line along the bottom of the series game's first-pick slot: enough
  * to find the first pick while reading the picks, without changing the slot.
+ *
+ * While a co-coach's focus ring is on the slot, the line is drawn above the ring
+ * and lifted just clear of its inner edge (`liftPx` = the ring's width), so the
+ * first pick stays readable while someone is picking there.
  */
-const FirstPickUnderline: Component = () => (
+const FirstPickUnderline: Component<{ liftPx?: number }> = (props) => (
     <div
         data-first-pick-mark="slot"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-x-1.5 bottom-px z-[3] h-0.5 rounded-full"
-        style={{ "background-color": FIRST_PICK_GOLD }}
+        class="pointer-events-none absolute inset-x-1.5 h-0.5 rounded-full"
+        classList={{
+            "bottom-px z-[3]": props.liftPx === undefined,
+            "z-[7]": props.liftPx !== undefined
+        }}
+        style={{
+            "background-color": FIRST_PICK_GOLD,
+            bottom: props.liftPx !== undefined ? `${props.liftPx + 1}px` : undefined
+        }}
     />
 );
 
@@ -84,6 +95,8 @@ const SlotTint: Component<{
 export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
     const isCompact = createMemo(() => props.displayMode === "compact");
     const isWideArt = createMemo(() => props.displayMode === "wide-art");
+    const underlineLift = () =>
+        props.remoteFocus ? (props.remoteFocusStrokePx ?? 2) : undefined;
 
     const [laneMenuOpen, setLaneMenuOpen] = createSignal(false);
     const [laneMenuPosition, setLaneMenuPosition] = createSignal({ left: 0, top: 0 });
@@ -214,7 +227,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
                                 <Show when={props.firstPick}>
-                                    <FirstPickUnderline />
+                                    <FirstPickUnderline liftPx={underlineLift()} />
                                 </Show>
                                 <div
                                     class="relative z-[3] flex min-w-0 flex-1 items-center gap-2"
@@ -316,7 +329,7 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     searchHighlight={props.searchHighlight ?? null}
                                 />
                                 <Show when={props.firstPick}>
-                                    <FirstPickUnderline />
+                                    <FirstPickUnderline liftPx={underlineLift()} />
                                 </Show>
                                 <div
                                     class="relative z-[3] flex w-full items-end px-3 py-2"
