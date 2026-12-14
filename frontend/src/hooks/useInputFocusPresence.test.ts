@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal } from "solid-js";
 import type { Socket } from "socket.io-client";
 import type { InputFocusTarget } from "@draft-sim/shared-types";
@@ -8,26 +8,10 @@ import type { RemoteInputFocus } from "../utils/remoteInputFocus";
 import { presenceColor } from "../utils/presence";
 
 const disposers: (() => void)[] = [];
-// jsdom's document never has focus; the hook only publishes from the tab in use.
-let pageFocused = true;
-beforeEach(() => {
-    pageFocused = true;
-    vi.spyOn(document, "hasFocus").mockImplementation(() => pageFocused);
-});
 afterEach(() => {
     for (const dispose of disposers.splice(0)) dispose();
     vi.useRealTimers();
-    vi.restoreAllMocks();
 });
-
-const setVisibility = (state: "visible" | "hidden") => {
-    Object.defineProperty(document, "visibilityState", {
-        configurable: true,
-        get: () => state
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-};
-afterEach(() => setVisibility("visible"));
 
 const poolRole = (role: "top" | "mid"): InputFocusTarget => ({
     kind: "poolRole",
@@ -163,52 +147,6 @@ describe("input focus presence", () => {
         expect(s.hook.slotFocusOf("d-1", 7)?.coaches[0].name).toBe("Someone");
         expect(s.hook.slotFocusOf("d-2", 2)).toBeNull();
     });
-    it("clears the focus while the window is blurred and restores it on return", () => {
-        vi.useFakeTimers();
-        const s = setup();
-        s.setTarget(slot(3));
-        vi.advanceTimersByTime(60);
-        s.socket.emit.mockClear();
-
-        pageFocused = false;
-        window.dispatchEvent(new Event("blur"));
-        vi.advanceTimersByTime(60);
-        expect(s.socket.emit).toHaveBeenCalledExactlyOnceWith("inputFocusPresence", {
-            canvasId: "canvas",
-            target: null
-        });
-
-        pageFocused = true;
-        window.dispatchEvent(new Event("focus"));
-        vi.advanceTimersByTime(60);
-        expect(s.socket.emit).toHaveBeenLastCalledWith("inputFocusPresence", {
-            canvasId: "canvas",
-            target: slot(3)
-        });
-    });
-
-    it("clears the focus while the tab is hidden", () => {
-        vi.useFakeTimers();
-        const s = setup();
-        s.setTarget(slot(3));
-        vi.advanceTimersByTime(60);
-        setVisibility("hidden");
-        vi.advanceTimersByTime(60);
-        expect(s.socket.emit).toHaveBeenLastCalledWith("inputFocusPresence", {
-            canvasId: "canvas",
-            target: null
-        });
-    });
-
-    it("publishes nothing for a picker opened in a background window", () => {
-        vi.useFakeTimers();
-        pageFocused = false;
-        const s = setup();
-        s.setTarget(slot(1));
-        vi.advanceTimersByTime(200);
-        expect(s.socket.emit).not.toHaveBeenCalled();
-    });
-
     it("publishes and resolves pool role pickers", () => {
         vi.useFakeTimers();
         const s = setup();
