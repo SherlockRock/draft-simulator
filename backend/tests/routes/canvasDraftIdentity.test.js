@@ -28,6 +28,8 @@ describe("canvas draft projection", () => {
       "source_type",
       "team1Name",
       "team2Name",
+      "added_by",
+      "createdAt",
     ]);
   });
 });

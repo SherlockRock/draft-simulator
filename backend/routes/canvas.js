@@ -42,6 +42,8 @@ const {
   removePoolFromCanvas,
 } = require("../services/canvasItemDeletes");
 const viewportPersistence = require("../services/viewportPersistence");
+const { contentEditStamp } = require("../services/draftEdits");
+const canvasChanges = require("../services/canvasChanges");
 const {
   SERIES_GAME_STEP,
   nextSeriesCardOrigin,
@@ -262,6 +264,7 @@ function getSeriesMetadata(versusDraft) {
 
 async function syncManualSeriesLength({
   canvasId,
+  actorId,
   group,
   versusDraft,
   targetLength,
@@ -311,6 +314,7 @@ async function syncManualSeriesLength({
           is_locked: false,
           group_id: group.id,
           source_type: "versus",
+          added_by: actorId ?? null,
         },
         { transaction },
       );
@@ -438,6 +442,14 @@ router.get("/:canvasId", async (req, res) => {
       include: [{ model: Pool }],
     });
 
+    // "Changed since your last visit": this member's cutoff and per-draft
+    // seen times; the client works out what changed (null on failure).
+    const changes = await canvasChanges.loadChangeState({
+      canvasId: canvas.id,
+      userId: user.id,
+      userCanvas,
+    });
+
     // Calculate isInProgress based on drafts in each group
     const groupsWithProgress = groups.map((g) => {
       const groupDrafts = canvasDrafts.filter((cd) => cd.group_id === g.id);
@@ -467,6 +479,7 @@ router.get("/:canvasId", async (req, res) => {
         zoom: userCanvas.lastZoomLevel,
       },
       userPermissions: userCanvas.permissions,
+      changes,
     });
   } catch (error) {
     console.error("Error loading canvas:", error);
@@ -684,6 +697,14 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
       },
     });
 
+    // A content edit (result, sides, first pick, card team names) records
+    // its author; a pure move or regroup does not, so tidying the canvas never
+    // reads as "changed" to whoever comes back to it.
+    const contentEdited =
+      Object.keys(draftUpdates).length > 0 ||
+      canvasDraftUpdates.team1Name !== undefined ||
+      canvasDraftUpdates.team2Name !== undefined;
+
     if (canvasDraft) {
       // Answer Q3 A: esclub owns these on an imported game. Looked up only when
       // the request carries one of them, so a card move costs no query.
@@ -697,10 +718,11 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
       if (Object.keys(canvasDraftUpdates).length > 0) {
         await canvasDraft.update(canvasDraftUpdates);
       }
-      if (Object.keys(draftUpdates).length > 0) {
-        await Draft.update(draftUpdates, {
-          where: { id: draftId },
-        });
+      if (contentEdited) {
+        await Draft.update(
+          { ...draftUpdates, ...contentEditStamp(req.user.id) },
+          { where: { id: draftId } },
+        );
       }
       await touchCanvasTimestamp(canvasId);
 
@@ -1432,7 +1454,10 @@ router.put("/:canvasId/draft/:draftId/lanes", protect, async (req, res) => {
       return res.status(400).json({ error: "Champion must be picked in this draft" });
     }
     const next = setLane(draft.lanes, draft.picks, champion, lane);
-    await draft.update({ lanes: next, lanesEdited: true }, { transaction });
+    await draft.update(
+      { lanes: next, lanesEdited: true, ...contentEditStamp(req.user.id) },
+      { transaction },
+    );
     await transaction.commit();
     await touchCanvasTimestamp(canvasId);
     // The same Draft row can sit on several canvases (draft/series imports
@@ -1520,6 +1545,7 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
     const newCanvasDraft = await CanvasDraft.create({
       canvas_id: canvasId,
       draft_id: newDraft.id,
+      added_by: req.user.id,
       positionX:
         typeof positionX === "number"
           ? positionX
@@ -1657,6 +1683,7 @@ router.post("/", async (req, res) => {
     const canvasDraft = await CanvasDraft.create({
       canvas_id: canvas.id,
       draft_id: draft.id,
+      added_by: user.id,
     });
     const userCanvas = await UserCanvas.create({
       canvas_id: canvas.id,
@@ -1718,6 +1745,7 @@ router.post("/:canvasId/import/draft", protect, async (req, res) => {
       positionY: positionY ?? 50,
       is_locked: isLocked,
       source_type: sourceType,
+      added_by: req.user.id,
     });
 
     await touchCanvasTimestamp(canvasId);
@@ -1831,6 +1859,7 @@ router.post("/:canvasId/import/series", protect, async (req, res) => {
           is_locked: true,
           group_id: group.id,
           source_type: "versus",
+          added_by: req.user.id,
         },
         { transaction: t },
       );
@@ -2063,6 +2092,7 @@ router.post(
             is_locked: false,
             group_id: groupId,
             source_type: "versus",
+            added_by: req.user.id,
           },
           { transaction: t },
         );
@@ -2519,6 +2549,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
         ) {
           await syncManualSeriesLength({
             canvasId,
+            actorId: req.user.id,
             group,
             versusDraft,
             targetLength: nextLength,
@@ -2723,6 +2754,61 @@ router.delete("/:canvasId", protect, async (req, res) => {
       return;
     console.error("Failed to delete canvas:", error);
     res.status(500).json({ error: "Failed to delete canvas" });
+  }
+});
+
+// "Changed since your last visit": clear some drafts one by one (they were
+// on the member's screen), or all of them ("Mark all seen").
+router.post("/:canvasId/changes/seen", protect, async (req, res) => {
+  try {
+    const { canvasId } = req.params;
+    // [{ id, at }]: the draft, and the edit time that was on screen.
+    const { drafts } = req.body ?? {};
+    if (
+      !Array.isArray(drafts) ||
+      drafts.length === 0 ||
+      drafts.length > 500 ||
+      !drafts.every(
+        (d) =>
+          d &&
+          typeof d.id === "string" &&
+          d.id.length <= 64 &&
+          typeof d.at === "string" &&
+          Number.isFinite(Date.parse(d.at)),
+      )
+    ) {
+      return res.status(400).json({ error: "drafts must be 1-500 { id, at }" });
+    }
+    await assertCanvasAccess({ userId: req.user.id, canvasId, level: "view" });
+    const ok = await canvasChanges.markDraftsSeen({
+      canvasId,
+      userId: req.user.id,
+      drafts: drafts.map(({ id, at }) => ({ id, at })),
+    });
+    if (!ok) return res.status(403).json({ error: "Not authorized to access this canvas" });
+    res.json({ success: true });
+  } catch (error) {
+    if (respondCanvasMutationError(res, error, {
+      NOT_AUTHORIZED: "Not authorized to access this canvas",
+    })) return;
+    console.error("Failed to mark canvas changes seen:", error);
+    res.status(500).json({ error: "Failed to mark changes seen" });
+  }
+});
+
+router.post("/:canvasId/changes/seen-all", protect, async (req, res) => {
+  try {
+    const { canvasId } = req.params;
+    await assertCanvasAccess({ userId: req.user.id, canvasId, level: "view" });
+    const since = await canvasChanges.markAllSeen({ canvasId, userId: req.user.id });
+    if (!since) return res.status(403).json({ error: "Not authorized to access this canvas" });
+    res.json({ success: true, since });
+  } catch (error) {
+    if (respondCanvasMutationError(res, error, {
+      NOT_AUTHORIZED: "Not authorized to access this canvas",
+    })) return;
+    console.error("Failed to mark all canvas changes seen:", error);
+    res.status(500).json({ error: "Failed to mark changes seen" });
   }
 });
 

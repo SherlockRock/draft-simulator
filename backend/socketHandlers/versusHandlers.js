@@ -15,6 +15,15 @@ const {
 } = require("../utils/versusCompletionWindow");
 const { getEffectiveSide } = require("@draft-sim/shared-types");
 const crypto = require("crypto");
+const { contentEditStamp } = require("../services/draftEdits");
+
+// "Changed since your last visit" on canvases showing this game: a signed-in
+// player's edit is stamped with their id. Anonymous players and the timer do
+// not stamp; an unknown editor would otherwise read as a league sync.
+function versusEditStamp(socket) {
+  const userId = socket.user?.id;
+  return userId ? contentEditStamp(userId) : {};
+}
 
 function uuidv4() {
   return crypto.randomUUID();
@@ -638,6 +647,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         draft.blueSideTeam = blueSideTeam;
       }
 
+      Object.assign(draft, versusEditStamp(socket));
       await draft.save();
 
       // Broadcast to draft room
@@ -848,6 +858,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       updatedPicks[picksIndex] = champion;
 
       draft.picks = updatedPicks;
+      Object.assign(draft, versusEditStamp(socket));
       await draft.save();
 
       // Broadcast update (currentPickIndex stays the same)
@@ -1210,6 +1221,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         const updatedPicks = [...draft.picks];
         updatedPicks[pickIndex] = newChampion;
         draft.picks = updatedPicks;
+        Object.assign(draft, versusEditStamp(socket));
         await draft.save();
 
         io.to(`draft:${draftId}`).emit("draftUpdate", {
@@ -1310,6 +1322,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         const updatedPicks = [...draft.picks];
         updatedPicks[request.pickIndex] = request.newChampion;
         draft.picks = updatedPicks;
+        Object.assign(draft, versusEditStamp(socket));
         await draft.save();
 
         request.status = "approved";
@@ -1426,7 +1439,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       }
 
       // Update the draft winner
-      await draft.update({ winner });
+      await draft.update({ winner, ...versusEditStamp(socket) });
 
       // Update parent VersusDraft so it appears in recent activity
       versusDraft.changed("updatedAt", true);

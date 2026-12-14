@@ -150,6 +150,23 @@ export const fetchCanvas = async (canvasId: string) => {
     return apiGet(`/canvas/${canvasId}`, CanvasResponseSchema);
 };
 
+/** "Changed since your last visit": these drafts were on screen at these edit times. */
+export const markCanvasChangesSeen = async (
+    canvasId: string,
+    drafts: { id: string; at: string }[]
+) => {
+    return apiPost(`/canvas/${canvasId}/changes/seen`, { drafts }, SuccessSchema);
+};
+
+/** "Mark all seen": the cutoff moves to now; returns it. */
+export const markAllCanvasChangesSeen = async (canvasId: string) => {
+    return apiPost(
+        `/canvas/${canvasId}/changes/seen-all`,
+        {},
+        z.object({ success: z.boolean(), since: z.string() })
+    );
+};
+
 export const generateNewCanvas = async (draftId: string) => {
     return apiPost("/canvas/", { draftId }, CanvasResponseSchema);
 };

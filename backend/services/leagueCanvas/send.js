@@ -222,7 +222,7 @@ async function ensureUserTournaments(userId, tournamentIds, transaction) {
 }
 
 // Writes one planned series: VersusDraft, Drafts, the group, the locked cards.
-async function writeSeries({ plan, canvasId, position, transaction }) {
+async function writeSeries({ plan, canvasId, position, senderId, transaction }) {
   const versusDraft = await VersusDraft.create(plan.versusDraft, {
     transaction,
   });
@@ -260,6 +260,8 @@ async function writeSeries({ plan, canvasId, position, transaction }) {
         positionY: card.positionY,
         is_locked: card.is_locked,
         source_type: card.source_type,
+        // The coach who sent the series put these cards here.
+        added_by: senderId ?? null,
       },
       { transaction },
     );
@@ -360,6 +362,7 @@ async function sendLeagueSeries({
         plan: planBySeries.get(series.id),
         canvasId,
         position: positions[i],
+        senderId: userId,
         transaction,
       });
       created.push({ leagueSeriesId: series.id, groupId });

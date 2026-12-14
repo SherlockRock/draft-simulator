@@ -354,6 +354,9 @@ describe("refreshLeagueGroup: appends", () => {
     for (const [d, opts] of Draft.create.mock.calls) {
       expect(d).toMatchObject({ versus_draft_id: VD, owner_id: OWNER, type: "versus" });
       expect(d.name).toBe(`Zeta Wolves vs Alpha Owls - Game ${d.seriesIndex + 1}`);
+      // A newly synced game is a "League sync" change: time set, no editor.
+      expect(d.last_edited_at).toBeInstanceOf(Date);
+      expect(d.last_edited_by).toBeNull();
       expect(opts).toEqual({ transaction });
     }
     const first = nextSeriesCardOrigin({ positionX: 380, positionY: FIRST_Y });
@@ -424,6 +427,7 @@ describe("refreshLeagueGroup: updates (Q2 B, Q3 A)", () => {
     await run();
     expect(Draft.update).toHaveBeenCalledTimes(1);
     const [values, opts] = Draft.update.mock.calls[0];
+    // Score updates never stamp a change (toEqual: no last_edited_*).
     expect(values).toEqual({
       winner: "blue",
       completed: true,

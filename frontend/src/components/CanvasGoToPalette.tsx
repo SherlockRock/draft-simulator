@@ -16,7 +16,12 @@ import { Folder, LayoutGrid, Search, Swords } from "lucide-solid";
 import type { Viewport } from "../utils/schemas";
 import { searchNavIndex, type NavItem } from "../utils/canvasNav";
 
-export type PaletteSection = { title: string; rows: NavItem[] };
+export type PaletteSection = {
+    title: string;
+    rows: NavItem[];
+    /** A small button at the right of the section header. */
+    action?: { label: string; onClick: () => void };
+};
 
 type CanvasGoToPaletteProps = {
     items: Accessor<NavItem[]>;
@@ -55,6 +60,7 @@ export const CanvasGoToPalette = (props: CanvasGoToPaletteProps) => {
         let index = 0;
         return sections().map((section) => ({
             title: section.title,
+            action: section.action,
             rows: section.rows.map((item) => ({ item, index: index++ }))
         }));
     });
@@ -159,8 +165,22 @@ export const CanvasGoToPalette = (props: CanvasGoToPaletteProps) => {
                     <For each={indexedSections()}>
                         {(section) => (
                             <div role="group" aria-label={section.title} class="py-1">
-                                <div class="px-3 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-darius-text-secondary">
-                                    {section.title}
+                                <div class="flex items-center justify-between px-3 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-darius-text-secondary">
+                                    <span>{section.title}</span>
+                                    <Show when={section.action}>
+                                        {(action) => (
+                                            <button
+                                                type="button"
+                                                class="rounded px-1.5 py-0.5 normal-case tracking-normal text-darius-text-secondary transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
+                                                onMouseDown={(event) =>
+                                                    event.preventDefault()
+                                                }
+                                                onClick={() => action().onClick()}
+                                            >
+                                                {action().label}
+                                            </button>
+                                        )}
+                                    </Show>
                                 </div>
                                 <For each={section.rows}>
                                     {({ item, index }) => (

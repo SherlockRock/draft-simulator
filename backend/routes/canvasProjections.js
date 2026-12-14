@@ -37,6 +37,9 @@ const CANVAS_DRAFT_ATTRIBUTES = [
   "source_type",
   "team1Name",
   "team2Name",
+  // "Changed since your last visit": who put the card here, and when.
+  "added_by",
+  "createdAt",
 ];
 
 const DRAFT_ATTRIBUTES = [
@@ -52,6 +55,9 @@ const DRAFT_ATTRIBUTES = [
   "winner",
   "blueSideTeam",
   "firstPick",
+  // "Changed since your last visit": the last content edit and its author.
+  "last_edited_at",
+  "last_edited_by",
 ];
 
 // Eager-load the linked Team entities (with rosters) so serialized groups

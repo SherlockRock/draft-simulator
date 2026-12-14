@@ -62,6 +62,7 @@ describe("PUT draft lanes", () => {
     expect(Draft.findOne).toHaveBeenCalledWith({ where: { id: "d1" }, lock: true, transaction });
     expect(draft.update).toHaveBeenCalledWith({
       lanes: response.body.lanes, lanesEdited: true,
+      last_edited_at: expect.any(Date), last_edited_by: "u1",
     }, { transaction });
     expect(transaction.commit).toHaveBeenCalledOnce();
     expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasUpdate",

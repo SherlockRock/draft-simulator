@@ -98,6 +98,16 @@ const Draft = sequelize.define("Draft", {
     allowNull: true,
     defaultValue: null,
   },
+  // When and by whom this draft's content last changed ("changed since your
+  // last visit"). A time with a NULL editor is a system write (league sync).
+  // Stamped through services/draftEdits.js; moves never stamp.
+  last_edited_at: { type: DataTypes.DATE, allowNull: true, defaultValue: null },
+  last_edited_by: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    defaultValue: null,
+    references: { model: "Users", key: "id" },
+  },
   versus_draft_id: {
     type: DataTypes.UUID,
     allowNull: true,

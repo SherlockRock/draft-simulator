@@ -1,11 +1,14 @@
 import {
     Show,
+    createEffect,
     createMemo,
     createSignal,
+    on,
     onCleanup,
     onMount,
     type Accessor
 } from "solid-js";
+import type { CanvasChanges } from "@draft-sim/shared-types";
 import { useQuery } from "@tanstack/solid-query";
 import { Compass } from "lucide-solid";
 import type { Viewport } from "../utils/schemas";
@@ -18,11 +21,24 @@ import {
     type NavItem,
     type WorldRect
 } from "../utils/canvasNav";
-import { fetchCanvasUsers } from "../utils/actions";
+import {
+    fetchCanvasUsers,
+    markAllCanvasChangesSeen,
+    markCanvasChangesSeen
+} from "../utils/actions";
+import {
+    advanceDwell,
+    changeMeta,
+    isLookedAt,
+    resolveChanges,
+    withSeen,
+    worldViewRect,
+    type ChangeState
+} from "../utils/canvasChanges";
 import { presenceColor } from "../utils/presence";
 import { useCanvasSocket } from "../providers/CanvasSocketProvider";
 import { CanvasMinimap, type MinimapPerson } from "./CanvasMinimap";
-import { CanvasGoToPalette } from "./CanvasGoToPalette";
+import { CanvasGoToPalette, type PaletteSection } from "./CanvasGoToPalette";
 
 const FLASH_MS = 1800;
 
@@ -36,6 +52,8 @@ export type CanvasNavigationProps = {
     flyTo: (viewport: Viewport) => void;
     selfId: Accessor<string | undefined>;
     isLocalMode: Accessor<boolean>;
+    /** The canvas load's "changed since your last visit" (undefined between loads). */
+    changes: Accessor<CanvasChanges | null | undefined>;
 };
 
 type Highlight = { rect: WorldRect; kind: "hover" | "flash" };
@@ -164,6 +182,125 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
         onCleanup(() => window.removeEventListener("keydown", onKey, true));
     });
 
+    // ---- Changed since your last visit -------------------------------------
+    // The canvas load carries this member's cutoff and seen times; socket
+    // snapshots replace the canvas payload without them, so keep our own copy
+    // for this canvas. What changed is worked out live from the drafts' edit
+    // stamps, so an off-screen edit by someone else lights up without a reload.
+    const [changeState, setChangeState] = createSignal<ChangeState | null>(null);
+    createEffect(
+        on(
+            () => props.canvasId(),
+            () => setChangeState(null)
+        )
+    );
+    createEffect(() => {
+        const payload = props.changes();
+        if (payload === undefined || changeState() !== null) return;
+        setChangeState(payload);
+    });
+    const changes = createMemo(() =>
+        props.isLocalMode()
+            ? []
+            : resolveChanges(props.tree().drafts, items(), changeState(), props.selfId())
+    );
+    const changedIds = createMemo<ReadonlySet<string>>(
+        () => new Set(changes().map(({ item }) => item.id))
+    );
+    const changedGroups = createMemo<ReadonlySet<string>>(
+        () => new Set(changes().flatMap(({ item }) => item.ancestorIds))
+    );
+    const clearChanges = (ids: string[]) => {
+        const eventOf = new Map(changes().map(({ item, event }) => [item.id, event.iso]));
+        const seen = ids.flatMap((id) => {
+            const at = eventOf.get(id);
+            return at ? [{ id, at }] : [];
+        });
+        if (seen.length === 0) return;
+        setChangeState((prev) => (prev ? withSeen(prev, seen) : prev));
+        void markCanvasChangesSeen(props.canvasId(), seen).catch(() => {
+            // Best effort: the draft only shows as changed again on reload.
+        });
+    };
+    const markAllSeen = () => {
+        const latest = changes().reduce<string | null>(
+            (max, { event }) =>
+                max === null || Date.parse(event.iso) > Date.parse(max) ? event.iso : max,
+            null
+        );
+        if (latest) setChangeState((prev) => (prev ? { since: latest, seen: {} } : prev));
+        void markAllCanvasChangesSeen(props.canvasId())
+            .then(({ since }) =>
+                setChangeState((prev) =>
+                    prev && Date.parse(since) > Date.parse(prev.since)
+                        ? { since, seen: {} }
+                        : prev
+                )
+            )
+            .catch(() => {});
+    };
+    const changeSections = (): PaletteSection[] =>
+        changes().length === 0
+            ? []
+            : [
+                  {
+                      title: `Changes (${changes().length})`,
+                      rows: changes().map(({ item }) => item),
+                      action: { label: "Mark all seen", onClick: markAllSeen }
+                  }
+              ];
+    const changeById = createMemo(
+        () => new Map(changes().map(({ event, item }) => [item.id, event]))
+    );
+    const nameOf = (userId: string) =>
+        presenceUsers().find((user) => user.userId === userId)?.displayName ??
+        (() => {
+            const user = usersQuery.data?.find((member) => member.id === userId);
+            return user ? (user.display_name ?? user.name) : undefined;
+        })();
+    const changeRowMeta = (item: NavItem) => {
+        const event = changeById().get(item.id);
+        if (!event) return null;
+        return (
+            <span class="flex items-center gap-1.5 text-[11px] text-darius-ember">
+                <span class="h-1.5 w-1.5 rounded-full bg-darius-ember" />
+                {changeMeta(event, nameOf, now())}
+            </span>
+        );
+    };
+    // Dwell: a changed draft mostly on screen for DWELL_MS clears, at any
+    // zoom. Paused while the palette is open, so browsing its Changes list
+    // with the arrow keys doesn't pull rows out from under the cursor.
+    let dwellSince = new Map<string, number>();
+    let dwellTimer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => clearTimeout(dwellTimer));
+    const [dwellTick, setDwellTick] = createSignal(0);
+    createEffect(() => {
+        dwellTick();
+        clearTimeout(dwellTimer);
+        const current = changes();
+        const box = size();
+        if (paletteOpen() || current.length === 0 || box.width === 0) {
+            dwellSince = new Map();
+            return;
+        }
+        const view = worldViewRect(props.viewport(), box);
+        const inView = new Set(
+            current
+                .filter(({ item }) => isLookedAt(item.bounds, view))
+                .map(({ item }) => item.id)
+        );
+        const step = advanceDwell(dwellSince, inView, Date.now());
+        dwellSince = step.since;
+        if (step.due.length > 0) clearChanges(step.due);
+        if (step.nextAt !== null) {
+            dwellTimer = setTimeout(
+                () => setDwellTick((n) => n + 1),
+                Math.max(0, step.nextAt - Date.now())
+            );
+        }
+    });
+
     return (
         <div
             ref={rootRef}
@@ -189,6 +326,8 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
                     <CanvasMinimap
                         items={items}
                         people={people}
+                        markedIds={changedIds}
+                        markedGroups={changedGroups}
                         viewport={props.viewport}
                         container={size}
                         onPan={props.setViewport}
@@ -198,18 +337,32 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
                         onHover={hover}
                     />
                 </Show>
-                <button
-                    type="button"
-                    class="flex items-center gap-1.5 rounded-lg border border-darius-border bg-darius-bg/95 px-3 py-2 text-xs text-darius-text-primary shadow-lg transition-colors hover:bg-darius-card-hover"
-                    onClick={openPalette}
-                    title={`Go to… (${shortcut})`}
-                >
-                    <Compass size={14} />
-                    Go to
-                    <kbd class="ml-1 rounded border border-darius-border px-1 text-[10px] text-darius-text-secondary">
-                        {shortcut}
-                    </kbd>
-                </button>
+                <div class="flex items-center gap-2">
+                    <Show when={changes().length > 0}>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1.5 rounded-lg border border-darius-ember/50 bg-darius-bg/95 px-3 py-2 text-xs text-darius-text-primary shadow-lg transition-colors hover:bg-darius-card-hover"
+                            onClick={openPalette}
+                            title="Changed since your last visit"
+                        >
+                            <span class="h-2 w-2 rounded-full bg-darius-ember" />
+                            {changes().length}{" "}
+                            {changes().length === 1 ? "change" : "changes"}
+                        </button>
+                    </Show>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-lg border border-darius-border bg-darius-bg/95 px-3 py-2 text-xs text-darius-text-primary shadow-lg transition-colors hover:bg-darius-card-hover"
+                        onClick={openPalette}
+                        title={`Go to… (${shortcut})`}
+                    >
+                        <Compass size={14} />
+                        Go to
+                        <kbd class="ml-1 rounded border border-darius-border px-1 text-[10px] text-darius-text-secondary">
+                            {shortcut}
+                        </kbd>
+                    </button>
+                </div>
             </div>
             <Show when={paletteOpen()}>
                 <CanvasGoToPalette
@@ -226,6 +379,8 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
                         onGo(item);
                     }}
                     onCancel={cancelPalette}
+                    leadingSections={changeSections}
+                    rowMeta={changeRowMeta}
                 />
             </Show>
         </div>
