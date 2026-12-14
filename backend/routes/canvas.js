@@ -13,7 +13,8 @@ const {
 const Draft = require("../models/Draft.js");
 const {
   CANVAS_DRAFT_ATTRIBUTES,
-  DRAFT_ATTRIBUTES,
+  CANVAS_DRAFT_DRAFT_INCLUDE,
+  withPlayedAt,
   GROUP_INCLUDE,
   projectGroup,
   buildCanvasSnapshot,
@@ -410,18 +411,15 @@ router.get("/:canvasId", async (req, res) => {
         .json({ error: "Not authorized to access this canvas" });
     }
 
-    const canvasDrafts = await CanvasDraft.findAll({
-      where: { canvas_id: canvas.id },
-      attributes: CANVAS_DRAFT_ATTRIBUTES,
-      include: [
-        {
-          model: Draft,
-          attributes: DRAFT_ATTRIBUTES,
-        },
-      ],
-      raw: true,
-      nest: true,
-    });
+    const canvasDrafts = await withPlayedAt(
+      await CanvasDraft.findAll({
+        where: { canvas_id: canvas.id },
+        attributes: CANVAS_DRAFT_ATTRIBUTES,
+        include: [CANVAS_DRAFT_DRAFT_INCLUDE],
+        raw: true,
+        nest: true,
+      }),
+    );
 
     const connections = await CanvasConnection.findAll({
       where: { canvas_id: canvas.id },
