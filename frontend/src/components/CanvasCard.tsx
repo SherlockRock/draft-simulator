@@ -8,7 +8,7 @@ import {
     JSX,
     untrack
 } from "solid-js";
-import { Crown, Lock } from "lucide-solid";
+import { Lock } from "lucide-solid";
 import { CanvasDraft, AnchorType } from "../utils/schemas";
 import { AnchorPoints } from "./AnchorPoints";
 import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
@@ -384,14 +384,13 @@ export const CanvasCard = (props: CanvasCardProps) => {
     const winnerCol = createMemo(() =>
         props.groupType === "series" ? winnerColumn(props.canvasDraft.Draft.winner) : null
     );
-
-    // 20px world at normal zoom; zoomed out it holds ~18 screen px, capped by
-    // the card's width so it never outgrows a tile.
-    const winnerBadgeSize = createMemo(() =>
-        props.lodActive()
-            ? `min(calc(18px / var(--cz, 1)), ${cardWidth(props.cardLayout()) * 0.08}px)`
-            : "20px"
-    );
+    // The crown sits in the winning side's first ban: blue's B1 is the card's
+    // top-left slot and red's first ban its top-right one, in every layout and
+    // in the mosaic.
+    const winnerSlot = createMemo(() => {
+        const col = winnerCol();
+        return col === "left" ? 0 : col === "right" ? 5 : null;
+    });
 
     const renderSlot = (pickIndex: number, displayMode?: SlotDisplayMode) => (
         <CanvasSlot
@@ -422,6 +421,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
             remoteFocusTagScale={remoteFocusTagScale()}
             strokePx={scaledStrokePx(2, props.zoom())}
             firstPick={pickIndex === firstPickSlot()}
+            winner={pickIndex === winnerSlot()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}
             onClear={() =>
@@ -828,28 +828,6 @@ export const CanvasCard = (props: CanvasCardProps) => {
             </div>
 
             <div class={`relative ${bodyPaddingClass()}`}>
-                {/* Series games: the winner's crown sits on the outer top corner
-                    of its team's first ban, blue top-left and red top-right. The
-                    mosaic puts blue's bans in its left column and red's in its
-                    right, so zoomed out the same corners hold; it moves fully
-                    inside the body there so it stays clear of the name header. */}
-                <Show when={winnerCol()}>
-                    {(col) => (
-                        <div
-                            data-winner-mark={col()}
-                            aria-label="Won"
-                            class="pointer-events-none absolute top-0 z-30 flex items-center justify-center rounded-full border border-darius-ember/60 bg-darius-bg text-darius-ember shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
-                            style={{
-                                [col() === "left" ? "left" : "right"]: "12px",
-                                transform: `translate(${col() === "left" ? "-50%" : "50%"}, ${props.lodActive() ? "0" : "-50%"})`,
-                                width: winnerBadgeSize(),
-                                height: winnerBadgeSize()
-                            }}
-                        >
-                            <Crown class="h-[62%] w-[62%]" />
-                        </div>
-                    )}
-                </Show>
                 {/* The slots are HIDDEN below the LOD threshold, never unmounted.
                     Unmounting throws away the 1280x720 splash <img> elements, so zooming
                     back in re-fetches and re-decodes all 20 per card and the interiors
@@ -961,6 +939,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                             isPickerTarget={isSlotTargeted}
                             remoteFocus={slotRemoteFocus}
                             firstPickSlot={firstPickSlot()}
+                            winnerSlot={winnerSlot()}
                         />
                     </div>
                 </Show>

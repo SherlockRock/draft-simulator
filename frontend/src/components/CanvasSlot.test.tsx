@@ -4,7 +4,12 @@ import { cleanup, render } from "@solidjs/testing-library";
 import { CanvasSlot } from "./CanvasSlot";
 import type { RemoteFocus } from "../hooks/useInputFocusPresence";
 
-vi.mock("lucide-solid", () => ({ X: () => null }));
+vi.mock("lucide-solid", () => ({
+    X: () => null,
+    Crown: (p: Record<string, unknown>) => (
+        <svg data-winner-mark={p["data-winner-mark"]} />
+    )
+}));
 
 afterEach(cleanup);
 
@@ -55,5 +60,43 @@ describe("first-pick underline under a co-coach's focus ring", () => {
         expect(mark.classList.contains("z-[7]")).toBe(true);
         expect(mark.classList.contains("bottom-px")).toBe(false);
         expect(mark.style.bottom).toBe("6px");
+    });
+});
+
+describe("series winner's crown", () => {
+    const renderWinner = (side: "team1" | "team2", winner: boolean) =>
+        render(() => (
+            <CanvasSlot
+                pick=""
+                label={side === "team1" ? "B1" : "R1"}
+                displayMode="wide-art"
+                side={side}
+                disabled
+                isPickerTarget={false}
+                winner={winner}
+                onOpen={() => {}}
+                onClear={() => {}}
+            />
+        ));
+
+    it("sits inside the slot, in the label's row", () => {
+        const { container, getByText } = renderWinner("team1", true);
+        const crown = container.querySelector('[data-winner-mark="slot"]');
+        expect(crown).not.toBeNull();
+        expect(crown!.parentElement).toBe(getByText("B1").parentElement);
+    });
+
+    it("mirrors on red: same row, which runs right to left", () => {
+        const { container, getByText } = renderWinner("team2", true);
+        const row = getByText("R1").parentElement!;
+        expect(container.querySelector('[data-winner-mark="slot"]')!.parentElement).toBe(
+            row
+        );
+        expect(row.classList.contains("flex-row-reverse")).toBe(true);
+    });
+
+    it("is absent on every other slot", () => {
+        const { container } = renderWinner("team1", false);
+        expect(container.querySelector('[data-winner-mark="slot"]')).toBeNull();
     });
 });
