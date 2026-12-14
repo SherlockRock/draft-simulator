@@ -69,6 +69,10 @@ export const CanvasDraftInnerSchema = z.object({
   blueSideTeam: z.union([z.literal(1), z.literal(2)]).optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
+  // "Changed since your last visit": the last content edit and its author
+  // (null author with a time = league sync).
+  last_edited_at: z.string().nullable().optional(),
+  last_edited_by: z.string().nullable().optional(),
 });
 
 export const CanvasDraftSchema = z.object({
@@ -86,6 +90,8 @@ export const CanvasDraftSchema = z.object({
   Draft: CanvasDraftInnerSchema,
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
+  // Who put this card on the canvas (null: unknown / system).
+  added_by: z.string().nullable().optional(),
 });
 
 // =============================================================================
@@ -1069,22 +1075,14 @@ export const VersusRoleSelectResponseSchema = z.object({
 // API Response Schemas
 // =============================================================================
 
-// "Changed since your last visit": drafts edited (or added by a co-coach)
-// while this member was away. editorId null = league sync. Only the canvas
-// load carries it; snapshots and broadcasts never do.
-export const CanvasChangeSchema = z.object({
-  draftId: z.string(),
-  at: z.string(),
-  editorId: z.string().nullable(),
-  editorName: z.string().nullable(),
-});
-
+// "Changed since your last visit": the member's cutoff and, per draft, the
+// edit time they last had on screen. The client works out what changed from
+// the drafts' last_edited_* and added_by. Only the canvas load carries it.
 export const CanvasChangesSchema = z.object({
   since: z.string(),
-  items: z.array(CanvasChangeSchema),
+  seen: z.record(z.string(), z.string()).catch({}),
 });
 
-export type CanvasChange = z.infer<typeof CanvasChangeSchema>;
 export type CanvasChanges = z.infer<typeof CanvasChangesSchema>;
 
 export const CanvasResponseSchema = z.object({
@@ -1269,6 +1267,8 @@ export const CanvasDraftUpdateSchema = z.object({
   picks: z.array(z.string()),
   lanes: DraftLanesSchema.nullable().optional().catch(null),
   picksVersion: z.number().int().nonnegative().optional(),
+  last_edited_at: z.string().nullable().optional(),
+  last_edited_by: z.string().nullable().optional(),
 });
 
 // Revision-checked canvas edits. A retry keeps its mutationId and baseVersion;

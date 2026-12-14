@@ -31,7 +31,9 @@ import {
     changeMeta,
     isLookedAt,
     resolveChanges,
-    worldViewRect
+    withSeen,
+    worldViewRect,
+    type ChangeState
 } from "../utils/canvasChanges";
 import { presenceColor } from "../utils/presence";
 import { useCanvasSocket } from "../providers/CanvasSocketProvider";
@@ -181,27 +183,26 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
     });
 
     // ---- Changed since your last visit -------------------------------------
-    // Only the canvas load carries `changes`; socket snapshots replace the
-    // canvas payload without it, so keep the last one seen for this canvas.
-    const [changePayload, setChangePayload] = createSignal<CanvasChanges | null>(null);
-    const [cleared, setCleared] = createSignal<ReadonlySet<string>>(new Set());
+    // The canvas load carries this member's cutoff and seen times; socket
+    // snapshots replace the canvas payload without them, so keep our own copy
+    // for this canvas. What changed is worked out live from the drafts' edit
+    // stamps, so an off-screen edit by someone else lights up without a reload.
+    const [changeState, setChangeState] = createSignal<ChangeState | null>(null);
     createEffect(
         on(
             () => props.canvasId(),
-            () => {
-                setChangePayload(null);
-                setCleared(new Set<string>());
-            }
+            () => setChangeState(null)
         )
     );
     createEffect(() => {
         const payload = props.changes();
-        if (payload !== undefined) setChangePayload(payload);
+        if (payload === undefined || changeState() !== null) return;
+        setChangeState(payload);
     });
     const changes = createMemo(() =>
         props.isLocalMode()
             ? []
-            : resolveChanges(changePayload()?.items ?? [], items(), cleared())
+            : resolveChanges(props.tree().drafts, items(), changeState(), props.selfId())
     );
     const changedIds = createMemo<ReadonlySet<string>>(
         () => new Set(changes().map(({ item }) => item.id))
@@ -210,15 +211,33 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
         () => new Set(changes().flatMap(({ item }) => item.ancestorIds))
     );
     const clearChanges = (ids: string[]) => {
-        if (ids.length === 0) return;
-        setCleared((prev) => new Set([...prev, ...ids]));
-        void markCanvasChangesSeen(props.canvasId(), ids).catch(() => {
+        const eventOf = new Map(changes().map(({ item, event }) => [item.id, event.iso]));
+        const seen = ids.flatMap((id) => {
+            const at = eventOf.get(id);
+            return at ? [{ id, at }] : [];
+        });
+        if (seen.length === 0) return;
+        setChangeState((prev) => (prev ? withSeen(prev, seen) : prev));
+        void markCanvasChangesSeen(props.canvasId(), seen).catch(() => {
             // Best effort: the draft only shows as changed again on reload.
         });
     };
     const markAllSeen = () => {
-        setCleared((prev) => new Set([...prev, ...changes().map(({ item }) => item.id)]));
-        void markAllCanvasChangesSeen(props.canvasId()).catch(() => {});
+        const latest = changes().reduce<string | null>(
+            (max, { event }) =>
+                max === null || Date.parse(event.iso) > Date.parse(max) ? event.iso : max,
+            null
+        );
+        if (latest) setChangeState((prev) => (prev ? { since: latest, seen: {} } : prev));
+        void markAllCanvasChangesSeen(props.canvasId())
+            .then(({ since }) =>
+                setChangeState((prev) =>
+                    prev && Date.parse(since) > Date.parse(prev.since)
+                        ? { since, seen: {} }
+                        : prev
+                )
+            )
+            .catch(() => {});
     };
     const changeSections = (): PaletteSection[] =>
         changes().length === 0
@@ -231,15 +250,21 @@ export const CanvasNavigation = (props: CanvasNavigationProps) => {
                   }
               ];
     const changeById = createMemo(
-        () => new Map(changes().map(({ change, item }) => [item.id, change]))
+        () => new Map(changes().map(({ event, item }) => [item.id, event]))
     );
+    const nameOf = (userId: string) =>
+        presenceUsers().find((user) => user.userId === userId)?.displayName ??
+        (() => {
+            const user = usersQuery.data?.find((member) => member.id === userId);
+            return user ? (user.display_name ?? user.name) : undefined;
+        })();
     const changeRowMeta = (item: NavItem) => {
-        const change = changeById().get(item.id);
-        if (!change) return null;
+        const event = changeById().get(item.id);
+        if (!event) return null;
         return (
             <span class="flex items-center gap-1.5 text-[11px] text-darius-ember">
                 <span class="h-1.5 w-1.5 rounded-full bg-darius-ember" />
-                {changeMeta(change, now())}
+                {changeMeta(event, nameOf, now())}
             </span>
         );
     };

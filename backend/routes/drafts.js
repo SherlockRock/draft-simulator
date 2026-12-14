@@ -323,7 +323,12 @@ router.put("/:id", protect, async (req, res) => {
         canvasBroadcast = isRenameOnlyCanvasUpdate
           ? {
               event: "draftNameUpdated",
-              payload: { draftId: draft.id, name: draft.name },
+              payload: {
+                draftId: draft.id,
+                name: draft.name,
+                last_edited_at: draft.last_edited_at,
+                last_edited_by: draft.last_edited_by,
+              },
             }
           : {
               event: "canvasUpdate",

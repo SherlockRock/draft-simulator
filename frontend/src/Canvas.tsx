@@ -413,6 +413,8 @@ type CanvasComponentProps = {
 type DraftNameUpdatedData = {
     draftId: string;
     name: string;
+    last_edited_at?: string | null;
+    last_edited_by?: string | null;
 };
 
 const CanvasComponent = (props: CanvasComponentProps) => {
@@ -3385,8 +3387,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             setCanvasDrafts(
                 (cd) => cd.Draft.id === data.draftId,
                 "Draft",
-                "name",
-                data.name
+                (draft) => ({
+                    ...draft,
+                    name: data.name,
+                    // A rename is a content edit ("changed since your last visit").
+                    ...(data.last_edited_at !== undefined
+                        ? {
+                              last_edited_at: data.last_edited_at,
+                              last_edited_by: data.last_edited_by ?? null
+                          }
+                        : {})
+                })
             );
             canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) => {
                 if (!prev) return prev;

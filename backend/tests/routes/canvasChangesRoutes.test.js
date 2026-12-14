@@ -25,18 +25,26 @@ beforeEach(() => {
   });
   vi.spyOn(mutations, "assertCanvasAccess").mockResolvedValue(undefined);
   vi.spyOn(canvasChanges, "markDraftsSeen").mockResolvedValue(true);
-  vi.spyOn(canvasChanges, "markAllSeen").mockResolvedValue(true);
+  vi.spyOn(canvasChanges, "markAllSeen").mockResolvedValue(new Date("2026-12-13T12:00:00Z"));
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe("POST /canvas/:id/changes/seen", () => {
-  it("clears the given drafts for the caller (view access is enough)", async () => {
-    await request(app()).post("/canvas/c1/changes/seen").send({ draftIds: ["d1", "d2"] }).expect(200);
+  const AT = "2026-12-13T11:00:00.000Z";
+  it("records the seen edit times for the caller (view access is enough)", async () => {
+    await request(app())
+      .post("/canvas/c1/changes/seen")
+      .send({ drafts: [{ id: "d1", at: AT, extra: 1 }] })
+      .expect(200);
     expect(mutations.assertCanvasAccess).toHaveBeenCalledWith({ userId: "u1", canvasId: "c1", level: "view" });
-    expect(canvasChanges.markDraftsSeen).toHaveBeenCalledWith({ canvasId: "c1", userId: "u1", draftIds: ["d1", "d2"] });
+    expect(canvasChanges.markDraftsSeen).toHaveBeenCalledWith({
+      canvasId: "c1",
+      userId: "u1",
+      drafts: [{ id: "d1", at: AT }],
+    });
   });
 
-  it.each([[{}], [{ draftIds: [] }], [{ draftIds: [1] }], [{ draftIds: "d1" }]])(
+  it.each([[{}], [{ drafts: [] }], [{ drafts: ["d1"] }], [{ drafts: [{ id: "d1", at: "nope" }] }]])(
     "refuses a bad body %j",
     async (body) => {
       await request(app()).post("/canvas/c1/changes/seen").send(body).expect(400);
@@ -46,13 +54,14 @@ describe("POST /canvas/:id/changes/seen", () => {
 
   it("403 when the caller has no membership row", async () => {
     canvasChanges.markDraftsSeen.mockResolvedValue(false);
-    await request(app()).post("/canvas/c1/changes/seen").send({ draftIds: ["d1"] }).expect(403);
+    await request(app()).post("/canvas/c1/changes/seen").send({ drafts: [{ id: "d1", at: AT }] }).expect(403);
   });
 });
 
 describe("POST /canvas/:id/changes/seen-all", () => {
-  it("closes the caller's window", async () => {
-    await request(app()).post("/canvas/c1/changes/seen-all").expect(200);
+  it("moves the caller's cutoff to now and returns it", async () => {
+    const res = await request(app()).post("/canvas/c1/changes/seen-all").expect(200);
+    expect(res.body.since).toBe("2026-12-13T12:00:00.000Z");
     expect(canvasChanges.markAllSeen).toHaveBeenCalledWith({ canvasId: "c1", userId: "u1" });
   });
 

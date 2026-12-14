@@ -221,9 +221,13 @@ describe("draft route canvas access", () => {
     expect(draft.public).toBe(true);
     const canvasEvents = emitted.filter((e) => e.room === "c-1");
     expect(canvasEvents.map((e) => e.event)).toEqual(["draftNameUpdated"]);
+    // A rename is a content edit: the stamp rides along so other members'
+    // canvases can mark the draft changed live.
     expect(canvasEvents[0].payload).toEqual({
       draftId: "d-1",
       name: "Renamed",
+      last_edited_at: expect.any(Date),
+      last_edited_by: expect.any(String),
     });
   });
 });

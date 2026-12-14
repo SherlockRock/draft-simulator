@@ -1,4 +1,3 @@
-import type { CanvasChange } from "@draft-sim/shared-types";
 import type { Viewport } from "./schemas";
 import { relativeTime, type NavItem, type WorldRect } from "./canvasNav";
 
@@ -74,27 +73,107 @@ export const advanceDwell = (
     return { since: next, due, nextAt };
 };
 
-/** "Alex · 2h ago", or "League sync · 2h ago" when nobody made the edit. */
-export const changeMeta = (change: CanvasChange, now: number): string => {
-    const who =
-        change.editorId === null ? "League sync" : (change.editorName ?? "A co-coach");
-    const at = Date.parse(change.at);
-    return Number.isFinite(at) ? `${who} · ${relativeTime(at, now)}` : who;
+/** A card's latest change event: someone's content edit, or its arrival here. */
+export type CardEvent = { at: number; iso: string; editorId: string | null };
+
+/** The minimal card shape this module reads (a canvas store CanvasDraft). */
+export type ChangeCard = {
+    draft_id: string;
+    createdAt?: string;
+    added_by?: string | null;
+    Draft: { last_edited_at?: string | null; last_edited_by?: string | null };
 };
 
-/** The changes still on the canvas, newest first, each with its nav item. */
+const parse = (value: string | null | undefined): number | null => {
+    if (!value) return null;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+};
+
+/**
+ * The latest change to a card: its last content edit, or a co-coach putting
+ * it on the canvas, whichever is later. Null when neither is known.
+ */
+export const cardEvent = (card: ChangeCard): CardEvent | null => {
+    const editAt = parse(card.Draft.last_edited_at);
+    const addedAt = card.added_by ? parse(card.createdAt) : null;
+    if (addedAt !== null && (editAt === null || addedAt > editAt)) {
+        return {
+            at: addedAt,
+            iso: card.createdAt as string,
+            editorId: card.added_by ?? null
+        };
+    }
+    if (editAt === null) return null;
+    return {
+        at: editAt,
+        iso: card.Draft.last_edited_at as string,
+        editorId: card.Draft.last_edited_by ?? null
+    };
+};
+
+/** The member's change state: the cutoff and per-draft seen edit times. */
+export type ChangeState = { since: string; seen: Record<string, string> };
+
+/**
+ * Changed = someone else's latest event is later than both the cutoff and
+ * the edit time last seen on screen. A null editor is a league sync.
+ */
+export const isChanged = (
+    event: CardEvent | null,
+    draftId: string,
+    state: ChangeState,
+    selfId: string | undefined
+): boolean => {
+    if (!event || (event.editorId !== null && event.editorId === selfId)) return false;
+    const since = parse(state.since) ?? Infinity;
+    const seen = parse(state.seen[draftId]) ?? -Infinity;
+    return event.at > since && event.at > seen;
+};
+
+export type ResolvedChange = { item: NavItem; event: CardEvent };
+
+/** The changed drafts on the canvas, newest first, each with its nav item. */
 export const resolveChanges = (
-    changes: readonly CanvasChange[],
+    cards: readonly ChangeCard[],
     items: readonly NavItem[],
-    cleared: ReadonlySet<string>
-): { change: CanvasChange; item: NavItem }[] => {
+    state: ChangeState | null,
+    selfId: string | undefined
+): ResolvedChange[] => {
+    if (!state) return [];
     const drafts = new Map<string, NavItem>();
     for (const item of items) if (item.kind === "draft") drafts.set(item.id, item);
-    const result: { change: CanvasChange; item: NavItem }[] = [];
-    for (const change of changes) {
-        if (cleared.has(change.draftId)) continue;
-        const item = drafts.get(change.draftId);
-        if (item) result.push({ change, item });
+    const result: ResolvedChange[] = [];
+    for (const card of cards) {
+        const event = cardEvent(card);
+        if (!isChanged(event, card.draft_id, state, selfId)) continue;
+        const item = drafts.get(card.draft_id);
+        if (item && event) result.push({ item, event });
     }
-    return result;
+    return result.sort((a, b) => b.event.at - a.event.at);
+};
+
+/** "Alex · 2h ago", or "League sync · 2h ago" when nobody made the edit. */
+export const changeMeta = (
+    event: CardEvent,
+    nameOf: (userId: string) => string | undefined,
+    now: number
+): string => {
+    const who =
+        event.editorId === null ? "League sync" : (nameOf(event.editorId) ?? "Someone");
+    return `${who} · ${relativeTime(event.at, now)}`;
+};
+
+/** Record drafts as seen at these edit times (the later time wins). */
+export const withSeen = (
+    state: ChangeState,
+    seen: readonly { id: string; at: string }[]
+): ChangeState => {
+    const next = { ...state.seen };
+    for (const { id, at } of seen) {
+        const current = parse(next[id]);
+        const incoming = parse(at);
+        if (incoming !== null && (current === null || incoming > current)) next[id] = at;
+    }
+    return { ...state, seen: next };
 };

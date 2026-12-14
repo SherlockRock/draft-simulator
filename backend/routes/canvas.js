@@ -459,9 +459,9 @@ router.get("/:canvasId", async (req, res) => {
       include: [{ model: Pool }],
     });
 
-    // Opening the canvas may start a new visit; the drafts changed while this
-    // member was away ride along (null if that could not be worked out).
-    const changes = await canvasChanges.openVisitAndListChanges({
+    // "Changed since your last visit": this member's cutoff and per-draft
+    // seen times; the client works out what changed (null on failure).
+    const changes = await canvasChanges.loadChangeState({
       canvasId: canvas.id,
       userId: user.id,
       userCanvas,
@@ -2984,20 +2984,28 @@ router.delete("/:canvasId", protect, async (req, res) => {
 router.post("/:canvasId/changes/seen", protect, async (req, res) => {
   try {
     const { canvasId } = req.params;
-    const { draftIds } = req.body ?? {};
+    // [{ id, at }]: the draft, and the edit time that was on screen.
+    const { drafts } = req.body ?? {};
     if (
-      !Array.isArray(draftIds) ||
-      draftIds.length === 0 ||
-      draftIds.length > 500 ||
-      !draftIds.every((id) => typeof id === "string" && id.length <= 64)
+      !Array.isArray(drafts) ||
+      drafts.length === 0 ||
+      drafts.length > 500 ||
+      !drafts.every(
+        (d) =>
+          d &&
+          typeof d.id === "string" &&
+          d.id.length <= 64 &&
+          typeof d.at === "string" &&
+          Number.isFinite(Date.parse(d.at)),
+      )
     ) {
-      return res.status(400).json({ error: "draftIds must be 1-500 ids" });
+      return res.status(400).json({ error: "drafts must be 1-500 { id, at }" });
     }
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "view" });
     const ok = await canvasChanges.markDraftsSeen({
       canvasId,
       userId: req.user.id,
-      draftIds,
+      drafts: drafts.map(({ id, at }) => ({ id, at })),
     });
     if (!ok) return res.status(403).json({ error: "Not authorized to access this canvas" });
     res.json({ success: true });
@@ -3014,9 +3022,9 @@ router.post("/:canvasId/changes/seen-all", protect, async (req, res) => {
   try {
     const { canvasId } = req.params;
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "view" });
-    const ok = await canvasChanges.markAllSeen({ canvasId, userId: req.user.id });
-    if (!ok) return res.status(403).json({ error: "Not authorized to access this canvas" });
-    res.json({ success: true });
+    const since = await canvasChanges.markAllSeen({ canvasId, userId: req.user.id });
+    if (!since) return res.status(403).json({ error: "Not authorized to access this canvas" });
+    res.json({ success: true, since });
   } catch (error) {
     if (respondCanvasMutationError(res, error, {
       NOT_AUTHORIZED: "Not authorized to access this canvas",

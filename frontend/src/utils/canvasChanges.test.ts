@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { CanvasChange } from "@draft-sim/shared-types";
 import {
     DWELL_MS,
     advanceDwell,
+    cardEvent,
     changeMeta,
+    isChanged,
     isLookedAt,
     resolveChanges,
-    worldViewRect
+    withSeen,
+    worldViewRect,
+    type ChangeCard
 } from "./canvasChanges";
 import type { NavItem } from "./canvasNav";
 
@@ -62,24 +65,53 @@ describe("advanceDwell", () => {
     });
 });
 
-const change = (draftId: string, extra: Partial<CanvasChange> = {}): CanvasChange => ({
-    draftId,
-    at: "2026-12-13T10:00:00.000Z",
-    editorId: "alex",
-    editorName: "Alex",
-    ...extra
+const NOW = Date.parse("2026-12-13T12:00:00.000Z");
+const iso = (h: number) => new Date(NOW - h * 3600 * 1000).toISOString();
+const card = (
+    draft_id: string,
+    edit: { at?: string | null; by?: string | null } = {},
+    added: { at?: string; by?: string | null } = {}
+): ChangeCard => ({
+    draft_id,
+    createdAt: added.at ?? iso(100),
+    added_by: added.by ?? null,
+    Draft: { last_edited_at: edit.at ?? null, last_edited_by: edit.by ?? null }
 });
 
-describe("changeMeta", () => {
-    const now = Date.parse("2026-12-13T12:00:00.000Z");
-    it("names the editor, or League sync", () => {
-        expect(changeMeta(change("a"), now)).toBe("Alex · 2h ago");
-        expect(changeMeta(change("a", { editorId: null, editorName: null }), now)).toBe(
-            "League sync · 2h ago"
-        );
-        expect(changeMeta(change("a", { editorName: null }), now)).toBe(
-            "A co-coach · 2h ago"
-        );
+describe("cardEvent", () => {
+    it("the later of the content edit and a co-coach adding the card", () => {
+        expect(cardEvent(card("a", { at: iso(2), by: "alex" }))).toEqual({
+            at: Date.parse(iso(2)),
+            iso: iso(2),
+            editorId: "alex"
+        });
+        expect(
+            cardEvent(card("a", { at: iso(5), by: "alex" }, { at: iso(1), by: "sam" }))
+                ?.editorId
+        ).toBe("sam");
+        // An unknown adder never counts; nothing stamped = no event.
+        expect(cardEvent(card("a", {}, { at: iso(1), by: null }))).toBeNull();
+    });
+});
+
+describe("isChanged", () => {
+    const state = { since: iso(10), seen: { seenOld: iso(3), seenNew: iso(1) } };
+    const event = (h: number, by: string | null = "alex") => ({
+        at: Date.parse(iso(h)),
+        iso: iso(h),
+        editorId: by
+    });
+    it("someone else's edit after the cutoff counts; league sync (null) too", () => {
+        expect(isChanged(event(2), "x", state, "me")).toBe(true);
+        expect(isChanged(event(2, null), "x", state, "me")).toBe(true);
+    });
+    it("my own edits, and edits before the cutoff, never count", () => {
+        expect(isChanged(event(2, "me"), "x", state, "me")).toBe(false);
+        expect(isChanged(event(11), "x", state, "me")).toBe(false);
+    });
+    it("seen at an older edit time: a newer edit lights it up again", () => {
+        expect(isChanged(event(2), "seenOld", state, "me")).toBe(true);
+        expect(isChanged(event(2), "seenNew", state, "me")).toBe(false);
     });
 });
 
@@ -94,12 +126,46 @@ describe("resolveChanges", () => {
         bounds: { x: 0, y: 0, width: 1, height: 1 },
         depth: 0
     });
-    it("keeps order, drops cleared ids and drafts no longer on the canvas", () => {
-        const out = resolveChanges(
-            [change("b"), change("gone"), change("a"), change("c")],
-            [item("a"), item("b"), item("c"), item("g", "group")],
-            new Set(["c"])
+    it("newest first, only drafts on the canvas; nothing before the state loads", () => {
+        const cards = [
+            card("a", { at: iso(3), by: "alex" }),
+            card("b", { at: iso(1), by: null }),
+            card("c", { at: iso(2), by: "me" }),
+            card("gone", { at: iso(1), by: "alex" })
+        ];
+        const items = [item("a"), item("b"), item("c")];
+        const state = { since: iso(10), seen: {} };
+        expect(
+            resolveChanges(cards, items, state, "me").map(({ item }) => item.id)
+        ).toEqual(["b", "a"]);
+        expect(resolveChanges(cards, items, null, "me")).toEqual([]);
+    });
+});
+
+describe("changeMeta", () => {
+    const names = (id: string) => (id === "alex" ? "Alex" : undefined);
+    it("names the editor, League sync, or Someone", () => {
+        const at = Date.parse(iso(2));
+        expect(changeMeta({ at, iso: iso(2), editorId: "alex" }, names, NOW)).toBe(
+            "Alex · 2h ago"
         );
-        expect(out.map(({ item }) => item.id)).toEqual(["b", "a"]);
+        expect(changeMeta({ at, iso: iso(2), editorId: null }, names, NOW)).toBe(
+            "League sync · 2h ago"
+        );
+        expect(changeMeta({ at, iso: iso(2), editorId: "zed" }, names, NOW)).toBe(
+            "Someone · 2h ago"
+        );
+    });
+});
+
+describe("withSeen", () => {
+    it("keeps the later seen time per draft", () => {
+        const state = { since: iso(10), seen: { a: iso(1) } };
+        expect(
+            withSeen(state, [
+                { id: "a", at: iso(3) },
+                { id: "b", at: iso(2) }
+            ]).seen
+        ).toEqual({ a: iso(1), b: iso(2) });
     });
 });

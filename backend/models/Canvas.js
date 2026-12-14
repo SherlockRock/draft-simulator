@@ -45,14 +45,14 @@ const UserCanvas = sequelize.define("UserCanvas", {
   lastViewportY: { type: DataTypes.FLOAT, defaultValue: 0 },
   lastZoomLevel: { type: DataTypes.FLOAT, defaultValue: 1 },
   lastAccessedAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
-  // "Changed since your last visit": edits in (changesSeenAt, visitStartedAt]
-  // count, minus the drafts cleared one by one. See services/canvasChanges.js.
+  // "Changed since your last visit": edits by others after changesSeenAt
+  // count until the member has had that edit on screen (changesSeenDrafts:
+  // { [draftId]: the edit time seen }). See services/canvasChanges.js.
   changesSeenAt: { type: DataTypes.DATE, allowNull: true, defaultValue: null },
-  visitStartedAt: { type: DataTypes.DATE, allowNull: true, defaultValue: null },
-  changesSeenDraftIds: {
+  changesSeenDrafts: {
     type: DataTypes.JSONB,
     allowNull: false,
-    defaultValue: [],
+    defaultValue: {},
   },
   permissions: {
     type: DataTypes.ENUM("view", "edit", "admin"),

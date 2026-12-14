@@ -272,7 +272,14 @@ function createCanvasMutationGate({ io }) {
     const payload = {
       id: draftId,
       picks,
-      ...(rows?.[0] ? { picksVersion: rows[0].picksVersion } : {}),
+      ...(rows?.[0]
+        ? {
+            picksVersion: rows[0].picksVersion,
+            // Lets other members' canvases mark the draft changed live.
+            last_edited_at: rows[0].last_edited_at,
+            last_edited_by: rows[0].last_edited_by,
+          }
+        : {}),
     };
     io.to(draftId).emit("draftUpdate", payload, draftId);
     for (const cd of canvasDrafts) {
@@ -301,6 +308,9 @@ function createCanvasMutationGate({ io }) {
         id,
         picks: normalise(draft.picks),
         picksVersion: draft.picksVersion,
+        // "Changed since your last visit", live; the ack schema strips them.
+        last_edited_at: draft.last_edited_at ?? null,
+        last_edited_by: draft.last_edited_by ?? null,
       });
       // Persisted on the row, so an acknowledgement lost across a restart is
       // still safe to retry. A later writer invalidates the old base version.
