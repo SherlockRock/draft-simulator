@@ -1073,6 +1073,40 @@ describe("sortDraftMatches", () => {
         ]);
     });
 
+    it("orders blocks by played date when they have one (series start = earliest game)", () => {
+        // g-old was played after g-new and the loose card, though placed first.
+        const played = drafts.map((cd) =>
+            cd.Draft.id === "old-g1"
+                ? { ...cd, Draft: { ...cd.Draft, playedAt: "2026-09-02T18:00:00Z" } }
+                : cd.Draft.id === "old-g2"
+                  ? { ...cd, Draft: { ...cd.Draft, playedAt: "2026-09-01T18:00:00Z" } }
+                  : cd.Draft.id === "loose-mid"
+                    ? { ...cd, Draft: { ...cd.Draft, playedAt: "2026-07-01T00:00:00Z" } }
+                    : cd
+        );
+        expect(sortDraftMatches(matches, played, groups).map((m) => m.draftId)).toEqual([
+            "old-g1",
+            "old-g2",
+            "new-g1",
+            "loose-mid"
+        ]);
+    });
+
+    it("dates a series by all its games, not only the matched ones", () => {
+        const withUnmatched = [
+            ...drafts,
+            makeDraft("new-g0", fullPicks(), {
+                group_id: "g-new",
+                seriesIndex: 0,
+                playedAt: "2026-07-15T00:00:00Z"
+            })
+        ];
+        // new-g0 isn't a match, but it dates g-new to July: below everything.
+        expect(
+            sortDraftMatches(matches, withUnmatched, groups).map((m) => m.draftId)
+        ).toEqual(["loose-mid", "old-g1", "old-g2", "new-g1"]);
+    });
+
     it("is deterministic regardless of input order", () => {
         const reversed = [...matches].reverse();
         expect(sortDraftMatches(reversed, drafts, groups).map((m) => m.draftId)).toEqual(
@@ -1211,5 +1245,69 @@ describe("placeholder team names never count", () => {
         expect(buildTeamKeyIndex([group]).keysByGroup.get("g1")?.team1).toBe("id:t1");
         const game = makeDraft("d1", fullPicks(), { group_id: "g1" });
         expect(sideOf(game, group, "id:t1")).toBe("blue");
+    });
+});
+
+describe("computeSearchResults — confirmed role filter", () => {
+    const groups = [makeGroup("g1", { blueTeamName: "T1", redTeamName: "GenG" })];
+    const drafts = [
+        // Jinx picked bot (confirmed) by blue.
+        makeDraft("bot", fullPicks({ 13: "Jinx" }), {
+            group_id: "g1",
+            lanes: { Jinx: "bot" },
+            completed: true,
+            winner: "blue"
+        }),
+        // Jinx picked mid (confirmed) by red.
+        makeDraft("mid", fullPicks({ 17: "Jinx" }), {
+            group_id: "g1",
+            lanes: { Jinx: "mid" },
+            completed: true,
+            winner: "blue"
+        }),
+        // Jinx picked with no confirmed role.
+        makeDraft("unset", fullPicks({ 14: "Jinx" }), { group_id: "g1" }),
+        // Jinx banned: a ban never has a role.
+        makeDraft("ban", fullPicks({ 1: "Jinx" }), { group_id: "g1" })
+    ];
+
+    it("keeps only picks with that confirmed role", () => {
+        const results = search(
+            drafts,
+            groups,
+            { ...championOnly("Jinx"), role: "bot" },
+            identity
+        );
+        expect(results.matches.map((m) => m.draftId)).toEqual(["bot"]);
+        expect(results.matches[0].slots.map((slot) => slot.index)).toEqual([13]);
+    });
+
+    it("any role (null or absent) keeps every pick and ban", () => {
+        const ids = (role?: SearchQuery["role"]) =>
+            search(drafts, groups, { ...championOnly("Jinx"), role }, identity)
+                .matches.map((m) => m.draftId)
+                .sort();
+        expect(ids(null)).toEqual(["ban", "bot", "mid", "unset"]);
+        expect(ids()).toEqual(["ban", "bot", "mid", "unset"]);
+    });
+
+    it("counts buckets over the role-filtered slots only", () => {
+        const results = search(
+            drafts,
+            groups,
+            {
+                championId: "Jinx",
+                teamKey: nameKey("T1"),
+                opponentKey: null,
+                bucket: null,
+                scope: "all",
+                role: "mid"
+            },
+            identity
+        );
+        expect(results.matches.map((m) => m.draftId)).toEqual(["mid"]);
+        expect(results.buckets?.pickedAgainst.games).toBe(1);
+        expect(results.buckets?.pickedBy.games).toBe(0);
+        expect(results.buckets?.bannedAgainst.games).toBe(0);
     });
 });

@@ -34,6 +34,13 @@ export const SearchableSelect = (props: props) => {
         if (!selectRef) return;
 
         const rect = selectRef.getBoundingClientRect();
+        const current = dropdownPosition();
+        if (
+            current.top === rect.bottom &&
+            current.left === rect.left &&
+            current.width === rect.width
+        )
+            return;
         setDropdownPosition({
             top: rect.bottom,
             left: rect.left,
@@ -64,14 +71,18 @@ export const SearchableSelect = (props: props) => {
     createEffect(() => {
         if (!dropdownOpen()) return;
 
-        updateDropdownPosition();
-        window.addEventListener("resize", updateDropdownPosition);
-        window.addEventListener("scroll", updateDropdownPosition, true);
+        // The dropdown is portalled with `position: fixed`, so it must follow
+        // the select by hand. Window scroll/resize events miss a moving parent
+        // (dragging the canvas search panel left the list behind), so track
+        // the select's box every frame while open; it only writes on change.
+        let frame = 0;
+        const track = () => {
+            updateDropdownPosition();
+            frame = requestAnimationFrame(track);
+        };
+        track();
 
-        onCleanup(() => {
-            window.removeEventListener("resize", updateDropdownPosition);
-            window.removeEventListener("scroll", updateDropdownPosition, true);
-        });
+        onCleanup(() => cancelAnimationFrame(frame));
     });
 
     const handleSortOptions = (sortInput: string) => {
