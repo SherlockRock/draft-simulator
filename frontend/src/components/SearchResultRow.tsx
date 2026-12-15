@@ -1,8 +1,13 @@
 import { Component, For, Show } from "solid-js";
-import { Pin } from "lucide-solid";
+import { Crown, Pin } from "lucide-solid";
+import type { Lane } from "@draft-sim/shared-types";
+import { FIRST_PICK_GOLD } from "./CanvasSlot";
+import { RoleIcon } from "./RoleIcon";
+import { laneRole } from "../utils/draftLanes";
 import { resolveChampion } from "../utils/constants";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 import type { SearchRowModel } from "../utils/searchRowModel";
+import { formatRowDate, rowDateTitle } from "../utils/searchRowDate";
 
 /** picks[] layout: 0-4 blue bans, 5-9 red bans, 10-14 blue picks, 15-19 red picks. */
 const BLUE_BAN_BASE = 0;
@@ -39,13 +44,13 @@ type SearchResultRowProps = {
     onTogglePin: (draftId: string) => void;
 };
 
-const formatDate = (iso: string): string =>
-    new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-
 const SlotIcon: Component<{
     pick: string;
     highlight: "pick" | "ban" | null;
     variant: "pick" | "ban";
+    /** Confirmed role, shown as the cards' badge in the inner bottom corner. */
+    lane?: Lane | null;
+    side?: "blue" | "red";
 }> = (props) => {
     const champ = () =>
         props.pick !== "" ? (resolveChampion(props.pick) ?? null) : null;
@@ -54,7 +59,7 @@ const SlotIcon: Component<{
         // img would desaturate the ring with it, and a matched ban should read
         // as a knocked-out icon inside a full-colour crimson ring.
         <div
-            class="aspect-square min-w-7 flex-1 rounded"
+            class="relative aspect-square min-w-7 flex-1 rounded"
             classList={{
                 "ring-2 ring-darius-ember/90": props.highlight === "pick",
                 "ring-2 ring-darius-crimson/90": props.highlight === "ban"
@@ -70,6 +75,20 @@ const SlotIcon: Component<{
                     "opacity-50": champ() === null
                 }}
             />
+            <Show when={champ() !== null && props.lane}>
+                {(lane) => (
+                    <span
+                        data-row-lane={lane()}
+                        class="absolute bottom-0 flex rounded bg-slate-900/90 p-px"
+                        classList={{
+                            "right-0": props.side !== "red",
+                            "left-0": props.side === "red"
+                        }}
+                    >
+                        <RoleIcon role={laneRole(lane())} active class="h-2.5 w-2.5" />
+                    </span>
+                )}
+            </Show>
         </div>
     );
 };
@@ -109,6 +128,16 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
         </div>
     );
 
+    // The cards' winner mark (lucide Crown, ember), after the winner's name.
+    const crown = () => (
+        <Crown
+            size={12}
+            data-winner-mark="row"
+            aria-label="Won"
+            class="shrink-0 text-darius-ember"
+        />
+    );
+
     const pickSide = (base: number, side: "blue" | "red") => (
         <div class="flex justify-between gap-1.5">
             <For
@@ -116,13 +145,23 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                     props.row.firstPick === side ? FIRST_PICK_GROUPS : SECOND_PICK_GROUPS
                 }
             >
-                {(group) => {
+                {(group, groupIndex) => {
+                    // A series game's first pick gets the cards' gold underline:
+                    // the first-pick side's opening group holds just that pick.
+                    const firstPickMark = () =>
+                        props.row.isSeriesGame &&
+                        props.row.firstPick === side &&
+                        groupIndex() === 0;
                     return (
                         <div
                             class="flex min-w-0 basis-0 gap-0.5 border-b-2 pb-1"
+                            data-first-pick={firstPickMark() ? "" : undefined}
                             style={{
                                 "flex-grow": String(group.length),
-                                "max-width": groupMaxWidth(group.length)
+                                "max-width": groupMaxWidth(group.length),
+                                ...(firstPickMark()
+                                    ? { "border-bottom-color": FIRST_PICK_GOLD }
+                                    : {})
                             }}
                             classList={{
                                 "border-sky-400/50": side === "blue",
@@ -137,6 +176,8 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                                             props.row.matchedSlots[base + offset] ?? null
                                         }
                                         variant="pick"
+                                        lane={props.row.lanes[base + offset] ?? null}
+                                        side={side}
                                     />
                                 )}
                             </For>
@@ -172,22 +213,14 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                         />
                     )}
                 </Show>
-                <Show when={props.row.outcome}>
-                    {(outcome) => (
-                        <span
-                            class="font-bold"
-                            classList={{
-                                "text-emerald-400": outcome() === "win",
-                                "text-darius-crimson": outcome() === "loss",
-                                "text-darius-text-secondary": outcome() === "noResult"
-                            }}
-                        >
-                            {outcome() === "win" ? "W" : outcome() === "loss" ? "L" : "–"}
-                        </span>
-                    )}
-                </Show>
-                <span class="min-w-0 truncate font-semibold text-darius-text-primary">
-                    {props.row.leftTeam ?? "—"} vs {props.row.rightTeam ?? "—"}
+                <span class="flex min-w-0 items-center gap-1 font-semibold text-darius-text-primary">
+                    <span class="truncate">{props.row.leftTeam ?? "—"}</span>
+                    <Show when={props.row.winner === "left"}>{crown()}</Show>
+                    <span class="shrink-0 font-normal text-darius-text-secondary">
+                        vs
+                    </span>
+                    <span class="truncate">{props.row.rightTeam ?? "—"}</span>
+                    <Show when={props.row.winner === "right"}>{crown()}</Show>
                 </span>
                 <Show when={props.row.inProgress}>
                     <span class="shrink-0 text-darius-ember">in progress</span>
@@ -197,8 +230,11 @@ export const SearchResultRow: Component<SearchResultRowProps> = (props) => {
                 </span>
                 <Show when={props.row.date}>
                     {(date) => (
-                        <span class="shrink-0 text-darius-text-secondary">
-                            {formatDate(date())}
+                        <span
+                            class="shrink-0 text-darius-text-secondary"
+                            title={rowDateTitle(date(), props.row.dateKind)}
+                        >
+                            {formatRowDate(date())}
                         </span>
                     )}
                 </Show>

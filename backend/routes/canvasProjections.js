@@ -16,6 +16,7 @@ const Pool = require("../models/Pool.js");
 const VersusDraft = require("../models/VersusDraft.js");
 const LeagueSeries = require("../models/LeagueSeries.js");
 const LeagueStage = require("../models/LeagueStage.js");
+const LeagueGame = require("../models/LeagueGame.js");
 const { esclubSerieUrl } = require("../utils/esclubLinks");
 
 // Single source of truth for the canvas payload shape. Fourteen call sites
@@ -171,6 +172,111 @@ function projectGroup(group) {
  * because the client reconciles the array it is handed. Add a field here,
  * not at a call site.
  */
+// The game's VersusDraft (and, for an esclub import, its LeagueSeries), loaded
+// only to work out `playedAt`; stripped again in `withPlayedAt`.
+const DRAFT_PLAYED_INCLUDE = {
+  model: VersusDraft,
+  attributes: ["origin", "league_series_id"],
+  required: false,
+  include: [
+    {
+      model: LeagueSeries,
+      as: "LeagueSeries",
+      attributes: ["starts_at"],
+      required: false,
+    },
+  ],
+};
+
+function isoOrNull(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/**
+ * When a game was actually played, for the search rows (Rourke, 2026-12-14):
+ * an esclub import's match start (falling back to the series start), or the
+ * moment a live versus game's last pick locked. Null for everything else
+ * (manual series, plain drafts): the client shows the canvas date there.
+ * @param {{ completedAt?: Date|string|null, seriesIndex?: number|null }} draft
+ * @param {{ origin?: string, league_series_id?: string|null,
+ *   LeagueSeries?: { starts_at?: Date|string|null }|null }|null} versusDraft
+ * @param {Map<string, Date|string|null>} playedAtByGame  "seriesId:number" → played_at
+ * @returns {string|null}
+ */
+function playedAtFor(draft, versusDraft, playedAtByGame) {
+  if (!versusDraft) return null;
+  if (versusDraft.league_series_id) {
+    const key = `${versusDraft.league_series_id}:${draft.seriesIndex}`;
+    return (
+      isoOrNull(playedAtByGame.get(key)) ??
+      isoOrNull(versusDraft.LeagueSeries?.starts_at)
+    );
+  }
+  if (versusDraft.origin === "live") return isoOrNull(draft.completedAt);
+  return null;
+}
+
+// raw+nest leaves an all-null object for a missing LEFT JOIN row.
+function presentVersusDraft(versusDraft) {
+  return versusDraft && (versusDraft.origin || versusDraft.league_series_id)
+    ? versusDraft
+    : null;
+}
+
+async function playedAtIndex(rows) {
+  const seriesIds = [
+    ...new Set(
+      rows
+        .map((row) => presentVersusDraft(row.Draft?.VersusDraft)?.league_series_id)
+        .filter(Boolean),
+    ),
+  ];
+  const index = new Map();
+  if (seriesIds.length === 0) return index;
+  const games = await LeagueGame.findAll({
+    where: { series_id: seriesIds },
+    attributes: ["series_id", "number", "played_at"],
+    raw: true,
+  });
+  for (const game of games) {
+    index.set(`${game.series_id}:${game.number}`, game.played_at);
+  }
+  return index;
+}
+
+/**
+ * The Draft include for every CanvasDraft list sent to the client (raw +
+ * nest). Pair it with `withPlayedAt`, which turns its extra fields into
+ * `Draft.playedAt` and removes them.
+ */
+const CANVAS_DRAFT_DRAFT_INCLUDE = {
+  model: Draft,
+  attributes: [...DRAFT_ATTRIBUTES, "completedAt"],
+  include: [DRAFT_PLAYED_INCLUDE],
+};
+
+/** Adds `Draft.playedAt` and drops the helper fields it was computed from. */
+async function withPlayedAt(rows) {
+  const index = await playedAtIndex(rows);
+  return rows.map((row) => {
+    if (!row.Draft) return row;
+    const { VersusDraft: versusDraft, completedAt, ...draft } = row.Draft;
+    return {
+      ...row,
+      Draft: {
+        ...draft,
+        playedAt: playedAtFor(
+          { completedAt, seriesIndex: draft.seriesIndex },
+          presentVersusDraft(versusDraft),
+          index,
+        ),
+      },
+    };
+  });
+}
+
 async function buildCanvasSnapshot(canvasId) {
   const [canvas, drafts, connections, groups, annotations, poolPlacements] =
     await Promise.all([
@@ -178,7 +284,7 @@ async function buildCanvasSnapshot(canvasId) {
       CanvasDraft.findAll({
         where: { canvas_id: canvasId },
         attributes: CANVAS_DRAFT_ATTRIBUTES,
-        include: [{ model: Draft, attributes: DRAFT_ATTRIBUTES }],
+        include: [CANVAS_DRAFT_DRAFT_INCLUDE],
         raw: true,
         nest: true,
       }),
@@ -196,7 +302,7 @@ async function buildCanvasSnapshot(canvasId) {
 
   return {
     canvas: canvas ? canvas.toJSON() : null,
-    drafts,
+    drafts: await withPlayedAt(drafts),
     connections,
     groups: groups.map(projectGroup),
     annotations: annotations.map((annotation) => annotation.toJSON()),
@@ -210,5 +316,8 @@ module.exports = {
   TEAM_INCLUDE,
   GROUP_INCLUDE,
   projectGroup,
+  CANVAS_DRAFT_DRAFT_INCLUDE,
+  playedAtFor,
+  withPlayedAt,
   buildCanvasSnapshot,
 };

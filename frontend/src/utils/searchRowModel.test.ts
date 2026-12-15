@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CanvasDraft } from "./schemas";
+import type { CanvasDraft, CanvasGroup } from "./schemas";
 import type { DraftMatch } from "./canvasSearch";
 import { buildSearchRowModel } from "./searchRowModel";
 
@@ -27,14 +27,13 @@ const match = (draftId: string, overrides: Partial<DraftMatch> = {}): DraftMatch
 });
 
 describe("buildSearchRowModel", () => {
-    it("maps matched slots to index -> phase and carries outcome/teamSide", () => {
+    it("maps matched slots to index -> phase and carries teamSide", () => {
         const row = buildSearchRowModel(
             makeDraft("d1", fullPicks()),
             undefined,
             match("d1")
         );
         expect(row.matchedSlots).toEqual({ 2: "ban", 11: "pick" });
-        expect(row.outcome).toBe("win");
         expect(row.teamSide).toBe("blue");
         expect(row.label).toBe("label-d1");
     });
@@ -54,9 +53,54 @@ describe("buildSearchRowModel", () => {
     it("a pinned row the query does not match shows the bare draft (R6)", () => {
         const row = buildSearchRowModel(makeDraft("d3", fullPicks()), undefined, null);
         expect(row.matchedSlots).toEqual({});
-        expect(row.outcome).toBeNull();
+        expect(row.winner).toBeNull();
         expect(row.teamSide).toBeNull();
         expect(row.inProgress).toBe(false);
+    });
+
+    it("marks series games and their winner column; other drafts get neither", () => {
+        const series = {
+            id: "g1",
+            type: "series",
+            metadata: {}
+        } as unknown as CanvasGroup;
+        const custom = {
+            id: "g2",
+            type: "custom",
+            metadata: {}
+        } as unknown as CanvasGroup;
+        const blueWon = makeDraft("d14", fullPicks());
+        blueWon.Draft.winner = "blue";
+        expect(buildSearchRowModel(blueWon, series, null)).toMatchObject({
+            isSeriesGame: true,
+            winner: "left"
+        });
+        const redWon = makeDraft("d15", fullPicks());
+        redWon.Draft.winner = "red";
+        expect(buildSearchRowModel(redWon, series, null).winner).toBe("right");
+        expect(buildSearchRowModel(redWon, custom, null)).toMatchObject({
+            isSeriesGame: false,
+            winner: null
+        });
+        expect(buildSearchRowModel(redWon, undefined, null).winner).toBeNull();
+        expect(
+            buildSearchRowModel(makeDraft("d16", fullPicks()), series, null).winner
+        ).toBeNull();
+    });
+
+    it("maps confirmed roles to pick slots, dropping stale and unset ones", () => {
+        const picks = fullPicks();
+        picks[10] = "Gnar";
+        picks[16] = "Ahri";
+        const cd = makeDraft("d17", picks);
+        cd.Draft.lanes = { Gnar: "top", Ahri: "mid", Nobody: "bot" };
+        expect(buildSearchRowModel(cd, undefined, null).lanes).toEqual({
+            10: "top",
+            16: "mid"
+        });
+        expect(
+            buildSearchRowModel(makeDraft("d18", picks), undefined, null).lanes
+        ).toEqual({});
     });
 
     it("carries firstPick through, defaulting to blue when the draft omits it", () => {
@@ -76,7 +120,7 @@ describe("buildSearchRowModel", () => {
         expect(row.picks).not.toBe(picks);
     });
 
-    it("date precedence: Draft.createdAt wins over the card's createdAt", () => {
+    it("date precedence without a played date: Draft.createdAt wins over the card's createdAt", () => {
         const cd: CanvasDraft = {
             ...makeDraft("d5", fullPicks()),
             createdAt: "2026-08-02T00:00:00Z"
@@ -94,6 +138,26 @@ describe("buildSearchRowModel", () => {
         );
         expect(
             buildSearchRowModel(makeDraft("d7", fullPicks()), undefined, null).date
+        ).toBeNull();
+    });
+
+    it("a played date wins over every canvas date and is marked played", () => {
+        const cd: CanvasDraft = {
+            ...makeDraft("d12", fullPicks()),
+            createdAt: "2026-08-02T00:00:00Z"
+        };
+        cd.Draft.createdAt = "2026-08-01T00:00:00Z";
+        cd.Draft.playedAt = "2026-03-04T18:12:00.000Z";
+        const row = buildSearchRowModel(cd, undefined, null);
+        expect(row.date).toBe("2026-03-04T18:12:00.000Z");
+        expect(row.dateKind).toBe("played");
+        cd.Draft.playedAt = null;
+        expect(buildSearchRowModel(cd, undefined, null)).toMatchObject({
+            date: "2026-08-01T00:00:00Z",
+            dateKind: "added"
+        });
+        expect(
+            buildSearchRowModel(makeDraft("d13", fullPicks()), undefined, null).dateKind
         ).toBeNull();
     });
 

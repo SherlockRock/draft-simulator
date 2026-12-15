@@ -69,6 +69,10 @@ export const CanvasDraftInnerSchema = z.object({
   blueSideTeam: z.union([z.literal(1), z.literal(2)]).optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
+  // When the game was actually played (esclub match start, else series
+  // start; a live versus game's finish). Null/absent: the card's canvas date
+  // stands in. Sent only by the canvas snapshot and GET /canvas/:id.
+  playedAt: z.string().nullable().optional(),
   // "Changed since your last visit": the last content edit and its author
   // (null author with a time = league sync).
   last_edited_at: z.string().nullable().optional(),

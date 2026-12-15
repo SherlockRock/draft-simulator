@@ -4,6 +4,7 @@ import {
     effectiveGameType,
     type SearchScope
 } from "./gameClassification";
+import { laneOf, type Lane } from "@draft-sim/shared-types";
 import type { CanvasDraft, CanvasGroup } from "./schemas";
 import type { SearchTeamKey, TeamKeyIndex } from "./searchTeamKeys";
 
@@ -40,6 +41,12 @@ export type SearchQuery = {
      * appearsInScope.
      */
     scope: SearchScope;
+    /**
+     * Only with a champion: keep the slots where that champion was PICKED with
+     * this confirmed role (Draft.lanes). Bans and picks without a confirmed
+     * role never match. Absent/null = any. Ignored by team-only search.
+     */
+    role?: Lane | null;
 };
 
 export type MatchSlot = {
@@ -276,8 +283,14 @@ export const computeSearchResults = (
         }
 
         const allSlots: MatchSlot[] = [];
+        const role = query.role ?? null;
         canvasDraft.Draft.picks.forEach((value, index) => {
             if (value === "" || resolvePick(value) !== championId) return;
+            if (
+                role !== null &&
+                laneOf(canvasDraft.Draft.lanes, canvasDraft.Draft.picks, index) !== role
+            )
+                return;
             const kind = classifySlot(index);
             allSlots.push({
                 index,
@@ -341,8 +354,11 @@ type MatchSortKey = {
 
 /**
  * Stable deterministic result order (R10): blocks newest-first, where a block
- * is a group (createdAt) or a loose card (its own single-row block); within a
- * group, ascending seriesIndex, then draft createdAt, then draftId. Never
+ * is a group or a loose card (its own single-row block). A block's time is
+ * when it was played (Rourke, 2026-12-14): a group's earliest Draft.playedAt
+ * (the series start), a loose card's own playedAt; without one, its canvas
+ * createdAt. Within a group, ascending seriesIndex, then draft createdAt,
+ * then draftId. Never
  * match-discovery order, never world position — rows must not jump under the
  * reader when cards move or picks land.
  */
@@ -353,13 +369,24 @@ export const sortDraftMatches = (
 ): DraftMatch[] => {
     const draftById = new Map(drafts.map((cd) => [cd.Draft.id, cd]));
     const groupById = new Map(groups.map((group) => [group.id, group]));
+    // Earliest played time per group, over ALL its drafts (not only the
+    // matched ones), so a series keeps one place whichever games match.
+    const groupPlayedTime = new Map<string, number>();
+    for (const cd of drafts) {
+        const played = parseTime(cd.Draft.playedAt ?? undefined);
+        if (!cd.group_id || played === 0) continue;
+        const current = groupPlayedTime.get(cd.group_id);
+        if (current === undefined || played < current) {
+            groupPlayedTime.set(cd.group_id, played);
+        }
+    }
     const keyFor = (match: DraftMatch): MatchSortKey => {
         const cd = draftById.get(match.draftId);
         const group = match.groupId !== null ? groupById.get(match.groupId) : undefined;
         const draftTime = parseTime(cd?.Draft.createdAt ?? cd?.createdAt);
         if (group) {
             return {
-                blockTime: parseTime(group.createdAt),
+                blockTime: groupPlayedTime.get(group.id) ?? parseTime(group.createdAt),
                 blockId: group.id,
                 seriesIndex: cd?.Draft.seriesIndex ?? Number.MAX_SAFE_INTEGER,
                 draftTime,
@@ -367,7 +394,7 @@ export const sortDraftMatches = (
             };
         }
         return {
-            blockTime: draftTime,
+            blockTime: parseTime(cd?.Draft.playedAt ?? undefined) || draftTime,
             blockId: match.draftId,
             seriesIndex: 0,
             draftTime,

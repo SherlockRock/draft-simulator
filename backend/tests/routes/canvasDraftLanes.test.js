@@ -66,7 +66,7 @@ describe("PUT draft lanes", () => {
     }, { transaction });
     expect(transaction.commit).toHaveBeenCalledOnce();
     expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasUpdate",
-      expect.objectContaining({ drafts: [{ draft_id: "d1", Draft: { lanes: response.body.lanes } }] }));
+      expect.objectContaining({ drafts: [{ draft_id: "d1", Draft: { lanes: response.body.lanes, playedAt: null } }] }));
     const query = CanvasDraft.findAll.mock.calls.map(([q]) => q).find((q) => q?.include);
     expect(query.include[0].attributes).toContain("lanes");
     expect(query.include[0].attributes).not.toContain("lanesEdited");

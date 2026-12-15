@@ -13,6 +13,10 @@ import { createStore, reconcile } from "solid-js/store";
 import { Undo2, X } from "lucide-solid";
 import { SearchableSelect } from "./SearchableSelect";
 import { SearchResultRow } from "./SearchResultRow";
+import { RoleIcon } from "./RoleIcon";
+import { LANES, type Lane } from "@draft-sim/shared-types";
+import { laneRole } from "../utils/draftLanes";
+import { ROLE_LABELS } from "../utils/championRoles";
 import { championById, champions } from "../utils/constants";
 import type { ScopeHint, SearchBucket, SearchResults } from "../utils/canvasSearch";
 import { SCOPE_VALUES, type SearchScope } from "../utils/gameClassification";
@@ -69,6 +73,9 @@ type CanvasSearchPanelProps = {
     onBucketChange: (bucket: SearchBucket | null) => void;
     scope: Accessor<SearchScope>;
     onScopeChange: (scope: SearchScope) => void;
+    /** Confirmed-role filter for the champion; null = any role. */
+    role: Accessor<Lane | null>;
+    onRoleChange: (role: Lane | null) => void;
     results: Accessor<SearchResults | null>;
     pinnedRows: Accessor<SearchRowModel[]>;
     resultRows: Accessor<SearchRowModel[]>;
@@ -357,8 +364,15 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
             </div>
 
             <div class="flex flex-col gap-2 px-3 pt-2">
+                {/*
+                  The three selects share one line and shrink to fit it (up to
+                  their old fixed widths) rather than wrap: the default panel
+                  is only ~6px wider than they are, so a slightly narrower
+                  panel used to push the opponent select onto its own row.
+                  They wrap only below ~470px.
+                */}
                 <div class="flex flex-wrap items-center gap-2">
-                    <div class="w-52">
+                    <div class="min-w-0 max-w-52 flex-[13_1_10rem]">
                         <SearchableSelect
                             placeholder="Champion…"
                             currentlySelected={initialChampionName()}
@@ -370,7 +384,7 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
                             textInput={true}
                         />
                     </div>
-                    <div class="w-44">
+                    <div class="min-w-0 max-w-44 flex-[11_1_8rem]">
                         <SearchableSelect
                             placeholder="Team (optional)"
                             currentlySelected={props.teamLabel() ?? ""}
@@ -386,7 +400,7 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
                             textInput={true}
                         />
                     </div>
-                    <div class="w-44">
+                    <div class="min-w-0 max-w-44 flex-[11_1_8rem]">
                         <SearchableSelect
                             placeholder="Opponent…"
                             currentlySelected={props.opponentLabel() ?? ""}
@@ -435,6 +449,60 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
                         )}
                     </For>
                 </div>
+
+                {/*
+                  Confirmed roles (Draft.lanes) only: a pick nobody set a role
+                  for never matches a role. Champion searches only, so the row
+                  stays hidden until a champion is chosen.
+                */}
+                <Show when={props.championId() !== null}>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-xs text-darius-text-secondary">As</span>
+                        <button
+                            type="button"
+                            onClick={() => props.onRoleChange(null)}
+                            aria-pressed={props.role() === null}
+                            class="rounded-full border px-2.5 py-0.5 text-xs transition-colors"
+                            classList={{
+                                "border-darius-purple-bright bg-darius-purple/25 text-darius-text-primary":
+                                    props.role() === null,
+                                "border-darius-border bg-darius-card text-darius-text-secondary hover:border-darius-purple-bright/60":
+                                    props.role() !== null
+                            }}
+                        >
+                            Any role
+                        </button>
+                        <For each={LANES}>
+                            {(lane) => (
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        props.onRoleChange(
+                                            props.role() === lane ? null : lane
+                                        )
+                                    }
+                                    aria-pressed={props.role() === lane}
+                                    aria-label={`Confirmed ${ROLE_LABELS[laneRole(lane)]}`}
+                                    title={`Picked as ${ROLE_LABELS[laneRole(lane)]} (confirmed role)`}
+                                    class="flex items-center rounded-full border px-2 py-1 transition-colors"
+                                    classList={{
+                                        "border-darius-purple-bright bg-darius-purple/25":
+                                            props.role() === lane,
+                                        "border-darius-border bg-darius-card hover:border-darius-purple-bright/60":
+                                            props.role() !== lane
+                                    }}
+                                >
+                                    <RoleIcon
+                                        role={laneRole(lane)}
+                                        active={props.role() === lane}
+                                        label=""
+                                        class="h-3.5 w-3.5"
+                                    />
+                                </button>
+                            )}
+                        </For>
+                    </div>
+                </Show>
 
                 <Show when={props.results()?.teamRecord}>
                     {(record) => (
