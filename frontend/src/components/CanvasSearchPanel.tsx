@@ -364,8 +364,15 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
             </div>
 
             <div class="flex flex-col gap-2 px-3 pt-2">
+                {/*
+                  The three selects share one line and shrink to fit it (up to
+                  their old fixed widths) rather than wrap: the default panel
+                  is only ~6px wider than they are, so a slightly narrower
+                  panel used to push the opponent select onto its own row.
+                  They wrap only below ~470px.
+                */}
                 <div class="flex flex-wrap items-center gap-2">
-                    <div class="w-52">
+                    <div class="min-w-0 max-w-52 flex-[13_1_10rem]">
                         <SearchableSelect
                             placeholder="Champion…"
                             currentlySelected={initialChampionName()}
@@ -377,7 +384,7 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
                             textInput={true}
                         />
                     </div>
-                    <div class="w-44">
+                    <div class="min-w-0 max-w-44 flex-[11_1_8rem]">
                         <SearchableSelect
                             placeholder="Team (optional)"
                             currentlySelected={props.teamLabel() ?? ""}
@@ -393,7 +400,7 @@ export const CanvasSearchPanel = (props: CanvasSearchPanelProps) => {
                             textInput={true}
                         />
                     </div>
-                    <div class="w-44">
+                    <div class="min-w-0 max-w-44 flex-[11_1_8rem]">
                         <SearchableSelect
                             placeholder="Opponent…"
                             currentlySelected={props.opponentLabel() ?? ""}
