@@ -27,8 +27,11 @@ export const clampZoom = (zoom: number): number =>
  * EXIT is above ENTER so the state machine has hysteresis: without a band, hovering
  * on the threshold swaps every card's interior back and forth on alternate frames.
  */
-export const LOD_ENTER_ZOOM = 0.3;
-export const LOD_EXIT_ZOOM = 0.345;
+// Raised from 0.3 / 0.345 one wheel notch (Rourke, 2026-12-15): the full card
+// at ~0.31 was too small to read and the zoomed-out view reads better there.
+// Exit is enter × 1.15, as before.
+export const LOD_ENTER_ZOOM = 0.33;
+export const LOD_EXIT_ZOOM = 0.3795;
 
 /**
  * Hysteresis state machine for the LOD. Pure so it can be tested directly; the
@@ -57,11 +60,10 @@ export const LEGIBILITY_FLOOR_PX = 6;
  * `LOD_ENTER_ZOOM`: without a band, hovering on the threshold swaps every
  * note's interior back and forth on alternate frames.
  *
- * It is the same 1.15 the LOD band uses (0.345 / 0.3), so the two agree by
- * construction rather than by coincidence — and for the DEFAULT `md` preset
- * the numbers land on top of each other exactly (6/20 = 0.3, 6.9/20 = 0.345).
- * That coincidence is real but load-bearing on nothing: change the floor or a
- * preset and it dissolves without breaking anything.
+ * It is the same 1.15 the LOD band uses (0.3795 / 0.33), so the two agree by
+ * construction rather than by coincidence. (For the DEFAULT `md` preset the
+ * numbers used to land exactly on the LOD's, 6/20 = 0.3; the LOD has since
+ * moved to 0.33 and nothing depended on that.)
  */
 export const LEGIBILITY_EXIT_RATIO = 1.15;
 

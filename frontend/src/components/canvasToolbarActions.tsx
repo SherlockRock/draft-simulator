@@ -276,17 +276,19 @@ const multiActions = (
     ctx: ToolbarContext,
     items: readonly SelectionItem[]
 ): ToolbarModel => {
-    const actions: ToolbarAction[] = [zoomAction(ctx, items)];
+    // Move leads the row (Rourke, 2026-12-15): a drag handle, icon only.
+    const actions: ToolbarAction[] = [];
+    if (ctx.canEdit)
+        actions.push({
+            id: "move",
+            label: "Move",
+            title: "Drag to move the whole selection",
+            icon: <Move size={ICON} />,
+            onDragStart: (e) => ctx.startSelectionDrag(e)
+        });
+    actions.push(zoomAction(ctx, items));
     if (ctx.canEdit)
         actions.push(
-            {
-                id: "move",
-                label: "Move",
-                title: "Drag to move the whole selection",
-                icon: <Move size={ICON} />,
-                showLabel: true,
-                onDragStart: (e) => ctx.startSelectionDrag(e)
-            },
             {
                 id: "group",
                 label: "Group",

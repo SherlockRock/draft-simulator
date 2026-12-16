@@ -179,10 +179,11 @@ describe("buildToolbarModel", () => {
             { kind: "draft", id: "b" }
         ]);
         expect(model?.heading).toBe("2 selected");
-        expect(ids(model)).toEqual(["zoom", "move", "group", "move-to-group", "delete"]);
-        // Move is a drag handle, not a click.
+        expect(ids(model)).toEqual(["move", "zoom", "group", "move-to-group", "delete"]);
+        // Move is an icon-only drag handle, not a click.
         const move = model!.actions.find((a) => a.id === "move")!;
         expect(move.onClick).toBeUndefined();
+        expect(move.showLabel).toBeFalsy();
         const press = new MouseEvent("mousedown");
         move.onDragStart!(press);
         expect(ctx.startSelectionDrag).toHaveBeenCalledWith(press);
