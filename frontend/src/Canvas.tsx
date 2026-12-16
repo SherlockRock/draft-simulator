@@ -8569,6 +8569,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 champions: pool.Pool.champions
             }),
         deletePool: (pool) => setPoolPendingDelete(pool),
+        startSelectionDrag: (e: MouseEvent) => void canvasSelection.startSelectionDrag(e),
         groupSelection: () => void groupItems(items),
         moveTargets: () =>
             moveTargetsFor(canvasTree(), items).map((group) => ({

@@ -57,6 +57,7 @@ const ctxWith = (
         editPool: fn(),
         savePool: fn(),
         deletePool: fn(),
+        startSelectionDrag: fn(),
         groupSelection: fn(),
         moveTargets: vi.fn(() => []),
         deleteSelection: fn()
@@ -178,9 +179,15 @@ describe("buildToolbarModel", () => {
             { kind: "draft", id: "b" }
         ]);
         expect(model?.heading).toBe("2 selected");
-        expect(ids(model)).toEqual(["zoom", "group", "move-to-group", "delete"]);
+        expect(ids(model)).toEqual(["zoom", "move", "group", "move-to-group", "delete"]);
+        // Move is a drag handle, not a click.
+        const move = model!.actions.find((a) => a.id === "move")!;
+        expect(move.onClick).toBeUndefined();
+        const press = new MouseEvent("mousedown");
+        move.onDragStart!(press);
+        expect(ctx.startSelectionDrag).toHaveBeenCalledWith(press);
         expect(ctx.moveTargets).not.toHaveBeenCalled();
-        model?.actions[2].menu?.items();
+        model?.actions.find((a) => a.id === "move-to-group")?.menu?.items();
         expect(ctx.moveTargets).toHaveBeenCalledOnce();
     });
 

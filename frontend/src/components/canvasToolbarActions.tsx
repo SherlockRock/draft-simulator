@@ -6,6 +6,7 @@ import {
     FolderInput,
     FolderOutput,
     Group as GroupIcon,
+    Move,
     Pencil,
     RefreshCw,
     Save,
@@ -65,6 +66,8 @@ export type ToolbarContext = {
     savePool: (pool: CanvasPoolPlacement) => void;
     deletePool: (pool: CanvasPoolPlacement) => void;
     // Selection
+    /** Press-and-drag on the Move handle moves the whole selection. */
+    startSelectionDrag: (e: MouseEvent) => void;
     groupSelection: () => void;
     moveTargets: () => ToolbarMenuItem[];
     deleteSelection: () => void;
@@ -276,6 +279,14 @@ const multiActions = (
     const actions: ToolbarAction[] = [zoomAction(ctx, items)];
     if (ctx.canEdit)
         actions.push(
+            {
+                id: "move",
+                label: "Move",
+                title: "Drag to move the whole selection",
+                icon: <Move size={ICON} />,
+                showLabel: true,
+                onDragStart: (e) => ctx.startSelectionDrag(e)
+            },
             {
                 id: "group",
                 label: "Group",

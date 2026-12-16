@@ -100,6 +100,9 @@ type MultiDrag = {
     plan: MultiDragPlan;
     applied: WorldPoint;
     moved: boolean;
+    /** Started from the toolbar's Move handle: a click without a drag keeps
+     *  the whole selection instead of narrowing it to the pressed item. */
+    keepSelection?: boolean;
 };
 
 /** Canvas-wide selection. Store and persistence writes remain owned by Canvas. */
@@ -262,7 +265,15 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         }
         if (selectionSize(selected) === 1) return !deps.canEdit();
         e.preventDefault();
-        const plan = planMultiDrag(selected, {
+        beginMultiDrag(item, e, false);
+        return true;
+    };
+    const beginMultiDrag = (
+        item: SelectionItem,
+        e: MouseEvent,
+        keepSelection: boolean
+    ) => {
+        const plan = planMultiDrag(selection(), {
             originOf,
             ancestorGroupIds: (root) => {
                 const ancestors: string[] = [];
@@ -293,8 +304,21 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
             startWorld: deps.screenToWorld(e.clientX, e.clientY),
             plan,
             applied: { x: 0, y: 0 },
-            moved: false
+            moved: false,
+            keepSelection
         });
+    };
+    /**
+     * The toolbar's Move handle: drags the whole selection from a press on the
+     * handle, the same gesture as pressing one of the selected items. False
+     * when there is nothing to move.
+     */
+    const startSelectionDrag = (e: MouseEvent): boolean => {
+        if (e.button !== 0 || deps.isConnectionMode() || !deps.canEdit()) return false;
+        const [first] = selectionItems(selection());
+        if (!first) return false;
+        e.preventDefault();
+        beginMultiDrag(first, e, true);
         return true;
     };
     const startMarquee = (e: MouseEvent) => {
@@ -399,8 +423,9 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         const md = multiDrag();
         if (!md) return false;
         setMultiDrag(null);
-        if (!md.moved) setSelection(selectOnly(md.pressed));
-        else if (deps.canEdit() && deps.commitDrop) {
+        if (!md.moved) {
+            if (!md.keepSelection) setSelection(selectOnly(md.pressed));
+        } else if (deps.canEdit() && deps.commitDrop) {
             deps.commitDrop(md.plan);
         } else if (deps.canEdit()) {
             const payload = commitPayload(md.plan, current);
@@ -475,6 +500,7 @@ export const useCanvasSelection = (deps: SelectionDeps) => {
         clearSelection,
         cancelGesture,
         handleSelectPress,
+        startSelectionDrag,
         startMarquee,
         onMouseMove,
         onMouseUp,

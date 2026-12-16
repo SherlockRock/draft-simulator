@@ -34,6 +34,9 @@ export type ToolbarAction = {
     label: string;
     icon?: JSX.Element;
     onClick?: () => void;
+    /** A drag handle: a left press starts the gesture (the toolbar steps
+     *  aside while it runs). Takes the place of `onClick`. */
+    onDragStart?: (e: MouseEvent) => void;
     /** A submenu opened under the row instead of a click action. */
     /** A submenu under the row. `items` runs only when it opens. */
     menu?: { items: () => ToolbarMenuItem[]; empty: string; heading: string };
@@ -163,6 +166,11 @@ export const SelectionToolbar = (props: SelectionToolbarProps) => {
                                 }
                                 disabled={action.disabled}
                                 data-toolbar-action={action.id}
+                                onMouseDown={(e) => {
+                                    if (!action.onDragStart || e.button !== 0) return;
+                                    setOpenMenu(null);
+                                    action.onDragStart(e);
+                                }}
                                 onClick={() => {
                                     if (action.menu) {
                                         setOpenMenu((id) =>
@@ -179,7 +187,8 @@ export const SelectionToolbar = (props: SelectionToolbarProps) => {
                                         !!action.danger,
                                     "text-darius-text-primary hover:bg-darius-card-hover":
                                         !action.danger,
-                                    "bg-darius-purple/30": openMenu() === action.id
+                                    "bg-darius-purple/30": openMenu() === action.id,
+                                    "cursor-move": !!action.onDragStart
                                 }}
                             >
                                 {action.icon}

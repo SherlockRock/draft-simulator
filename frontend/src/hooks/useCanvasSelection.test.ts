@@ -695,4 +695,29 @@ describe("useCanvasSelection", () => {
         window.dispatchEvent(new Event("blur"));
         expect(s.commit).not.toHaveBeenCalled();
     });
+
+    it("the toolbar's Move handle drags the whole selection; a click keeps it", () => {
+        const s = setup([card("a"), card("b")], [], [], []);
+        s.hook.setSelection(selectionOf([draftItem("a"), draftItem("b")]));
+        // A click without a drag leaves both selected (a press on an item narrows).
+        expect(s.hook.startSelectionDrag(mouse())).toBe(true);
+        s.hook.onMouseUp(mouse());
+        expect(s.hook.selectionItems()).toHaveLength(2);
+        // A drag moves both.
+        s.hook.startSelectionDrag(mouse());
+        s.hook.onMouseMove(mouse(20, 40));
+        s.hook.onMouseUp(mouse());
+        expect(s.commit).toHaveBeenCalledExactlyOnceWith({
+            positions: [
+                { draft_id: "placement-a", positionX: 20, positionY: 40 },
+                { draft_id: "placement-b", positionX: 20, positionY: 40 }
+            ],
+            groups: [],
+            annotations: [],
+            pools: []
+        });
+        expect(s.hook.selectionItems()).toHaveLength(2);
+        s.setCanEdit(false);
+        expect(s.hook.startSelectionDrag(mouse())).toBe(false);
+    });
 });
