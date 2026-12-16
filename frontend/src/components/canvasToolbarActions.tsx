@@ -276,7 +276,8 @@ const multiActions = (
     ctx: ToolbarContext,
     items: readonly SelectionItem[]
 ): ToolbarModel => {
-    // Move leads the row (Rourke, 2026-12-15): a drag handle, icon only.
+    // Move leads the row, ahead of the "N selected" heading too (Rourke,
+    // 2026-12-15): a drag handle, icon only.
     const actions: ToolbarAction[] = [];
     if (ctx.canEdit)
         actions.push({
@@ -284,7 +285,8 @@ const multiActions = (
             label: "Move",
             title: "Drag to move the whole selection",
             icon: <Move size={ICON} />,
-            onDragStart: (e) => ctx.startSelectionDrag(e)
+            onDragStart: (e) => ctx.startSelectionDrag(e),
+            leading: true
         });
     actions.push(zoomAction(ctx, items));
     if (ctx.canEdit)

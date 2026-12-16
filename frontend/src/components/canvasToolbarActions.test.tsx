@@ -184,6 +184,7 @@ describe("buildToolbarModel", () => {
         const move = model!.actions.find((a) => a.id === "move")!;
         expect(move.onClick).toBeUndefined();
         expect(move.showLabel).toBeFalsy();
+        expect(move.leading).toBe(true);
         const press = new MouseEvent("mousedown");
         move.onDragStart!(press);
         expect(ctx.startSelectionDrag).toHaveBeenCalledWith(press);
