@@ -34,6 +34,11 @@ export type ToolbarAction = {
     label: string;
     icon?: JSX.Element;
     onClick?: () => void;
+    /** A drag handle: a left press starts the gesture (the toolbar steps
+     *  aside while it runs). Takes the place of `onClick`. */
+    onDragStart?: (e: MouseEvent) => void;
+    /** Placed before the heading, at the row's very start (a drag handle). */
+    leading?: boolean;
     /** A submenu opened under the row instead of a click action. */
     /** A submenu under the row. `items` runs only when it opens. */
     menu?: { items: () => ToolbarMenuItem[]; empty: string; heading: string };
@@ -122,6 +127,51 @@ export const SelectionToolbar = (props: SelectionToolbarProps) => {
         return menu ? { ...menu, items: menu.items() } : null;
     });
 
+    const renderAction = (action: ToolbarAction) => (
+        <>
+            <Show when={action.separatorBefore}>
+                <span class="mx-0.5 h-5 w-px bg-darius-border" />
+            </Show>
+            <button
+                type="button"
+                title={action.title ?? action.label}
+                aria-label={action.label}
+                aria-haspopup={action.menu ? "menu" : undefined}
+                aria-expanded={action.menu ? openMenu() === action.id : undefined}
+                disabled={action.disabled}
+                data-toolbar-action={action.id}
+                onMouseDown={(e) => {
+                    if (!action.onDragStart || e.button !== 0) return;
+                    setOpenMenu(null);
+                    action.onDragStart(e);
+                }}
+                onClick={() => {
+                    if (action.menu) {
+                        setOpenMenu((id) => (id === action.id ? null : action.id));
+                        return;
+                    }
+                    setOpenMenu(null);
+                    action.onClick?.();
+                }}
+                class="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                classList={{
+                    "text-darius-crimson hover:bg-darius-crimson/15": !!action.danger,
+                    "text-darius-text-primary hover:bg-darius-card-hover": !action.danger,
+                    "bg-darius-purple/30": openMenu() === action.id,
+                    "cursor-move": !!action.onDragStart
+                }}
+            >
+                {action.icon}
+                <Show when={action.showLabel || !action.icon}>
+                    <span>{action.label}</span>
+                </Show>
+                <Show when={action.menu}>
+                    <ChevronRight size={12} class="opacity-60" />
+                </Show>
+            </button>
+        </>
+    );
+
     return (
         <div
             ref={ref}
@@ -140,6 +190,9 @@ export const SelectionToolbar = (props: SelectionToolbarProps) => {
             onWheel={(e) => e.stopPropagation()}
         >
             <div class="flex flex-wrap items-center gap-0.5">
+                <For each={props.actions.filter((a) => a.leading)}>
+                    {(action) => renderAction(action)}
+                </For>
                 <Show when={props.heading}>
                     {(heading) => (
                         <span class="max-w-48 truncate whitespace-nowrap px-2 text-xs font-semibold text-darius-text-secondary">
@@ -147,51 +200,8 @@ export const SelectionToolbar = (props: SelectionToolbarProps) => {
                         </span>
                     )}
                 </Show>
-                <For each={props.actions}>
-                    {(action) => (
-                        <>
-                            <Show when={action.separatorBefore}>
-                                <span class="mx-0.5 h-5 w-px bg-darius-border" />
-                            </Show>
-                            <button
-                                type="button"
-                                title={action.title ?? action.label}
-                                aria-label={action.label}
-                                aria-haspopup={action.menu ? "menu" : undefined}
-                                aria-expanded={
-                                    action.menu ? openMenu() === action.id : undefined
-                                }
-                                disabled={action.disabled}
-                                data-toolbar-action={action.id}
-                                onClick={() => {
-                                    if (action.menu) {
-                                        setOpenMenu((id) =>
-                                            id === action.id ? null : action.id
-                                        );
-                                        return;
-                                    }
-                                    setOpenMenu(null);
-                                    action.onClick?.();
-                                }}
-                                class="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-                                classList={{
-                                    "text-darius-crimson hover:bg-darius-crimson/15":
-                                        !!action.danger,
-                                    "text-darius-text-primary hover:bg-darius-card-hover":
-                                        !action.danger,
-                                    "bg-darius-purple/30": openMenu() === action.id
-                                }}
-                            >
-                                {action.icon}
-                                <Show when={action.showLabel || !action.icon}>
-                                    <span>{action.label}</span>
-                                </Show>
-                                <Show when={action.menu}>
-                                    <ChevronRight size={12} class="opacity-60" />
-                                </Show>
-                            </button>
-                        </>
-                    )}
+                <For each={props.actions.filter((a) => !a.leading)}>
+                    {(action) => renderAction(action)}
                 </For>
             </div>
             <Show when={activeMenu()}>

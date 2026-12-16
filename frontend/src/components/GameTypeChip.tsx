@@ -27,10 +27,16 @@ const CHIP: Record<GameType, { label: string; class: string }> = {
     }
 };
 
-export const GameTypeChip: Component<{ gameType: GameType | undefined }> = (props) => (
+export const GameTypeChip: Component<{
+    gameType: GameType | undefined;
+    /** Shape and size; the zoomed-out series band passes em-based values. */
+    sizeClass?: string;
+}> = (props) => (
     <Show when={props.gameType && CHIP[props.gameType]}>
         {(chip) => (
-            <span class={`rounded px-2 py-0.5 text-xs ${chip().class}`}>
+            <span
+                class={`${props.sizeClass ?? "rounded px-2 py-0.5 text-xs"} ${chip().class}`}
+            >
                 {chip().label}
             </span>
         )}

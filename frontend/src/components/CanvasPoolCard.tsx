@@ -9,12 +9,18 @@ import {
 } from "solid-js";
 import { scaledStrokePx } from "../utils/viewport";
 import { Pencil } from "lucide-solid";
+import {
+    ZoomedOutBandDetail,
+    ZoomedOutBandName,
+    ZoomedOutGroupBand
+} from "./ZoomedOutGroupBand";
 import type { CanvasPoolPlacement, Role } from "../utils/schemas";
 import { ROLES, ROLE_LABELS } from "../utils/championRoles";
 import { RoleIcon } from "./scouting/PlayerPanel";
 import { champions as championCatalog } from "../utils/constants";
 import {
     POOL_CARD_WIDTH,
+    POOL_HEADER_PX,
     POOL_PORTRAIT_PX,
     commitPoolNameEdit,
     flexRolesByChampion,
@@ -26,6 +32,8 @@ import { RemoteFocusMarker } from "./RemoteFocusMarker";
 
 type CanvasPoolCardProps = {
     zoom?: () => number;
+    /** Zoomed out: a name band replaces the header (utils/zoomedOutNames.ts). */
+    zoomedOutName?: () => boolean;
     onMeasure?: (id: string, element: HTMLDivElement) => () => void;
     placement: CanvasPoolPlacement;
     canEdit: () => boolean;
@@ -212,6 +220,7 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
         flexRolesByChampion(props.placement.Pool.champions)
     );
     const total = createMemo(() => poolChampionTotal(props.placement.Pool.champions));
+    const showBand = () => (props.zoomedOutName?.() ?? false) && !props.isRenaming();
 
     return (
         <div
@@ -232,8 +241,25 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
             }}
             onMouseDown={(e) => props.onMouseDown(e, props.placement)}
         >
-            {/* Header: name + unique count */}
-            <div class="flex items-center justify-between border-b border-darius-border/60 px-3 py-2">
+            {/* Header: name + unique count. Zoomed out, a name band replaces it
+                (not while renaming); a press on the band bubbles to the card. */}
+            <div
+                class="relative flex items-center justify-between border-b border-darius-border/60 px-3 py-2"
+                classList={{ invisible: showBand() }}
+            >
+                <Show when={showBand()}>
+                    <ZoomedOutGroupBand
+                        bandPx={POOL_HEADER_PX}
+                        widthPx={POOL_CARD_WIDTH}
+                        roundedClass="rounded-t-[7px]"
+                        fillParent
+                    >
+                        <ZoomedOutBandName>{props.placement.Pool.name}</ZoomedOutBandName>
+                        <ZoomedOutBandDetail class="text-darius-text-secondary">
+                            {total()} champions
+                        </ZoomedOutBandDetail>
+                    </ZoomedOutGroupBand>
+                </Show>
                 <Show
                     when={props.isRenaming()}
                     fallback={
@@ -446,6 +472,7 @@ export const CanvasPoolCard: Component<CanvasPoolCardProps> = (props) => {
                                             height: `${POOL_PORTRAIT_PX}px`
                                         }}
                                         title={`Add to ${ROLE_LABELS[role]}`}
+                                        data-champion-input="true"
                                         // Must not start a card drag: the row's
                                         // ancestor mousedown handler (props.onMouseDown
                                         // on the card root) would otherwise fire first.

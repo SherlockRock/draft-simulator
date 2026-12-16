@@ -14,6 +14,7 @@ import {
     footprintOf,
     gridItemsOf,
     insetOf,
+    groupInsetPx,
     isDescendant,
     maxChildSpanCols,
     nodeSize,
@@ -40,6 +41,7 @@ import {
     SERIES_PADDING_Y,
     cardHeight,
     cardWidth,
+    getSeriesDraftWorldPosition,
     getSeriesGroupDimensions
 } from "./helpers";
 import type { CanvasAnnotation, CanvasDraft, CanvasGroup } from "./schemas";
@@ -761,6 +763,24 @@ describe("insetOf", () => {
         expect(insetOf(t, seriesNode(grid), layout)).toBe(
             GROUP_BORDER_WIDTH + GRID_HEADER_HEIGHT + GRID_PADDING
         );
+    });
+
+    it("groupInsetPx is insetOf for a group, and a series' band ends exactly where its games start", () => {
+        const series = group("s1", { type: "series", x: 100, y: 300 });
+        const grid = group("g1", { metadata: { layout: "grid" } });
+        const free = group("f1", { metadata: { layout: "free" } });
+        const t = tree([series, grid, free]);
+        for (const g of [series, grid, free]) {
+            expect(groupInsetPx(g)).toBe(insetOf(t, seriesNode(g), layout));
+        }
+        // The zoomed-out band is the inset less the border, drawn from the
+        // padding box's top: it must reach, and never pass, the first game.
+        const bandBottom =
+            series.positionY +
+            GROUP_BORDER_WIDTH +
+            groupInsetPx(series) -
+            GROUP_BORDER_WIDTH;
+        expect(bandBottom).toBe(getSeriesDraftWorldPosition(series, 0, layout).y);
     });
 
     it("claims only the header for a free container — its content is wherever the user left it", () => {

@@ -157,11 +157,20 @@ describe("nextLodState", () => {
         // walk up out of the LOD one step at a time
         let lod = nextLodState(false, 0.15);
         expect(lod).toBe(true);
-        for (const zoom of [0.2, 0.29, LOD_ENTER_ZOOM, 0.32, LOD_EXIT_ZOOM]) {
+        for (const zoom of [0.2, 0.29, LOD_ENTER_ZOOM, 0.35, LOD_EXIT_ZOOM]) {
             lod = nextLodState(lod, zoom);
             expect(lod).toBe(true);
         }
-        expect(nextLodState(lod, 0.35)).toBe(false);
+        expect(nextLodState(lod, 0.38)).toBe(false);
+    });
+
+    it("wheel steps from 100%: 0.349 is the last full card, 0.314 is zoomed out", () => {
+        // One notch out is x0.9; from 1.0 that's 0.9^10 = 0.349, 0.9^11 = 0.314.
+        expect(nextLodState(false, 0.9 ** 10)).toBe(false);
+        expect(nextLodState(false, 0.9 ** 11)).toBe(true);
+        // Back in at x1.1: two notches leave the zoomed-out view.
+        expect(nextLodState(true, 0.9 ** 11 * 1.1)).toBe(true);
+        expect(nextLodState(true, 0.9 ** 11 * 1.1 ** 2)).toBe(false);
     });
 
     it("holds state for an unusable zoom rather than swapping every card", () => {

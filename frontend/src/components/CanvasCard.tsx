@@ -8,7 +8,7 @@ import {
     JSX,
     untrack
 } from "solid-js";
-import { Crown, Lock } from "lucide-solid";
+import { Lock } from "lucide-solid";
 import { CanvasDraft, AnchorType } from "../utils/schemas";
 import { AnchorPoints } from "./AnchorPoints";
 import { laneOf, PICK_SLOTS, type Lane } from "@draft-sim/shared-types";
@@ -103,8 +103,6 @@ type TeamNameInputProps = {
      *  not composed at runtime, so the JIT emits it. */
     accentBorderClass: string;
     spanClass?: string;
-    /** Series games: this column's team won, marked with a small crown. */
-    won?: boolean;
     onCommit: (field: "team1Name" | "team2Name", value: string) => void;
 };
 
@@ -132,90 +130,70 @@ const TeamNameInput = (props: TeamNameInputProps) => {
 
     return (
         <div class={`min-w-0 px-1 ${props.spanClass ?? ""}`}>
-            {/* Hugs the name so the winner's crown can sit right after it. The
-                padding reserves the crown's room, so a long name truncates
-                before it rather than running under it. */}
-            <div
-                class="relative mx-auto w-fit max-w-full"
-                classList={{ "pr-4": !!props.won }}
-            >
-                {/* Same active treatment as the draft-name field directly above:
+            {/* Same active treatment as the draft-name field directly above:
                 the row fills in and grows an underline on focus, so it reads as
                 an editable field only while you are in it. The underline takes
                 the column's team colour rather than the name field's purple.
                 overflow-hidden because the sizer span is whitespace-pre and so
                 has intrinsic width — without it a long override spills over the
                 neighbouring column. */}
-                <div
-                    class={`relative overflow-hidden rounded-b-sm rounded-t-md border-b-2 transition-all duration-200 ${
-                        isFocused()
-                            ? `bg-darius-card/60 ${props.accentBorderClass}`
-                            : "border-transparent bg-transparent"
-                    }`}
+            <div
+                class={`relative overflow-hidden rounded-b-sm rounded-t-md border-b-2 transition-all duration-200 ${
+                    isFocused()
+                        ? `bg-darius-card/60 ${props.accentBorderClass}`
+                        : "border-transparent bg-transparent"
+                }`}
+            >
+                <span
+                    aria-hidden="true"
+                    class="invisible block whitespace-pre px-1 text-center text-sm font-semibold tracking-[0.02em]"
                 >
-                    <span
-                        aria-hidden="true"
-                        class="invisible block whitespace-pre px-1 text-center text-sm font-semibold"
-                    >
-                        {value() || props.resolved || "Team"}
-                    </span>
-                    <input
-                        type="text"
-                        value={value()}
-                        placeholder={
-                            props.resolved ??
-                            (props.column === "left" ? "Team 1" : "Team 2")
+                    {value() || props.resolved || "Team"}
+                </span>
+                <input
+                    type="text"
+                    value={value()}
+                    placeholder={
+                        props.resolved ?? (props.column === "left" ? "Team 1" : "Team 2")
+                    }
+                    disabled={props.disabled}
+                    class={`absolute inset-0 w-full select-text truncate bg-transparent px-1 text-center text-sm font-semibold tracking-[0.02em] outline-none disabled:cursor-not-allowed ${props.colourClass}`}
+                    onFocus={() => {
+                        setIsFocused(true);
+                        targetField = fieldForColumn(props.column, props.blueSideTeam);
+                        entryValue = value();
+                    }}
+                    onInput={(e) => setValue(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                            return;
                         }
-                        disabled={props.disabled}
-                        class={`absolute inset-0 w-full select-text truncate bg-transparent px-1 text-center text-sm font-semibold tracking-[0.02em] outline-none disabled:cursor-not-allowed ${props.colourClass}`}
-                        onFocus={() => {
-                            setIsFocused(true);
-                            targetField = fieldForColumn(
-                                props.column,
-                                props.blueSideTeam
-                            );
-                            entryValue = value();
-                        }}
-                        onInput={(e) => setValue(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                                e.currentTarget.blur();
-                                return;
-                            }
-                            if (e.key === "Escape") {
-                                // Cancel, unlike the draft-name field which commits on
-                                // Escape. stopPropagation keeps this Escape from also
-                                // closing canvas search.
-                                e.stopPropagation();
-                                setValue(entryValue);
-                                setIsFocused(false);
-                                e.currentTarget.blur();
-                            }
-                        }}
-                        onBlur={() => {
-                            // Read the typed value into a local BEFORE touching
-                            // isFocused. Solid flushes the resync effect
-                            // synchronously on that write, and while the card is
-                            // still inheriting `props.raw` is null — so clearing the
-                            // flag first replaced the typed text with "" and the
-                            // equality guard below then correctly suppressed the
-                            // send, losing the edit with no error anywhere.
-                            // Snapshotting makes the commit independent of effect
-                            // scheduling rather than dependent on statement order.
-                            const typed = value();
+                        if (e.key === "Escape") {
+                            // Cancel, unlike the draft-name field which commits on
+                            // Escape. stopPropagation keeps this Escape from also
+                            // closing canvas search.
+                            e.stopPropagation();
+                            setValue(entryValue);
                             setIsFocused(false);
-                            commit(typed);
-                        }}
-                    />
-                </div>
-                <Show when={props.won}>
-                    <Crown
-                        size={12}
-                        data-winner-mark="name"
-                        aria-label="Won"
-                        class="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-darius-ember"
-                    />
-                </Show>
+                            e.currentTarget.blur();
+                        }
+                    }}
+                    onBlur={() => {
+                        // Read the typed value into a local BEFORE touching
+                        // isFocused. Solid flushes the resync effect
+                        // synchronously on that write, and while the card is
+                        // still inheriting `props.raw` is null — so clearing the
+                        // flag first replaced the typed text with "" and the
+                        // equality guard below then correctly suppressed the
+                        // send, losing the edit with no error anywhere.
+                        // Snapshotting makes the commit independent of effect
+                        // scheduling rather than dependent on statement order.
+                        const typed = value();
+                        setIsFocused(false);
+                        commit(typed);
+                    }}
+                />
             </div>
         </div>
     );
@@ -406,6 +384,13 @@ export const CanvasCard = (props: CanvasCardProps) => {
     const winnerCol = createMemo(() =>
         props.groupType === "series" ? winnerColumn(props.canvasDraft.Draft.winner) : null
     );
+    // The crown sits in the winning side's first ban: blue's B1 is the card's
+    // top-left slot and red's first ban its top-right one, in every layout and
+    // in the mosaic.
+    const winnerSlot = createMemo(() => {
+        const col = winnerCol();
+        return col === "left" ? 0 : col === "right" ? 5 : null;
+    });
 
     const renderSlot = (pickIndex: number, displayMode?: SlotDisplayMode) => (
         <CanvasSlot
@@ -436,6 +421,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
             remoteFocusTagScale={remoteFocusTagScale()}
             strokePx={scaledStrokePx(2, props.zoom())}
             firstPick={pickIndex === firstPickSlot()}
+            winner={pickIndex === winnerSlot()}
             searchHighlight={props.searchSlotPhase?.(pickIndex) ?? null}
             onOpen={() => props.onSlotOpen(props.canvasDraft.Draft.id, pickIndex)}
             onClear={() =>
@@ -680,7 +666,6 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     colourClass="text-darius-purple-bright placeholder:text-darius-purple-bright"
                     accentBorderClass="border-darius-purple-bright"
                     spanClass={isHorizontal() ? "col-span-2" : undefined}
-                    won={winnerCol() === "left"}
                     onCommit={(field, value) =>
                         props.onTeamNameChange?.(props.canvasDraft.Draft.id, field, value)
                     }
@@ -694,7 +679,6 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     colourClass="text-darius-crimson placeholder:text-darius-crimson"
                     accentBorderClass="border-darius-crimson"
                     spanClass={isHorizontal() ? "col-span-2" : undefined}
-                    won={winnerCol() === "right"}
                     onCommit={(field, value) =>
                         props.onTeamNameChange?.(props.canvasDraft.Draft.id, field, value)
                     }
@@ -774,27 +758,6 @@ export const CanvasCard = (props: CanvasCardProps) => {
                     cardWidthPx={cardWidth(props.cardLayout())}
                     nativeHeaderPx={nativeHeaderPx(isCompact())}
                 />
-            </Show>
-            {/* Zoomed out the team names are hidden under the name header, so the
-                crown moves onto the winning half itself (left = blue, right =
-                red), just under the header. Screen-constant like the name, capped
-                by the card's width. */}
-            <Show when={props.lodActive() && winnerCol()}>
-                {(col) => (
-                    <div
-                        data-winner-mark="half"
-                        aria-label="Won"
-                        class="pointer-events-none absolute z-30 flex -translate-x-1/2 items-center justify-center rounded-full bg-darius-bg/85 text-darius-ember"
-                        style={{
-                            left: col() === "left" ? "25%" : "75%",
-                            top: `${nativeHeaderPx(isCompact()) + 8}px`,
-                            width: `min(calc(22px / var(--cz, 1)), ${cardWidth(props.cardLayout()) * 0.1}px)`,
-                            height: `min(calc(22px / var(--cz, 1)), ${cardWidth(props.cardLayout()) * 0.1}px)`
-                        }}
-                    >
-                        <Crown class="h-[62%] w-[62%]" />
-                    </div>
-                )}
             </Show>
             <div class={headerPaddingClass()}>
                 <div class={`flex items-start justify-between ${inputRowGapClass()}`}>
@@ -976,6 +939,7 @@ export const CanvasCard = (props: CanvasCardProps) => {
                             isPickerTarget={isSlotTargeted}
                             remoteFocus={slotRemoteFocus}
                             firstPickSlot={firstPickSlot()}
+                            winnerSlot={winnerSlot()}
                         />
                     </div>
                 </Show>

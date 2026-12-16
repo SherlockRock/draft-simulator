@@ -47,6 +47,8 @@ const ctxWith = (
         moveToTopLevel: fn(),
         viewSeries: fn(),
         refreshFromLeague: fn(),
+        scoutSeries: fn(),
+        openOnEsclub: fn(),
         deleteGroup: fn(),
         editNote: fn(),
         duplicateNote: fn(),
@@ -55,6 +57,7 @@ const ctxWith = (
         editPool: fn(),
         savePool: fn(),
         deletePool: fn(),
+        startSelectionDrag: fn(),
         groupSelection: fn(),
         moveTargets: vi.fn(() => []),
         deleteSelection: fn()
@@ -128,6 +131,47 @@ describe("buildToolbarModel", () => {
         expect(series?.actions.at(-1)?.label).toBe("Remove series");
     });
 
+    it("a series gets Scout (rostered teams) and Open on esclub (league import), even read-only", () => {
+        const rostered = {
+            id: "t1",
+            owner_id: "u",
+            name: "Aurora",
+            region: "euw",
+            TeamPlayers: [
+                {
+                    id: "p",
+                    team_id: "t1",
+                    role: "mid",
+                    gameName: "A",
+                    tagLine: "1",
+                    ordinal: 0
+                }
+            ]
+        } as CanvasGroup["Team1"];
+        const s = group("s", {
+            type: "series",
+            Team1: rostered,
+            LeagueImport: {
+                esclubUrl: "https://example.invalid/serie/1"
+            } as CanvasGroup["LeagueImport"]
+        });
+        for (const canEdit of [true, false]) {
+            const ctx = ctxWith({ groups: [s] }, canEdit);
+            const model = buildToolbarModel(ctx, [{ kind: "group", id: "s" }]);
+            expect(ids(model)?.slice(0, 3)).toEqual(["scout", "esclub", "zoom"]);
+            expect(model?.actions[0].label).toBe("Scout Aurora");
+            model?.actions[0].onClick?.();
+            model?.actions[1].onClick?.();
+            expect(ctx.scoutSeries).toHaveBeenCalledWith(s);
+            expect(ctx.openOnEsclub).toHaveBeenCalledWith(s);
+        }
+        // Neither for a plain series.
+        const plain = ctxWith({ groups: [group("p", { type: "series" })] });
+        const ids2 = ids(buildToolbarModel(plain, [{ kind: "group", id: "p" }]));
+        expect(ids2).not.toContain("scout");
+        expect(ids2).not.toContain("esclub");
+    });
+
     it("several items get zoom/group/move/delete; move targets resolve lazily", () => {
         const ctx = ctxWith({ drafts: [draft("a"), draft("b")] });
         const model = buildToolbarModel(ctx, [
@@ -135,9 +179,17 @@ describe("buildToolbarModel", () => {
             { kind: "draft", id: "b" }
         ]);
         expect(model?.heading).toBe("2 selected");
-        expect(ids(model)).toEqual(["zoom", "group", "move-to-group", "delete"]);
+        expect(ids(model)).toEqual(["move", "zoom", "group", "move-to-group", "delete"]);
+        // Move is an icon-only drag handle, not a click.
+        const move = model!.actions.find((a) => a.id === "move")!;
+        expect(move.onClick).toBeUndefined();
+        expect(move.showLabel).toBeFalsy();
+        expect(move.leading).toBe(true);
+        const press = new MouseEvent("mousedown");
+        move.onDragStart!(press);
+        expect(ctx.startSelectionDrag).toHaveBeenCalledWith(press);
         expect(ctx.moveTargets).not.toHaveBeenCalled();
-        model?.actions[2].menu?.items();
+        model?.actions.find((a) => a.id === "move-to-group")?.menu?.items();
         expect(ctx.moveTargets).toHaveBeenCalledOnce();
     });
 

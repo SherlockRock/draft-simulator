@@ -1,4 +1,5 @@
 import { Component, For, Show, createMemo } from "solid-js";
+import { Crown } from "lucide-solid";
 import { resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
 import type { RemoteFocus } from "../hooks/useInputFocusPresence";
@@ -37,6 +38,8 @@ type CanvasCardMosaicProps = {
     remoteFocus?: (pickIndex: number) => RemoteFocus | null;
     /** Series games: the first-pick slot index, marked with a gold underline. */
     firstPickSlot?: number | null;
+    /** Series games: the winning side's first ban, which carries the crown. */
+    winnerSlot?: number | null;
 };
 
 const blueBans = [0, 1, 2, 3, 4];
@@ -58,6 +61,8 @@ const MosaicTile: Component<{
     remoteFocus: RemoteFocus | null;
     dim: boolean;
     firstPick: boolean;
+    /** Crown in the tile's top corner on its team's outer edge. */
+    winner: "left" | "right" | null;
 }> = (props) => {
     const champion = createMemo(() => {
         if (props.pick === "") return null;
@@ -111,6 +116,27 @@ const MosaicTile: Component<{
                     style={{ "background-color": FIRST_PICK_GOLD }}
                 />
             </Show>
+            {/* Where the slot's crown sits above B1 / R1: the tile's outer top
+                corner. Screen-constant ~18px, capped so it never fills the tile. */}
+            <Show when={props.winner}>
+                {(side) => (
+                    <div
+                        data-winner-mark="tile"
+                        aria-label="Won"
+                        class="pointer-events-none absolute top-[6%] z-[5] flex items-center justify-center rounded-full bg-darius-bg/85 text-darius-ember"
+                        classList={{
+                            "left-[5%]": side() === "left",
+                            "right-[5%]": side() === "right"
+                        }}
+                        style={{
+                            width: "min(calc(18px / var(--cz, 1)), 56px)",
+                            height: "min(calc(18px / var(--cz, 1)), 56px)"
+                        }}
+                    >
+                        <Crown class="h-[64%] w-[64%]" />
+                    </div>
+                )}
+            </Show>
             {/* At this zoom a name tag is unreadable; the tile is simply marked
                 in the coach's colour (same weight as the search ring above). */}
             <Show when={props.remoteFocus}>
@@ -152,6 +178,13 @@ export const CanvasCardMosaic: Component<CanvasCardMosaicProps> = (props) => (
                                 remoteFocus={props.remoteFocus?.(pickIndex) ?? null}
                                 dim={pickIndex < 10}
                                 firstPick={pickIndex === props.firstPickSlot}
+                                winner={
+                                    pickIndex !== props.winnerSlot
+                                        ? null
+                                        : pickIndex < 5
+                                          ? "left"
+                                          : "right"
+                                }
                             />
                         )}
                     </For>

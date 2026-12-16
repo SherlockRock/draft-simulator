@@ -13,7 +13,7 @@ import { LANES, type Lane } from "@draft-sim/shared-types";
 import { RoleIcon } from "./RoleIcon";
 import { laneRole } from "../utils/draftLanes";
 import { ROLE_LABELS } from "../utils/championRoles";
-import { X } from "lucide-solid";
+import { Crown, X } from "lucide-solid";
 import { getSplashUrl, resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
 import type { RemoteFocus } from "../hooks/useInputFocusPresence";
@@ -48,6 +48,8 @@ type CanvasSlotProps = {
     strokePx?: number;
     /** Series games: this slot is the game's first pick (gold underline). */
     firstPick?: boolean;
+    /** Series games: the winning side's first ban, which carries the crown. */
+    winner?: boolean;
     onOpen: () => void;
     onClear: () => void;
 };
@@ -262,6 +264,14 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                             />
                                         )}
                                     </Show>
+                                    <Show when={props.winner}>
+                                        <Crown
+                                            size={14}
+                                            data-winner-mark="slot"
+                                            aria-label="Won"
+                                            class="shrink-0 text-darius-ember"
+                                        />
+                                    </Show>
                                     <div
                                         class="h-6 min-w-0 flex-1 truncate px-1 leading-6"
                                         classList={{
@@ -332,6 +342,28 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                                     )}
                                 </Show>
                                 <div class="absolute inset-0 bg-darius-bg/35" />
+                                {/* Series winner: the slot's top corner, straight
+                                    above the B1 / R1 label (same px-3 inset). On red
+                                    it steps inward past the clear button. */}
+                                <Show when={props.winner}>
+                                    <Crown
+                                        size={18}
+                                        data-winner-mark="slot"
+                                        aria-label="Won"
+                                        class="absolute top-2 z-[3] text-darius-ember drop-shadow-lg"
+                                        classList={{
+                                            "left-3": props.side !== "team2",
+                                            "right-3":
+                                                props.side === "team2" &&
+                                                (selectedChampion() === null ||
+                                                    props.disabled),
+                                            "right-9":
+                                                props.side === "team2" &&
+                                                selectedChampion() !== null &&
+                                                !props.disabled
+                                        }}
+                                    />
+                                </Show>
                                 <SlotTint
                                     isPickerTarget={props.isPickerTarget}
                                     searchHighlight={props.searchHighlight ?? null}
@@ -418,6 +450,19 @@ export const CanvasSlot: Component<CanvasSlotProps> = (props) => {
                             searchHighlight={props.searchHighlight ?? null}
                         />
                     </div>
+                    <Show when={props.winner}>
+                        <span
+                            data-winner-mark="slot"
+                            aria-label="Won"
+                            class="pointer-events-none absolute -bottom-1 z-[3] flex h-3.5 w-3.5 items-center justify-center rounded-full bg-darius-bg text-darius-ember"
+                            classList={{
+                                "-left-1": props.side !== "team2",
+                                "-right-1": props.side === "team2"
+                            }}
+                        >
+                            <Crown size={9} />
+                        </span>
+                    </Show>
                     <Show when={selectedChampion() !== null && !props.disabled}>
                         <button
                             type="button"

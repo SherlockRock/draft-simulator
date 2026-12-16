@@ -1,25 +1,13 @@
 import { For, Show, createMemo, createSignal, Accessor, JSX } from "solid-js";
-import { useNavigate } from "@solidjs/router";
-import {
-    ArrowLeftRight,
-    Crown,
-    Crosshair,
-    ExternalLink,
-    Check,
-    Trash2,
-    Settings,
-    Trophy,
-    RefreshCw
-} from "lucide-solid";
-import { buildScoutLink, scoutLinkPath } from "../utils/scoutLink";
+import { ArrowLeftRight, Crown, Check, Trophy, RefreshCw } from "lucide-solid";
 import {
     canEditSeriesGames,
     importedHeaderLabel,
-    refreshButtonTitle,
     seriesGameControlTitle
 } from "../utils/leagueImport";
 import { CanvasDraft, CanvasGroup, AnchorType } from "../utils/schemas";
 import {
+    GROUP_BORDER_WIDTH,
     getSeriesGroupDimensions,
     SERIES_CARD_GAP,
     SERIES_HEADER_HEIGHT,
@@ -29,22 +17,29 @@ import {
 import { sortedSeriesDrafts } from "../utils/canvasWorldPosition";
 import { GroupAnchorPoints } from "./CustomGroupContainer";
 import { GameTypeChip } from "./GameTypeChip";
-import { ZoomedOutGroupName } from "./ZoomedOutGroupName";
+import {
+    ZoomedOutBandDetail,
+    ZoomedOutBandName,
+    ZoomedOutGroupBand
+} from "./ZoomedOutGroupBand";
+import { groupInsetPx } from "../utils/canvasTree";
 import type { CardLayout } from "../utils/canvasCardLayout";
 import { scaledStrokePx } from "../utils/viewport";
+
+/** A header chip at band scale: the header's text-xs against its base name,
+ *  rounded and padded in em so it grows with the band's font. */
+const BAND_CHIP = "rounded-[0.3em] px-[0.5em] py-[0.15em] text-[0.6em]";
 
 type SeriesGroupContainerProps = {
     isSelected?: () => boolean;
     group: CanvasGroup;
     drafts: CanvasDraft[];
     zoom: Accessor<number>;
-    /** Zoomed out: show the name above the box (utils/zoomedOutNames.ts). */
+    /** Zoomed out: a name band replaces the header + panels (utils/zoomedOutNames.ts). */
     zoomedOutName?: Accessor<boolean>;
     isPanning: boolean;
     onGroupMouseDown: (groupId: string, e: MouseEvent) => void;
     onBodyMouseDown: (e: MouseEvent) => void;
-    onDeleteGroup: (groupId: string) => void;
-    onEditDisabledChampions: (groupId: string) => void;
     canEdit: () => boolean;
     isConnectionMode: boolean;
     cardLayout: () => CardLayout;
@@ -56,9 +51,7 @@ type SeriesGroupContainerProps = {
             firstPick?: "blue" | "red";
         }
     ) => void;
-    /** "Refresh from league" on an imported series (S3 D6); Canvas runs it. */
-    onRefreshFromLeague: (groupId: string) => void;
-    /** True while that group's league refresh runs (spinner, no second press). */
+    /** True while that group's league refresh runs (header spinner). */
     isLeagueRefreshing: (groupId: string) => boolean;
     // Pass-through for CanvasCard rendering
     renderDraftCard: (draft: CanvasDraft) => JSX.Element;
@@ -69,13 +62,13 @@ type SeriesGroupContainerProps = {
 };
 
 export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
-    const navigate = useNavigate();
-
     // The order the games actually paint in — the flexbox below follows DOM
     // order. This was a fourth verbatim copy of the same comparator; the panel's
     // copy had drifted to `seriesIndex ?? 0`, which sorts an index-less game
     // first here and last everywhere else.
     const sortedDrafts = createMemo(() => sortedSeriesDrafts(props.drafts));
+
+    const zoomedOut = () => props.zoomedOutName?.() ?? false;
 
     const groupDimensions = createMemo(() =>
         getSeriesGroupDimensions(props.drafts.length, props.cardLayout())
@@ -114,22 +107,6 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
         return type.charAt(0).toUpperCase() + type.slice(1);
     });
 
-    const supportsLiveSeries = createMemo(
-        () => props.group.versus_draft_id && props.group.metadata.origin !== "manual"
-    );
-    // "Scout this team" — prefill /scout from the linked Team entities' rosters.
-    // Null (no rostered team linked) hides the button entirely. Keyed on
-    // non-empty roster count so the sole rostered team scouts single-team.
-    const scoutLink = createMemo(() =>
-        buildScoutLink(props.group.Team1 ?? null, props.group.Team2 ?? null)
-    );
-    const scoutLabel = createMemo(() => {
-        const t1Rostered = (props.group.Team1?.TeamPlayers?.length ?? 0) > 0;
-        const t2Rostered = (props.group.Team2?.TeamPlayers?.length ?? 0) > 0;
-        if (t1Rostered && t2Rostered) return "Scout matchup";
-        const name = t1Rostered ? props.group.Team1?.name : props.group.Team2?.name;
-        return `Scout ${name ?? "team"}`;
-    });
     const teamOneName = () => props.group.metadata.blueTeamName ?? "Team 1";
     const teamTwoName = () => props.group.metadata.redTeamName ?? "Team 2";
     const teamNameForTeam = (team: 1 | 2) => (team === 1 ? teamOneName() : teamTwoName());
@@ -200,29 +177,79 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                     : undefined
             }}
         >
-            <Show when={props.zoomedOutName?.()}>
-                <ZoomedOutGroupName
-                    name={props.group.name}
-                    detail={
-                        <span class="shrink-0 text-[0.75em] font-semibold">
-                            <span class="text-darius-purple-bright">
-                                {props.group.metadata.blueTeamName ?? "Team 1"}
-                            </span>
-                            <span class="text-darius-text-primary">
-                                {" "}
-                                {teamScore().blue}–{teamScore().red}{" "}
-                            </span>
-                            <span class="text-darius-crimson">
-                                {props.group.metadata.redTeamName ?? "Team 2"}
-                            </span>
-                        </span>
-                    }
+            {/* Zoomed out, one band covers the header AND the per-game panels:
+                the whole strip above the cards, which is unreadable there
+                anyway. Both stay mounted but `invisible` underneath. */}
+            <Show when={zoomedOut()}>
+                <ZoomedOutGroupBand
+                    bandPx={groupInsetPx(props.group) - GROUP_BORDER_WIDTH}
+                    widthPx={groupDimensions().width}
                     onMouseDown={(e) => props.onGroupMouseDown(props.group.id, e)}
-                />
+                >
+                    {/* The header's own contents and order, scaled up: name,
+                        teams and score, the league chip on the left; series
+                        type, game type and status on the right. Chips keep the
+                        header's colours, sized in em so they scale with the band. */}
+                    <ZoomedOutBandName>{props.group.name}</ZoomedOutBandName>
+                    <ZoomedOutBandDetail class="font-semibold text-darius-purple-bright">
+                        {props.group.metadata.blueTeamName ?? "Team 1"}
+                    </ZoomedOutBandDetail>
+                    <span class="shrink-0 text-[0.75em] font-bold text-darius-text-primary">
+                        {teamScore().blue} - {teamScore().red}
+                    </span>
+                    <ZoomedOutBandDetail class="font-semibold text-darius-crimson">
+                        {props.group.metadata.redTeamName ?? "Team 2"}
+                    </ZoomedOutBandDetail>
+                    <Show when={leagueImport()}>
+                        {(imported) => (
+                            <ZoomedOutBandDetail
+                                sizeClass={BAND_CHIP}
+                                class={`border border-darius-purple-bright/40 bg-darius-purple/20 text-darius-purple-bright`}
+                            >
+                                {importedHeaderLabel(imported())}
+                            </ZoomedOutBandDetail>
+                        )}
+                    </Show>
+                    <span
+                        data-band-chips="right"
+                        class="ml-auto flex min-w-0 items-baseline gap-[0.4em] pl-[0.5em]"
+                        style={{ "flex-shrink": 100 }}
+                    >
+                        <Show when={versusTypeLabel()}>
+                            <ZoomedOutBandDetail
+                                sizeClass={BAND_CHIP}
+                                class={
+                                    props.group.metadata.seriesType === "fearless"
+                                        ? "bg-darius-ember/20 text-darius-ember"
+                                        : props.group.metadata.seriesType === "ironman"
+                                          ? "bg-darius-crimson/20 text-darius-crimson"
+                                          : "bg-darius-card-hover text-darius-text-secondary"
+                                }
+                            >
+                                {versusTypeLabel()}
+                            </ZoomedOutBandDetail>
+                        </Show>
+                        <GameTypeChip
+                            gameType={props.group.metadata.gameType}
+                            sizeClass={`${BAND_CHIP} shrink-0`}
+                        />
+                        <ZoomedOutBandDetail
+                            sizeClass="text-[0.6em]"
+                            class={
+                                isCompleted()
+                                    ? "text-darius-purple-bright"
+                                    : "text-darius-ember"
+                            }
+                        >
+                            {isCompleted() ? "✓ Completed" : "● In Progress"}
+                        </ZoomedOutBandDetail>
+                    </span>
+                </ZoomedOutGroupBand>
             </Show>
             {/* Header */}
             <div
                 class="flex items-center justify-between overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-bg/70 px-4"
+                classList={{ invisible: zoomedOut() }}
                 style={{
                     height: `${SERIES_HEADER_HEIGHT}px`,
                     cursor: props.canEdit() ? "move" : "default"
@@ -233,20 +260,6 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                     <span class="min-w-0 truncate font-semibold text-darius-text-primary">
                         {props.group.name}
                     </span>
-
-                    {/* Navigate to Series Overview */}
-                    <Show when={supportsLiveSeries()}>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                navigate(`/versus/${props.group.versus_draft_id}`);
-                            }}
-                            class="rounded p-1 text-darius-ember transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                            title="Go to series overview"
-                        >
-                            <ExternalLink size={16} />
-                        </button>
-                    </Show>
 
                     {/* Team Score */}
                     <div class="flex items-center gap-2 text-sm">
@@ -265,20 +278,14 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                       Sent from the league (S3 D7): one truncating chip on the
                       header's single row. A second row would make the frame
                       taller than getSeriesGroupDimensions says, and a bulk-sent
-                      column (rowStepFor) would overlap.
+                      column (rowStepFor) would overlap. Information only: the
+                      link is "Open on esclub" on the toolbar.
                     */}
                     <Show when={leagueImport()}>
                         {(imported) => (
-                            <a
-                                href={imported().esclubUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onMouseDown={(e) => e.stopPropagation()}
-                                class="min-w-0 max-w-[18rem] shrink truncate rounded border border-darius-purple-bright/40 bg-darius-purple/20 px-2 py-0.5 text-xs text-darius-purple-bright transition-colors hover:bg-darius-purple/35 hover:text-darius-text-primary"
-                                title="Open this series on esclub"
-                            >
+                            <span class="min-w-0 max-w-[18rem] shrink truncate rounded border border-darius-purple-bright/40 bg-darius-purple/20 px-2 py-0.5 text-xs text-darius-purple-bright">
                                 {importedHeaderLabel(imported())}
-                            </a>
+                            </span>
                         )}
                     </Show>
                 </div>
@@ -326,67 +333,16 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                         </span>
                     </Show>
 
-                    {/* Scout this team / matchup — read-only, so not canEdit-gated */}
-                    <Show when={scoutLink()}>
-                        {(link) => (
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    navigate(scoutLinkPath(link()));
-                                }}
-                                class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                                title={scoutLabel()}
-                            >
-                                <Crosshair size={16} />
-                            </button>
-                        )}
-                    </Show>
-
-                    {/* Settings + Delete Buttons */}
-                    <Show when={props.canEdit()}>
-                        <Show when={leagueImport()}>
-                            {(imported) => (
-                                <button
-                                    type="button"
-                                    disabled={isRefreshing()}
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        props.onRefreshFromLeague(props.group.id);
-                                    }}
-                                    class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary disabled:cursor-wait disabled:opacity-70"
-                                    title={refreshButtonTitle(imported(), isRefreshing())}
-                                    aria-label={refreshButtonTitle(
-                                        imported(),
-                                        isRefreshing()
-                                    )}
-                                >
-                                    <RefreshCw
-                                        size={16}
-                                        class={isRefreshing() ? "animate-spin" : ""}
-                                    />
-                                </button>
-                            )}
-                        </Show>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                props.onEditDisabledChampions(props.group.id);
-                            }}
-                            class="rounded p-1 text-darius-purple-bright transition-colors hover:bg-darius-card-hover hover:text-darius-text-primary"
-                            title="Disabled champions"
-                        >
-                            <Settings size={16} />
-                        </button>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                props.onDeleteGroup(props.group.id);
-                            }}
-                            class="rounded p-1 text-darius-text-secondary transition-colors hover:bg-darius-card-hover hover:text-darius-crimson"
-                            title="Remove series from canvas"
-                        >
-                            <Trash2 size={16} />
-                        </button>
+                    {/* The header is information only (Rourke, 2026-12-13): Edit,
+                        View series, Scout, Open on esclub, Refresh and Remove
+                        live on the selection toolbar; only a running league
+                        refresh shows here. */}
+                    <Show when={isRefreshing()}>
+                        <RefreshCw
+                            size={16}
+                            class="animate-spin text-darius-purple-bright"
+                            aria-label="Refreshing from league"
+                        />
                     </Show>
                 </div>
             </div>
@@ -507,6 +463,7 @@ export const SeriesGroupContainer = (props: SeriesGroupContainerProps) => {
                             <div class="flex flex-col gap-2">
                                 <div
                                     class="flex items-stretch gap-1.5"
+                                    classList={{ invisible: zoomedOut() }}
                                     onMouseDown={(e) => e.stopPropagation()}
                                 >
                                     {panel(1)}

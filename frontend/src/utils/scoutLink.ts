@@ -117,3 +117,15 @@ export function scoutLinkPath(params: ScoutLinkParams): string {
     if (params.enemyTeam) usp.set("enemyTeam", params.enemyTeam);
     return `/scout?${usp.toString()}`;
 }
+
+/** The Scout action's label for a series' two teams: "Scout matchup" or "Scout <team>". */
+export function scoutLabelFor(
+    team1: Team | null | undefined,
+    team2: Team | null | undefined
+): string {
+    const t1Rostered = (team1?.TeamPlayers?.length ?? 0) > 0;
+    const t2Rostered = (team2?.TeamPlayers?.length ?? 0) > 0;
+    if (t1Rostered && t2Rostered) return "Scout matchup";
+    const name = t1Rostered ? team1?.name : team2?.name;
+    return `Scout ${name ?? "team"}`;
+}

@@ -8,6 +8,7 @@ import {
     Show,
     createMemo,
     untrack,
+    on,
     Setter,
     Accessor,
     JSX
@@ -105,12 +106,17 @@ import { useInputFocusPresence } from "./hooks/useInputFocusPresence";
 import { usePoolSelectionSizes } from "./hooks/usePoolSelectionSizes";
 import { RemoteSelectionOverlay } from "./components/RemoteSelectionOverlay";
 import {
+    isItemSelected,
     selectOnly,
     selectionSize,
     unionRect,
     type SelectionItem,
     type WorldPoint
 } from "./utils/canvasSelection";
+import {
+    INTERACTIVE_TARGET_SELECTOR,
+    interactiveOwnerOf
+} from "./utils/interactiveOwner";
 import {
     BULK_GROUP_PADDING,
     FREE_GROUP_CONTENT_INSET,
@@ -143,6 +149,7 @@ import {
     type GroupMoved
 } from "@draft-sim/shared-types";
 import { CanvasPoolCard } from "./components/CanvasPoolCard";
+import { buildScoutLink, scoutLinkPath } from "./utils/scoutLink";
 import { PoolChampionPicker } from "./components/PoolChampionPicker";
 import { PoolOverlayEditor } from "./components/PoolOverlayEditor";
 import { NewPoolFromSavedDialog } from "./components/NewPoolFromSavedDialog";
@@ -658,7 +665,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     });
     const [pickerTarget, setPickerTarget] = createSignal<PickerTarget | null>(null);
     const [pickerAnchorSession, setPickerAnchorSession] = createSignal(0);
+    // A champion picker is its input's toolbar, and only one toolbar-like thing
+    // shows at a time: opening one clears the selection (and with it the
+    // selection toolbar), and selecting anything closes it (effect below).
     const openPicker = (draftId: string, pickIndex: number) => {
+        canvasSelection.clearSelection();
         setPickerTarget({ draftId, pickIndex });
         setPickerAnchorSession((n) => n + 1);
     };
@@ -671,6 +682,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     } | null>(null);
     const [poolPickerAnchorSession, setPoolPickerAnchorSession] = createSignal(0);
     const openPoolPicker = (placementId: string, role: Role) => {
+        canvasSelection.clearSelection();
         setPoolPickerTarget({ placementId, role });
         setPoolPickerAnchorSession((n) => n + 1);
     };
@@ -4289,12 +4301,19 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     });
 
     const isInteractiveCardTarget = (target: EventTarget | null) => {
-        return (
-            target instanceof Element &&
-            !!target.closest(
-                '[data-canvas-slot-root="true"], input, button, select, textarea, [contenteditable="true"]'
-            )
-        );
+        return target instanceof Element && !!target.closest(INTERACTIVE_TARGET_SELECTOR);
+    };
+
+    // Capture phase: slots and several fields stop mousedown in the bubble
+    // phase. Working in an item's own control (a slot, a field, a toggle)
+    // selects that item, so the toolbar follows the work rather than lingering
+    // on what was selected before. An item already in the selection, a
+    // multi-selection included, is left alone, and Shift keeps its toggle.
+    const onInteractivePress = (e: MouseEvent) => {
+        if (e.button !== 0 || e.shiftKey || isConnectionMode()) return;
+        const owner = interactiveOwnerOf(e.target);
+        if (!owner || isItemSelected(canvasSelection.selection(), owner)) return;
+        canvasSelection.setSelection(selectOnly(owner));
     };
 
     const emitSelectionMove = (payload: MultiDragRelayPayload) => {
@@ -7746,6 +7765,22 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         container: canvasContainerEl,
         enabled: () => !isConnectionMode() && !canvasSelection.isGestureActive()
     });
+    // Covers the hover-dwell toolbar too: with a picker open nothing else pops up.
+    const isChampionPickerOpen = () =>
+        pickerTarget() !== null ||
+        poolPickerTarget() !== null ||
+        insertPickerAnnotationId() !== null;
+    createEffect(
+        on(
+            () => selectionSize(canvasSelection.selection()) > 0,
+            (hasSelection) => {
+                if (!hasSelection) return;
+                closePicker();
+                closePoolPicker();
+            },
+            { defer: true }
+        )
+    );
     const isItemDragActive = () =>
         dragState().activeBoxId !== null ||
         dragState().isPanning ||
@@ -7775,6 +7810,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     });
     const toolbarItems = createMemo((): SelectionItem[] => {
         if (
+            isChampionPickerOpen() ||
             isConnectionMode() ||
             canvasSelection.isGestureActive() ||
             isItemDragActive() ||
@@ -8512,6 +8548,14 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         viewSeries: (group) => {
             if (group.versus_draft_id) navigate(`/versus/${group.versus_draft_id}`);
         },
+        scoutSeries: (group) => {
+            const link = buildScoutLink(group.Team1 ?? null, group.Team2 ?? null);
+            if (link) navigate(scoutLinkPath(link));
+        },
+        openOnEsclub: (group) => {
+            const url = group.LeagueImport?.esclubUrl;
+            if (url) window.open(url, "_blank", "noopener,noreferrer");
+        },
         refreshFromLeague: (group) => handleRefreshFromLeague(group.id),
         deleteGroup: (group) => handleDeleteGroup(group.id),
         editNote: (note) => setEditingAnnotationId(note.id),
@@ -8525,6 +8569,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 champions: pool.Pool.champions
             }),
         deletePool: (pool) => setPoolPendingDelete(pool),
+        startSelectionDrag: (e: MouseEvent) => void canvasSelection.startSelectionDrag(e),
         groupSelection: () => void groupItems(items),
         moveTargets: () =>
             moveTargetsFor(canvasTree(), items).map((group) => ({
@@ -8609,6 +8654,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     // surfaces (vertices, anchors) stop mousedown propagation
                     // in the bubble phase. The listener dies with the element.
                     el.addEventListener("mousedown", onAuxMouseDown, true);
+                    el.addEventListener("mousedown", onInteractivePress, true);
                     el.addEventListener("mousedown", onPrimaryMouseDown, true);
                 }}
                 onContextMenu={handleCanvasContextMenu}
@@ -8784,7 +8830,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         // rather than every frame, and a pan never does.
                         "--cz": String(zoomedOutCz()),
                         "--zo-name": `${zoomedOutTuning.nameMinPx}px`,
-                        "--zo-scale": String(zoomedOutTuning.maxHeaderScale)
+                        "--zo-scale": String(zoomedOutTuning.maxHeaderScale),
+                        "--zo-group": `${zoomedOutTuning.groupNameMinPx}px`
                     }}
                 >
                     <RemoteSelectionOverlay
@@ -8832,10 +8879,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                         }
                                         onGroupMouseDown={onGroupMouseDown}
                                         onBodyMouseDown={onBackgroundMouseDown}
-                                        onDeleteGroup={handleDeleteGroup}
-                                        onEditDisabledChampions={
-                                            handleEditDisabledChampions
-                                        }
                                         onRenameGroup={handleRenameGroup}
                                         onResizeGroup={handleResizeGroup}
                                         onResizeEnd={handleResizeEnd}
@@ -9039,8 +9082,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     isSelected={() => selection().groups.has(group.id)}
                                     onGroupMouseDown={onGroupMouseDown}
                                     onBodyMouseDown={onBackgroundMouseDown}
-                                    onDeleteGroup={handleDeleteGroup}
-                                    onEditDisabledChampions={handleEditDisabledChampions}
                                     canEdit={canEdit}
                                     isConnectionMode={isConnectionMode()}
                                     cardLayout={props.cardLayout}
@@ -9048,7 +9089,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                     isGroupSelected={groupConnectionSource() === group.id}
                                     sourceAnchor={sourceAnchor()}
                                     onUpdateDraftMetadata={handleUpdateDraftMetadata}
-                                    onRefreshFromLeague={handleRefreshFromLeague}
                                     isLeagueRefreshing={isLeagueRefreshing}
                                     renderDraftCard={(cd) => {
                                         return (
@@ -9319,6 +9359,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         {(pool) => (
                             <CanvasPoolCard
                                 zoom={viewportZoom}
+                                zoomedOutName={lodActive}
                                 onMeasure={poolSelectionSizes.observe}
                                 placement={pool}
                                 canEdit={canEdit}
