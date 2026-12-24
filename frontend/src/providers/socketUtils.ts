@@ -16,13 +16,14 @@ export type SocketContextValue = {
     clearReconnected: () => void;
 };
 
+// Never give up: a flaky network or a server deploy can outlast a few
+// attempts. Backoff grows 1 s -> 10 s with the default 0.5 jitter, so a
+// restart does not get every client reconnecting in the same instant.
 const socketOptions = {
-    pingInterval: 25000,
-    pingTimeout: 5000,
     reconnection: true,
-    reconnectionAttempts: 3,
+    reconnectionAttempts: Infinity,
     reconnectionDelay: 1000,
-    reconnectionDelayMax: 5000
+    reconnectionDelayMax: 10000
 };
 
 const socketUrl = import.meta.env.VITE_API_URL;
