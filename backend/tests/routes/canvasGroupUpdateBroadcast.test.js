@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createRequire } from "node:module";
 import express from "express";
 import request from "supertest";
+import { CanvasGroupUpdatedSchema } from "@draft-sim/shared-types";
 
 const require = createRequire(import.meta.url);
 const auth = require("../../middleware/auth");
@@ -21,12 +22,15 @@ const canvasMutations = require("../../services/canvasMutations");
 /**
  * Which socket event `PUT /:canvasId/group/:groupId` broadcasts.
  *
- * `groupMoved` carries a position and nothing else — its Zod schema strips the
- * rest — so any request that also changes metadata has to take the full
- * `canvasUpdate` branch instead. The caller that sends both is a left-edge
- * resize, which since 5a-0 persists the manual size floor
- * (`metadata.manualWidth`/`manualHeight`); a client left on a stale floor would
- * resolve the container to the wrong size on its next drop.
+ * `groupResized` carries dimensions and nothing else — its Zod schema strips
+ * the rest — so any request that also changes metadata has to take the
+ * `canvasGroupUpdated` branch, which carries the whole Group row. The caller
+ * that sends both is a left-edge resize, which since 5a-0 persists the manual
+ * size floor (`metadata.manualWidth`/`manualHeight`); a client left on a stale
+ * floor would resolve the container to the wrong size on its next drop.
+ *
+ * Only a series length change (covered in seriesLengthResponse.test.js) still
+ * pays for the full `canvasUpdate` snapshot: it creates/destroys Cards.
  */
 
 function buildCanvasApp() {
@@ -124,16 +128,18 @@ describe("PUT /:canvasId/group/:groupId broadcast selection", () => {
 
   // GroupResizedSchema requires BOTH dimensions numeric, and the route accepts
   // one or an explicit null — so this would emit an event every client drops.
-  it("falls back to canvasUpdate when only one dimension is a number", async () => {
+  it("falls back to canvasGroupUpdated when only one dimension is a number", async () => {
     const res = await request(buildCanvasApp())
       .put("/api/canvas/c-1/group/g-1")
       .send({ positionX: 60, width: 640, height: null });
 
     expect(res.status).toBe(200);
-    expect(emittedEvents()).toEqual(["canvasUpdate"]);
+    expect(emittedEvents()).toEqual(["canvasGroupUpdated"]);
+    const [, , payload] = socketService.emitToRoom.mock.calls[0];
+    expect(payload.group).toMatchObject({ id: "g-1", positionX: 60, width: 640, height: null });
   });
 
-  it("emits canvasUpdate when a left-edge resize also stores the manual floor", async () => {
+  it("emits canvasGroupUpdated when a left-edge resize also stores the manual floor", async () => {
     const res = await request(buildCanvasApp())
       .put("/api/canvas/c-1/group/g-1")
       .send({
@@ -144,7 +150,9 @@ describe("PUT /:canvasId/group/:groupId broadcast selection", () => {
       });
 
     expect(res.status).toBe(200);
-    expect(emittedEvents()).toEqual(["canvasUpdate"]);
+    expect(emittedEvents()).toEqual(["canvasGroupUpdated"]);
+    const [, , payload] = socketService.emitToRoom.mock.calls[0];
+    expect(payload.group.metadata).toMatchObject({ manualWidth: 640, manualHeight: 400 });
     expect(group.update.mock.calls.at(-1)[0].metadata).toMatchObject({
       layout: "grid",
       gridCols: 3,
@@ -167,12 +175,34 @@ describe("PUT /:canvasId/group/:groupId broadcast selection", () => {
     });
   });
 
-  it("emits canvasUpdate for a rename", async () => {
+  // A rename used to broadcast the whole canvas snapshot (~450 KB per client
+  // on a 600-draft canvas). It now carries the one Group row it changed, and
+  // the server no longer reads the snapshot at all.
+  it("emits a schema-valid canvasGroupUpdated for a rename, without building a snapshot", async () => {
     const res = await request(buildCanvasApp())
       .put("/api/canvas/c-1/group/g-1")
       .send({ name: "Renamed" });
 
     expect(res.status).toBe(200);
-    expect(emittedEvents()).toEqual(["canvasUpdate"]);
+    expect(emittedEvents()).toEqual(["canvasGroupUpdated"]);
+    const [room, , payload] = socketService.emitToRoom.mock.calls[0];
+    expect(room).toBe("c-1");
+    const parsed = CanvasGroupUpdatedSchema.parse(payload);
+    // Only the written column: a stale position here would clobber a
+    // concurrent move committed through PUT /draft-positions.
+    expect(parsed.group).toEqual({ id: "g-1", name: "Renamed" });
+    expect(CanvasDraft.findAll).not.toHaveBeenCalled();
+    expect(CanvasAnnotation.findAll).not.toHaveBeenCalled();
+  });
+
+  it("emits canvasGroupUpdated for a metadata-only change", async () => {
+    const res = await request(buildCanvasApp())
+      .put("/api/canvas/c-1/group/g-1")
+      .send({ metadata: { gameType: "scrim" } });
+
+    expect(res.status).toBe(200);
+    expect(emittedEvents()).toEqual(["canvasGroupUpdated"]);
+    const [, , payload] = socketService.emitToRoom.mock.calls[0];
+    expect(payload.group.metadata).toMatchObject({ layout: "grid", gameType: "scrim" });
   });
 });

@@ -1519,6 +1519,66 @@ export const InputFocusPresenceEventSchema = InputFocusPresenceSchema.omit({
   userId: z.string().min(1),
 });
 
+// -----------------------------------------------------------------------------
+// Narrow canvas edit deltas.
+//
+// These replace the full `canvasUpdate` snapshot for edits that touch one row:
+// a snapshot of a 600-draft canvas is ~450 KB per client per edit, the delta a
+// few hundred bytes. Every field is an ABSOLUTE value (never an increment), so
+// applying a delta twice — the sender gets its own — is a no-op. Structural
+// edits (create/copy/delete/import, series length change) still broadcast the
+// snapshot, and a reconnect refetches the whole canvas, so a missed delta
+// converges on the next resync.
+// -----------------------------------------------------------------------------
+
+/** Canvas-level settings: rename/description/icon, or the card layout. */
+export const CanvasMetaUpdatedSchema = z.object({
+  canvasId: z.string(),
+  name: z.string().optional(),
+  description: z.string().nullable().optional(),
+  icon: z.string().nullable().optional(),
+  cardLayout: CardLayoutSchema.optional(),
+});
+
+/**
+ * One Card's placement fields and/or its Draft's game fields changed
+ * (`PUT /canvas/:id/draft/:draftId`). Only the keys the request wrote are
+ * present; `null` is a real value (ungroup, inherit team name, clear winner).
+ */
+export const CanvasDraftUpdatedSchema = z.object({
+  draftId: z.string(),
+  placement: CanvasDraftSchema.pick({
+    positionX: true,
+    positionY: true,
+    group_id: true,
+    team1Name: true,
+    team2Name: true,
+  }).partial(),
+  // Game fields as the canvas payload projects them (lanes from the lane
+  // editor), plus the "changed since your last visit" stamp a content edit
+  // writes, and `playedAt` when the result moved (a live game's finish time).
+  draft: CanvasDraftInnerSchema.pick({
+    lanes: true,
+    winner: true,
+    completed: true,
+    blueSideTeam: true,
+    firstPick: true,
+    playedAt: true,
+    last_edited_at: true,
+    last_edited_by: true,
+  }).partial(),
+});
+
+/**
+ * A Group's own row changed (rename, metadata, team links, partial resize).
+ * Carries `id` plus only the columns the request wrote — `metadata` as the
+ * whole merged object, and `Team1`/`Team2` rows when a link changed — so the
+ * receiver shallow-merges it without clobbering a concurrent move.
+ */
+export const CanvasGroupUpdatedSchema = z.object({
+  group: CanvasGroupSchema.partial().extend({ id: z.string() }),
+});
+
 // =============================================================================
 // Socket Event Schemas - General
 // =============================================================================
@@ -1616,6 +1676,9 @@ export type CanvasObjectMoved = z.infer<typeof CanvasObjectMovedSchema>;
 export type VertexMoved = z.infer<typeof VertexMovedSchema>;
 export type GroupMoved = z.infer<typeof GroupMovedSchema>;
 export type GroupResized = z.infer<typeof GroupResizedSchema>;
+export type CanvasMetaUpdated = z.infer<typeof CanvasMetaUpdatedSchema>;
+export type CanvasDraftUpdated = z.infer<typeof CanvasDraftUpdatedSchema>;
+export type CanvasGroupUpdated = z.infer<typeof CanvasGroupUpdatedSchema>;
 export type SelectionMove = z.infer<typeof SelectionMoveSchema>;
 export type SelectionMoved = z.infer<typeof SelectionMovedSchema>;
 export type SelectionItem = z.infer<typeof SelectionItemSchema>;

@@ -210,8 +210,9 @@ export const updateCanvasName = async (data: {
         },
         UpdateCanvasNameResponseSchema
     );
-    // Return shape expected by callers
-    return { name: result.canvas.name, id: result.canvas.id };
+    // The saved canvas row, so the caller can patch its cache in place
+    // instead of refetching the whole canvas.
+    return result.canvas;
 };
 
 export const updateCanvasCardLayout = async (data: {

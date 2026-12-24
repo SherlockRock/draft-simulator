@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createRequire } from "node:module";
 import express from "express";
 import request from "supertest";
+import { CanvasDraftUpdatedSchema } from "@draft-sim/shared-types";
 
 const require = createRequire(import.meta.url);
 const auth = require("../../middleware/auth");
@@ -9,6 +10,7 @@ const socketService = require("../../middleware/socketService");
 const { Canvas, CanvasDraft, CanvasGroup, CanvasConnection, CanvasAnnotation, CanvasPoolPlacement } =
   require("../../models/Canvas");
 const Draft = require("../../models/Draft");
+const { DRAFT_ATTRIBUTES } = require("../../routes/canvasProjections");
 const mutations = require("../../services/canvasMutations");
 let transaction;
 let draft;
@@ -52,7 +54,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("PUT draft lanes", () => {
-  it("allows locked cards, swaps lanes under a row lock, marks edited and broadcasts the snapshot", async () => {
+  it("allows locked cards, swaps lanes under a row lock, marks edited and broadcasts a lanes delta", async () => {
     const response = await put({ champion: "Ahri", lane: "top" }).expect(200);
     expect(response.body).toEqual({ lanes: { Ahri: "top", Aatrox: "mid" } });
     expect(mutations.assertCanvasAccess).toHaveBeenCalledWith({ userId: "u1", canvasId: "c1", level: "edit" });
@@ -65,17 +67,24 @@ describe("PUT draft lanes", () => {
       last_edited_at: expect.any(Date), last_edited_by: "u1",
     }, { transaction });
     expect(transaction.commit).toHaveBeenCalledOnce();
-    expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasUpdate",
-      expect.objectContaining({ drafts: [{ draft_id: "d1", Draft: { lanes: response.body.lanes, playedAt: null } }] }));
-    const query = CanvasDraft.findAll.mock.calls.map(([q]) => q).find((q) => q?.include);
-    expect(query.include[0].attributes).toContain("lanes");
-    expect(query.include[0].attributes).not.toContain("lanesEdited");
+    // A delta, not the canvas snapshot: this Draft's lanes and its
+    // "changed since your last visit" stamp, nothing else.
+    expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasDraftUpdated", {
+      draftId: "d1", placement: {},
+      draft: { lanes: response.body.lanes, last_edited_at: expect.any(Date), last_edited_by: "u1" },
+    });
+    const wire = JSON.parse(JSON.stringify(socketService.emitToRoom.mock.calls[0][2]));
+    expect(CanvasDraftUpdatedSchema.safeParse(wire).success).toBe(true);
+    // No snapshot was built for it; structural snapshots still carry lanes.
+    expect(CanvasDraft.findAll.mock.calls.some(([q]) => q?.include)).toBe(false);
+    expect(DRAFT_ATTRIBUTES).toContain("lanes");
+    expect(DRAFT_ATTRIBUTES).not.toContain("lanesEdited");
   });
-  it("sends each canvas holding the draft its own snapshot", async () => {
+  it("sends each canvas holding the draft the delta", async () => {
     placements = [{ canvas_id: "c1" }, { canvas_id: "c2" }];
     await put({ champion: "Ahri", lane: "top" }).expect(200);
     expect(socketService.emitToRoom.mock.calls.map(([room, event]) => [room, event]))
-      .toEqual([["c1", "canvasUpdate"], ["c2", "canvasUpdate"]]);
+      .toEqual([["c1", "canvasDraftUpdated"], ["c2", "canvasDraftUpdated"]]);
     expect(CanvasDraft.findAll).toHaveBeenCalledWith({
       where: { draft_id: "d1" }, attributes: ["canvas_id"], raw: true,
     });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createRequire } from "node:module";
 import express from "express";
 import request from "supertest";
+import { CanvasDraftUpdatedSchema } from "@draft-sim/shared-types";
 
 const require = createRequire(import.meta.url);
 const auth = require("../../middleware/auth");
@@ -29,6 +30,29 @@ function buildApp() {
 
 // The row the route mutates; assertions read its .update calls.
 let canvasDraftRow;
+// The same Card as the canvas projection returns it after the write.
+const projectedRow = {
+  draft_id: DRAFT_ID,
+  positionX: 1,
+  positionY: 2,
+  group_id: null,
+  team1Name: "T1",
+  team2Name: null,
+  Draft: {
+    id: DRAFT_ID,
+    name: "Game 1",
+    picks: [],
+    type: "canvas",
+    winner: "red",
+    completed: true,
+    blueSideTeam: 2,
+    firstPick: "blue",
+    completedAt: new Date("2026-12-01T00:00:00Z"),
+    last_edited_at: new Date("2026-12-01T00:00:00Z"),
+    last_edited_by: "user-1",
+    VersusDraft: { origin: null, league_series_id: null },
+  },
+};
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -37,7 +61,11 @@ beforeEach(() => {
     next();
   });
   canvasDraftRow = { update: vi.fn().mockResolvedValue(undefined) };
-  vi.spyOn(CanvasDraft, "findOne").mockResolvedValue(canvasDraftRow);
+  // The write path reads the model instance; the broadcast reads the one row
+  // back through the canvas projection (raw + nest), as the snapshot would.
+  vi.spyOn(CanvasDraft, "findOne").mockImplementation(async (query) =>
+    query?.raw ? projectedRow : canvasDraftRow,
+  );
   vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([]);
   vi.spyOn(CanvasConnection, "findAll").mockResolvedValue([]);
   // A group carrying a linked Team proves TEAM_INCLUDE survived the broadcast.
@@ -96,7 +124,11 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
     expect(canvasDraftRow.update).not.toHaveBeenCalled();
   });
 
-  it("broadcasts a canvasUpdate whose groups still carry Team1/Team2", async () => {
+  // A delta, not the canvas snapshot: the snapshot was ~450 KB per client on
+  // a 600-draft canvas, and its hand-built predecessor once stripped
+  // Team1/Team2 from every client's groups. The delta carries no groups at
+  // all, so that regression class cannot recur through this route.
+  it("broadcasts a schema-valid canvasDraftUpdated delta and builds no snapshot", async () => {
     const emitted = [];
     socketService.emitToRoom.mockImplementation((room, event, payload) => {
       emitted.push({ room, event, payload });
@@ -107,16 +139,65 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
       .send({ team1Name: "T1" })
       .expect(200);
 
-    const update = emitted.find((e) => e.event === "canvasUpdate");
-    expect(update).toBeDefined();
-    expect(update.payload.groups[0].Team1).toBeDefined();
+    // The written field plus the "changed since your last visit" stamp: a
+    // card team name is a content edit.
+    expect(emitted).toEqual([
+      {
+        room: CANVAS_ID,
+        event: "canvasDraftUpdated",
+        payload: {
+          draftId: DRAFT_ID,
+          placement: { team1Name: "T1" },
+          draft: {
+            last_edited_at: projectedRow.Draft.last_edited_at,
+            last_edited_by: "user-1",
+          },
+        },
+      },
+    ]);
+    expect(Draft.update).toHaveBeenCalledWith(
+      expect.objectContaining({ last_edited_by: "user-1" }),
+      { where: { id: DRAFT_ID } },
+    );
+    const wire = JSON.parse(JSON.stringify(emitted[0].payload));
+    expect(CanvasDraftUpdatedSchema.safeParse(wire).success).toBe(true);
+    expect(CanvasGroup.findAll).not.toHaveBeenCalled();
+    expect(CanvasDraft.findAll).not.toHaveBeenCalled();
+  });
 
-    // The mock's toJSON always carries Team1, so the assertion above cannot by
-    // itself detect the regression this test exists for. What actually matters
-    // is that the group query asked for the team association at all — the old
-    // hand-built payload fetched groups with no include and silently stripped
-    // Team1/Team2 from every client's store.
-    const groupQuery = CanvasGroup.findAll.mock.calls.at(-1)[0];
-    expect(groupQuery.include).toBeDefined();
+  it("puts the game fields on the delta but keeps completedAt off the wire", async () => {
+    vi.spyOn(Draft, "update").mockResolvedValue([1]);
+    const emitted = [];
+    socketService.emitToRoom.mockImplementation((room, event, payload) => {
+      emitted.push({ room, event, payload });
+    });
+
+    await request(buildApp())
+      .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
+      .send({ winner: "red", blueSideTeam: 2 })
+      .expect(200);
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].event).toBe("canvasDraftUpdated");
+    expect(emitted[0].payload.draft).toEqual({
+      winner: "red",
+      completed: true,
+      blueSideTeam: 2,
+      last_edited_at: projectedRow.Draft.last_edited_at,
+      last_edited_by: "user-1",
+      // The result moved, so `playedAt` rides along (null: not a live game).
+      playedAt: null,
+    });
+    expect(emitted[0].payload.draft).not.toHaveProperty("completedAt");
+    const wire = JSON.parse(JSON.stringify(emitted[0].payload));
+    expect(CanvasDraftUpdatedSchema.safeParse(wire).success).toBe(true);
+  });
+
+  it("does not broadcast a position-only write", async () => {
+    await request(buildApp())
+      .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
+      .send({ positionX: 5, positionY: 6 })
+      .expect(200);
+    expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 });

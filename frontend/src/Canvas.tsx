@@ -73,6 +73,9 @@ import {
     GroupMovedSchema,
     GroupResizedSchema,
     CanvasDraftUpdateSchema,
+    CanvasMetaUpdatedSchema,
+    CanvasDraftUpdatedSchema,
+    CanvasGroupUpdatedSchema,
     AnnotationMovedSchema,
     AnnotationResizedSchema,
     CanvasAnnotation,
@@ -98,6 +101,13 @@ import {
     type PoolDropTarget
 } from "./utils/poolDropResolver";
 import { validateSocketEvent } from "./utils/socketValidation";
+import {
+    applyCanvasDraftDelta,
+    applyCanvasGroupDelta,
+    applyCanvasMetaDelta,
+    patchCanvasDraftStore,
+    patchCanvasGroupStore
+} from "./utils/canvasDeltas";
 import { CanvasCard } from "./components/CanvasCard";
 import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
 import { useCanvasSelection } from "./hooks/useCanvasSelection";
@@ -3427,13 +3437,68 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                   ...draft,
                                   Draft: {
                                       ...draft.Draft,
-                                      name: data.name
+                                      name: data.name,
+                                      // Same stamp as the store: the cache
+                                      // re-seeds the store on a canvas switch.
+                                      ...(data.last_edited_at !== undefined
+                                          ? {
+                                                last_edited_at: data.last_edited_at,
+                                                last_edited_by:
+                                                    data.last_edited_by ?? null
+                                            }
+                                          : {})
                                   }
                               }
                             : draft
                     )
                 };
             });
+        });
+        // Narrow deltas that replaced the full `canvasUpdate` snapshot for
+        // single-row edits (see utils/canvasDeltas). Each patches the store
+        // row in place AND the cached canvas, exactly as the snapshot did for
+        // that row; a missed delta converges on the reconnect resync.
+        socket.on("canvasMetaUpdated", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "canvasMetaUpdated",
+                rawData,
+                CanvasMetaUpdatedSchema
+            );
+            if (!data || data.canvasId !== canvasId()) return;
+            canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) =>
+                prev ? applyCanvasMetaDelta(prev, data) : prev
+            );
+        });
+        socket.on("canvasDraftUpdated", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "canvasDraftUpdated",
+                rawData,
+                CanvasDraftUpdatedSchema
+            );
+            if (!data) return;
+            patchCanvasDraftStore(setCanvasDrafts, data);
+            canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) =>
+                prev
+                    ? { ...prev, drafts: applyCanvasDraftDelta(prev.drafts, data) }
+                    : prev
+            );
+        });
+        socket.on("canvasGroupUpdated", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "canvasGroupUpdated",
+                rawData,
+                CanvasGroupUpdatedSchema
+            );
+            if (!data) return;
+            const { group } = data;
+            // A Group row commit, so nothing about it is in flight any more.
+            clearRelayedDrag(group.id);
+            patchCanvasGroupStore(setCanvasGroups, group);
+            canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) =>
+                prev
+                    ? { ...prev, groups: applyCanvasGroupDelta(prev.groups, group) }
+                    : prev
+            );
         });
         const onDraftUpdate = (rawData: unknown) => {
             const data = validateSocketEvent(
@@ -3810,6 +3875,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         onCleanup(() => {
             socket.off("canvasUpdate");
             socket.off("draftNameUpdated");
+            socket.off("canvasMetaUpdated");
+            socket.off("canvasDraftUpdated");
+            socket.off("canvasGroupUpdated");
             socket.off("draftUpdate", onDraftUpdate);
             socket.off("canvasObjectMoved");
             socket.off("annotationMoved");

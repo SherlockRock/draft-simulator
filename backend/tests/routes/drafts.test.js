@@ -109,7 +109,19 @@ describe("draft route canvas access", () => {
     expect(draft.save).toHaveBeenCalled();
   });
 
-  it("keeps blueSideTeam and firstPick in the canvas broadcast", async () => {
+  // The canvas payload projects blueSideTeam/firstPick; every snapshot
+  // broadcast reads DRAFT_ATTRIBUTES, so pin them there.
+  it("keeps blueSideTeam and firstPick in the canvas projection", () => {
+    const { DRAFT_ATTRIBUTES } = require("../../routes/canvasProjections");
+    expect(DRAFT_ATTRIBUTES).toContain("blueSideTeam");
+    expect(DRAFT_ATTRIBUTES).toContain("firstPick");
+  });
+
+  // A description edit is a content edit ("changed since your last visit"),
+  // so the canvas room hears the stamp — via the narrow event, not the whole
+  // canvas snapshot this used to rebuild (~450 KB per client on a 600-draft
+  // canvas). `description` itself is not in the canvas payload.
+  it("sends draftNameUpdated with the stamp, not a snapshot, for a description-only edit", async () => {
     const emitted = [];
     socketService.emitToRoom.mockImplementation((room, event, payload) => {
       emitted.push({ room, event, payload });
@@ -129,12 +141,68 @@ describe("draft route canvas access", () => {
       .send({ description: "changed" })
       .expect(200);
 
-    const update = emitted.find((event) => event.event === "canvasUpdate");
-    expect(update).toBeDefined();
-    const projected = CanvasDraft.findAll.mock.calls.at(-1)[0];
-    const draftAttrs = projected.include[0].attributes;
-    expect(draftAttrs).toContain("blueSideTeam");
-    expect(draftAttrs).toContain("firstPick");
+    const canvasEvents = emitted.filter((e) => e.room === "c-1");
+    expect(canvasEvents).toHaveLength(1);
+    expect(canvasEvents[0].event).toBe("draftNameUpdated");
+    expect(canvasEvents[0].payload).toMatchObject({
+      draftId: "d-1",
+      last_edited_by: "u1",
+    });
+    expect(canvasEvents[0].payload.last_edited_at).toBeInstanceOf(Date);
+    expect(CanvasGroup.findAll).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing to the canvas for a public-flag toggle (not content)", async () => {
+    const emitted = [];
+    socketService.emitToRoom.mockImplementation((room, event, payload) => {
+      emitted.push({ room, event, payload });
+    });
+    const draft = mockDraft({ ownerId: "u1" });
+    vi.spyOn(Draft, "findByPk").mockResolvedValue(draft);
+    vi.spyOn(Canvas, "findByPk").mockResolvedValue({
+      toJSON: () => ({ id: "c-1" }),
+    });
+
+    await request(buildApp())
+      .put("/api/drafts/d-1?canvas_id=c-1")
+      .send({ public: !draft.public })
+      .expect(200);
+
+    expect(emitted.filter((e) => e.room === "c-1")).toEqual([]);
+  });
+
+  it("sends the narrow name event when a rename also changes the description", async () => {
+    const emitted = [];
+    socketService.emitToRoom.mockImplementation((room, event, payload) => {
+      emitted.push({ room, event, payload });
+    });
+
+    const draft = mockDraft({ ownerId: "u1" });
+    vi.spyOn(Draft, "findByPk").mockResolvedValue(draft);
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([{ canvas_id: "c-1" }]);
+    vi.spyOn(Canvas, "findByPk").mockResolvedValue({
+      toJSON: () => ({ id: "c-1" }),
+    });
+    vi.spyOn(CanvasConnection, "findAll").mockResolvedValue([]);
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([]);
+    vi.spyOn(helpers, "generateUniqueCanvasDraftName").mockResolvedValue(
+      "Renamed",
+    );
+
+    await request(buildApp())
+      .put("/api/drafts/d-1?canvas_id=c-1")
+      .send({ name: "Renamed", description: "changed" })
+      .expect(200);
+
+    const canvasEvents = emitted.filter((e) => e.room === "c-1");
+    expect(canvasEvents).toHaveLength(1);
+    expect(canvasEvents[0].event).toBe("draftNameUpdated");
+    expect(canvasEvents[0].payload).toMatchObject({
+      draftId: "d-1",
+      name: "Renamed",
+      last_edited_by: "u1",
+    });
+    expect(CanvasGroup.findAll).not.toHaveBeenCalled();
   });
 
   it("PUT /:id keeps the existing draft 403 for non-owner view permission", async () => {
