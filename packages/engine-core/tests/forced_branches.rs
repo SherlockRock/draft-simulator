@@ -123,8 +123,8 @@ fn ctx_with_pool(champs: &[&str]) -> EvalContext {
         our_picks: Vec::new(),
         opp_picks: Vec::new(),
         penalties: Penalties { out_of_role: 0.25, out_of_pool: 0.75 },
-        champion_meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: weights_blue(),
         phase_weights_red: weights_red(),
         synergy_multiplier: 1.0,
@@ -132,6 +132,7 @@ fn ctx_with_pool(champs: &[&str]) -> EvalContext {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
@@ -214,11 +215,11 @@ fn include_mode_augments_children() {
     fast_forward_to_slot(&mut state, 6);
 
     let mut ctx = ctx_with_pool(&["A", "B", "C", "D", "E"]);
-    ctx.meta.win_rates.insert("A".into(), 0.95);
-    ctx.meta.win_rates.insert("B".into(), 0.70);
-    ctx.meta.win_rates.insert("C".into(), 0.50);
-    ctx.meta.win_rates.insert("D".into(), 0.30);
-    ctx.meta.win_rates.insert("E".into(), 0.15);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("A".into(), 0.95);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("B".into(), 0.70);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("C".into(), 0.50);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("D".into(), 0.30);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("E".into(), 0.15);
 
     let cancel = CancelHandle::new();
 
@@ -397,7 +398,7 @@ fn resolves_after_sibling_rerank() {
     ) -> engine_core::search::TreeNode {
         let mut ctx = ctx_with_pool(&["A", "B", "C", "D", "E", "F"]);
         for (id, w) in winrates {
-            ctx.meta.win_rates.insert((*id).into(), *w);
+            Arc::make_mut(&mut ctx.meta).win_rates.insert((*id).into(), *w);
         }
         let params = SearchParams {
             branch_width: 3,
@@ -647,7 +648,7 @@ fn taken_force_state(ids: &[String], up_to_slot_11: bool) -> DraftState {
 fn taken_force_ctx(ids: &[String], fm: Option<Arc<FmWeights>>) -> EvalContext {
     let refs: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
     let mut ctx = ctx_with_pool(&refs);
-    ctx.meta.fm = fm;
+    Arc::make_mut(&mut ctx.meta).fm = fm;
     ctx
 }
 

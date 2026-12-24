@@ -10,6 +10,7 @@ use crate::role_solver::ChampionMeta;
 use crate::scenarios::{extract_scenarios, Scenario};
 use crate::search::{search_with_stats, SearchParams, SearchStats, TreeNode};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Top-level engine handle. Holds metadata loaded once at construction so
@@ -186,8 +187,8 @@ impl Engine {
             our_picks,
             opp_picks,
             penalties,
-            champion_meta,
-            meta: meta_overrides.unwrap_or_else(|| self.meta.clone()),
+            champion_meta: Arc::new(champion_meta),
+            meta: Arc::new(meta_overrides.unwrap_or_else(|| self.meta.clone())),
             phase_weights_blue,
             phase_weights_red,
             synergy_multiplier,
@@ -195,6 +196,7 @@ impl Engine {
             flex_retention_weight,
             reveal_cost_weight,
             fm: None,
+            flex: None,
         };
         // At pair-start root states, the slot-17-class invariant: a tree with
         // remaining_depth=1 has every pair child hit the rem=0 terminal at the
