@@ -941,3 +941,26 @@ fn compute_without_a_sink_is_unchanged_and_reports_budget_hit_on_exhaustion() {
     assert!(resp.budget_hit, "a budget/deadline cut sets budget_hit on the final");
     assert!(!resp.cancelled);
 }
+
+#[test]
+fn deepening_stops_at_the_plies_left() {
+    // Slot 19 is the last turn: depth 2..8 would re-search the same tree, so
+    // the loop stops after depth 1 well inside the budget.
+    let mut state = DraftState::default();
+    fast_forward_to_slot(&mut state, 19);
+    let mut req = default_request(state);
+    req.our_pool = pool_with(&["A", "B", "C"]);
+    req.opp_pool = pool_with(&["A", "B", "C"]);
+    req.search_params.max_depth = 8;
+    req.latency_budget_ms = 60_000;
+    let engine = Engine::new(MetaData::default(), HashMap::new());
+    let mut partials = 0;
+    let resp = engine
+        .compute_streaming(req, &CancelHandle::new(), &mut |_| partials += 1)
+        .unwrap();
+    // Only depth 1 ran (no partial precedes it), yet `depthReached` reports the
+    // depth asked for, as the uncapped loop did after re-running depths 2..8.
+    assert_eq!(partials, 0);
+    assert_eq!(resp.depth_reached, 8);
+    assert!(!resp.budget_hit);
+}

@@ -1,6 +1,8 @@
 use engine_core::cancellation::{ensure_not_cancelled, CancelHandle};
 use engine_core::engine::EngineError;
-use engine_core::iterative_deepening::{deepen, deepen_with_hook, SearchResult};
+use engine_core::iterative_deepening::{
+    deepen, deepen_with_fallback, deepen_with_hook, SearchResult,
+};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -312,4 +314,88 @@ fn depth_in_progress_is_the_depth_now_running() {
     assert_eq!(r.depth, 3);
     assert_eq!(*observed.borrow(), vec![1, 2, 3]);
     assert_eq!(h.depth_in_progress(), 3, "left at the last depth that ran");
+}
+
+// `deepen_with_fallback` (engine.rs's entry): the first iteration runs under
+// the deadline too, and a cut first iteration is answered by the cheap
+// fallback, marked partial, instead of running on unbounded.
+
+fn fallback_payload(
+    payload: usize,
+) -> impl FnOnce(&CancelHandle) -> Result<SearchResult<usize>, EngineError> {
+    move |h| {
+        ensure_not_cancelled(h)?;
+        Ok(SearchResult {
+            score: 0.0,
+            depth: 1,
+            partial: false,
+            payload,
+        })
+    }
+}
+
+#[test]
+fn a_cut_first_depth_is_answered_by_the_fallback() {
+    let h = CancelHandle::new();
+    let t0 = Instant::now();
+    let r = deepen_with_fallback(
+        cooperative(|_| 2_000),
+        fallback_payload(99),
+        3,
+        Duration::from_millis(30),
+        1,
+        &h,
+        |_| {},
+    )
+    .expect("the fallback answers");
+    assert_eq!(r.payload, 99);
+    assert_eq!(r.depth, 1);
+    assert!(r.partial, "a fallback answer is partial (budget hit)");
+    assert!(
+        t0.elapsed() < Duration::from_millis(1_500),
+        "depth 1 was cut at the deadline, not run to completion ({:?})",
+        t0.elapsed()
+    );
+}
+
+#[test]
+fn the_fallback_is_unused_when_the_first_depth_fits() {
+    let h = CancelHandle::new();
+    let r = deepen_with_fallback(
+        cooperative(|_| 1),
+        fallback_payload(99),
+        1,
+        Duration::from_secs(5),
+        1,
+        &h,
+        |_| {},
+    )
+    .expect("depth 1 completes");
+    assert_eq!(r.payload, 1);
+    assert!(!r.partial);
+}
+
+#[test]
+fn an_external_cancel_mid_first_iteration_skips_the_fallback() {
+    let h = CancelHandle::new();
+    let canceller = h.clone();
+    let r = deepen_with_fallback(
+        move |depth, handle| {
+            canceller.cancel();
+            ensure_not_cancelled(handle)?;
+            Ok(SearchResult {
+                score: 0.0,
+                depth,
+                partial: false,
+                payload: depth,
+            })
+        },
+        fallback_payload(99),
+        3,
+        Duration::from_secs(5),
+        1,
+        &h,
+        |_| {},
+    );
+    assert!(matches!(r, Err(EngineError::Cancelled)));
 }

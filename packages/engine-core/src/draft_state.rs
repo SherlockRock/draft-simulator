@@ -101,6 +101,21 @@ impl DraftState {
     }
 }
 
+/// Search plies left from the current turn through terminal: one per turn,
+/// except that a pair's second slot is consumed with its first (`expand_pair`
+/// is one ply). The current turn always counts, even when it is a pair's
+/// second slot (the search then expands it as a single). Iterative deepening
+/// past this depth re-searches the same tree.
+pub fn plies_remaining(state: &DraftState) -> usize {
+    let current_idx = state.turn_index();
+    TURN_SEQUENCE
+        .iter()
+        .enumerate()
+        .skip(current_idx)
+        .filter(|(idx, t)| *idx == current_idx || !t.pair_end)
+        .count()
+}
+
 /// Count of remaining pick slots for `side` from the current turn through terminal.
 pub fn picks_remaining(state: &DraftState, side: Side) -> usize {
     let current_idx = state.turn_index();

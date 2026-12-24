@@ -2,7 +2,7 @@
 //! `search` + iterative deepening, Task 7.3 adds scenario extraction.
 
 use crate::cancellation::CancelHandle;
-use crate::draft_state::{DraftState, Phase, Side};
+use crate::draft_state::{plies_remaining, DraftState, Phase, Side};
 use crate::evaluator::{EvalContext, MetaData, PhaseWeightTable};
 use crate::iterative_deepening::{self, SearchResult};
 use crate::pools::{Penalties, TeamPool};
@@ -244,19 +244,41 @@ impl Engine {
             }
         };
 
-        let result = iterative_deepening::deepen_with_hook(
+        let search_at = |params: SearchParams, handle: &CancelHandle| {
+            let depth = params.max_depth;
+            let (tree, stats) = search_with_stats(&state, &params, &eval_ctx, handle)?;
+            Ok(SearchResult {
+                score: tree.scores.composite,
+                depth,
+                partial: false,
+                payload: (tree, stats),
+            })
+        };
+        // Depth 1 runs under the budget deadline too. If it is cut (CPU
+        // contention, a huge pool), this answers instead: depth 1 with the
+        // root pair fan narrowed to the pairs depth 1 would recurse into
+        // anyway, so a slow machine still gets a tree about one budget in.
+        let fallback = |handle: &CancelHandle| {
+            let mut params = search_params.clone();
+            params.max_depth = 1;
+            params.pair_branch_width = params
+                .pair_branch_width
+                .min(params.single_pair_top_k.max(params.branch_width));
+            search_at(params, handle)
+        };
+        // Deepening past the plies left re-searches the same tree (a
+        // complete draft is a leaf at any remaining depth, and nothing else
+        // reads the remaining depth into the response), so stop there.
+        let max_depth = search_params.max_depth.min(plies_remaining(&state).max(1));
+
+        let result = iterative_deepening::deepen_with_fallback(
             |depth, handle| {
                 let mut params = search_params.clone();
                 params.max_depth = depth;
-                let (tree, stats) = search_with_stats(&state, &params, &eval_ctx, handle)?;
-                Ok(SearchResult {
-                    score: tree.scores.composite,
-                    depth,
-                    partial: false,
-                    payload: (tree, stats),
-                })
+                search_at(params, handle)
             },
-            search_params.max_depth,
+            fallback,
+            max_depth,
             Duration::from_millis(latency_budget_ms),
             min_completed_depth,
             cancel,
@@ -269,7 +291,16 @@ impl Engine {
         match result {
             Ok(result) => {
                 let (tree, stats) = result.payload;
-                let mut response = build(&tree, &stats, result.depth, false, 0, result.partial);
+                // A completed search at the plies-left cap is the tree every
+                // deeper iteration would return, so report the depth asked
+                // for, as the uncapped loop did once it ran depths past the
+                // end of the draft: `depthReached` keeps its meaning.
+                let depth = if !result.partial && result.depth == max_depth {
+                    search_params.max_depth.max(result.depth)
+                } else {
+                    result.depth
+                };
+                let mut response = build(&tree, &stats, depth, false, 0, result.partial);
                 // `cancelled` gates the backend's swallow-vs-persist decision and
                 // is ONLY true for external supersession: a deadline returns Ok
                 // without tripping the handle, an external cancel trips it.
