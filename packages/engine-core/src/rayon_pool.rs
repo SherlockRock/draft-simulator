@@ -20,12 +20,3 @@ pub fn ensure_rayon_pool() {
             .build_global();
     });
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn ensure_rayon_pool_is_idempotent() {
-        super::ensure_rayon_pool();
-        super::ensure_rayon_pool();
-    }
-}

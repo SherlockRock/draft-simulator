@@ -14,10 +14,6 @@ const {
  * so identity has to travel on the wire.
  */
 describe("canvas draft projection", () => {
-  it("carries the Card's wire identity", () => {
-    expect(CANVAS_DRAFT_ATTRIBUTES).toContain("draft_id");
-  });
-
   it("is the single source of truth for the canvas payload's Card fields", () => {
     expect(CANVAS_DRAFT_ATTRIBUTES).toEqual([
       "draft_id",

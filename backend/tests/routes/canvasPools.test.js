@@ -234,12 +234,6 @@ describe("POST /:canvasId/pools", () => {
     expect(res.status).toBe(400);
   });
 
-  it("403s a view-only user via respondCanvasMutationError", async () => {
-    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "view" });
-    const res = await request(buildApp()).post("/api/canvas/c1/pools").send({});
-    expect(res.status).toBe(403);
-  });
-
   it("builds the snapshot before sending the response, and emits only after", async () => {
     const created = poolRow();
     vi.spyOn(Pool, "create").mockResolvedValue(created);

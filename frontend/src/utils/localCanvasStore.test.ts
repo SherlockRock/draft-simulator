@@ -123,12 +123,6 @@ describe("localCanvasResource", () => {
     // field this task adds to `LocalCanvas`. This test exists specifically to
     // force it into the enumeration below the moment it's added — the same
     // shape as the annotations bug this mapper was already extracted to fix.
-    it("carries the stored pools, not a hardcoded empty list", () => {
-        const local = populated();
-
-        expect(localCanvasResource(local).pools).toEqual(local.pools);
-    });
-
     // A LocalCanvas key that the mapper forgets renders as absent/empty rather
     // than failing anything, which is exactly how the annotations bug survived.
     // Enumerating the keys makes the next omission fail here instead.

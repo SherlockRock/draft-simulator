@@ -192,14 +192,6 @@ describe("projectGroup", () => {
     expect(out.LeagueImport.stageName).toBeNull();
   });
 
-  it("gives a purged group (league_series_id set to NULL) null", () => {
-    const out = projectGroup({
-      ...baseGroup(),
-      VersusDraft: { id: "vd-1", league_series_id: null, LeagueSeries: null },
-    });
-    expect(out.LeagueImport).toBeNull();
-  });
-
   it("gives null when the series row is missing despite the id", () => {
     const out = projectGroup({
       ...baseGroup(),

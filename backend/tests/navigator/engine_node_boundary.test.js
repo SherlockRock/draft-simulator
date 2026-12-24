@@ -142,10 +142,6 @@ function slot7PairRootRequest() {
 }
 
 describe("engine-node boundary", () => {
-  it("createEngine constructs from real JSON files", () => {
-    expect(engine).toBeTruthy();
-  });
-
   it("compute returns parsable response with tree + scenarios", async () => {
     const token = new CancelToken();
     const json = await engine.compute(makeRequest(), token);

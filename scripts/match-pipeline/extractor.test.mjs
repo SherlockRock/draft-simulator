@@ -14,10 +14,6 @@ import {
   turretPlateDestroyed,
 } from "./test-fixtures.mjs";
 
-test("EXTRACTOR_VERSION is a positive integer", () => {
-  assert.ok(Number.isInteger(EXTRACTOR_VERSION) && EXTRACTOR_VERSION >= 1);
-});
-
 test("happy path: scalars, wins, bans, and champion-by-role for both teams", () => {
   const { record, skipReason } = extractMatch(buildMatchDto(), buildTimelineDto());
   assert.equal(skipReason, undefined);

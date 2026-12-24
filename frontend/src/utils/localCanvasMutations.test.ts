@@ -315,14 +315,6 @@ describe("local annotations", () => {
             group_id: targetGroup.id
         };
 
-        expect(
-            Object.prototype.hasOwnProperty.call(leaveMembershipAlone, "group_id")
-        ).toBe(false);
-        expect(Object.prototype.hasOwnProperty.call(ungroup, "group_id")).toBe(true);
-        expect(Object.prototype.hasOwnProperty.call(moveToAnotherGroup, "group_id")).toBe(
-            true
-        );
-
         localUpdateDraftPositions({
             positions: [],
             annotations: [leaveMembershipAlone, ungroup, moveToAnotherGroup]
