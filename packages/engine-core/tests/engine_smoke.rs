@@ -474,10 +474,13 @@ fn compute_reports_nodes_evaluated_and_pruning_rate() {
         })
         .collect();
 
+    // max_depth 4 is the bound being compared; the budget is set far above it so a slow
+    // (debug, loaded) machine cannot cut the no-ab search early and report fewer nodes than
+    // the ab search, which failed the >= below once in the 2026-12-24 baseline.
     let mut req_ab = default_request(state.clone());
     req_ab.our_pool = pool_with(&champs);
     req_ab.opp_pool = pool_with(&champs);
-    req_ab.latency_budget_ms = 5000;
+    req_ab.latency_budget_ms = 60_000;
     req_ab.search_params.max_depth = 4;
     req_ab.search_params.branch_width = 5;
     req_ab.search_params.disable_alpha_beta = false;
@@ -487,7 +490,7 @@ fn compute_reports_nodes_evaluated_and_pruning_rate() {
     let mut req_no_ab = default_request(state);
     req_no_ab.our_pool = pool_with(&champs);
     req_no_ab.opp_pool = pool_with(&champs);
-    req_no_ab.latency_budget_ms = 5000;
+    req_no_ab.latency_budget_ms = 60_000;
     req_no_ab.search_params.max_depth = 4;
     req_no_ab.search_params.branch_width = 5;
     req_no_ab.search_params.disable_alpha_beta = true;
