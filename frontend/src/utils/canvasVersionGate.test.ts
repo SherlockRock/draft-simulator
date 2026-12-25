@@ -227,4 +227,96 @@ describe("canvasVersionGate", () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(refetch).not.toHaveBeenCalled();
     });
+
+    describe("switching canvases (forget)", () => {
+        // Reproduces the council finding: reset(9) on A, A's delta 11 waits in
+        // the buffer, the user switches to B (reset 10). A's callback must not
+        // run on B, and B must not refetch forever chasing A's remote max.
+        it("never applies a buffered event of the previous canvas", () => {
+            const { gate, applied, delta } = setup(() => 10);
+            gate.reset(9);
+            delta(11);
+            expect(applied).toEqual([]);
+            gate.forget();
+            gate.reset(10);
+            vi.runAllTimers();
+            expect(applied).not.toContain("d11");
+            expect(gate.current()).toBe(10);
+        });
+
+        it("does not keep refetching against the previous canvas's remote max", async () => {
+            let serverB = 1;
+            const { gate, delta, refetch } = setup(() => serverB);
+            gate.reset(9);
+            delta(11);
+            gate.forget();
+            gate.reset(1);
+            for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(1000);
+            expect(refetch).not.toHaveBeenCalled();
+            serverB = 2;
+            delta(2);
+            expect(gate.current()).toBe(2);
+        });
+
+        it("drops a refetch of the previous canvas that resolves after the switch", async () => {
+            const applied: string[] = [];
+            let resolveA: (value: CanvasResync) => void = () => {};
+            const refetch = vi
+                .fn<() => Promise<CanvasResync | null>>()
+                .mockImplementationOnce(
+                    () => new Promise<CanvasResync>((resolve) => (resolveA = resolve))
+                )
+                .mockImplementation(async () => ({
+                    version: 4,
+                    apply: () => applied.push("freshB@4")
+                }));
+            const gate = createCanvasVersionGate({ refetch, gapDelayMs: 1000 });
+            gate.reset(1);
+            gate.offer(3, "delta", () => applied.push("dA3"));
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(refetch).toHaveBeenCalledTimes(1);
+
+            gate.forget();
+            gate.reset(2);
+            // A's refetch lands late: it must neither apply nor move B's version.
+            resolveA({ version: 50, apply: () => applied.push("freshA@50") });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(applied).toEqual([]);
+            expect(gate.current()).toBe(2);
+
+            // B still works, and can still refetch on its own gap.
+            gate.offer(4, "delta", () => applied.push("dB4"));
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(refetch).toHaveBeenCalledTimes(2);
+            expect(applied).toEqual(["freshB@4"]);
+            expect(gate.current()).toBe(4);
+        });
+
+        it("buffers the new canvas's events until it is seeded", () => {
+            const { gate, applied, delta } = setup();
+            gate.reset(9);
+            gate.forget();
+            delta(6);
+            expect(applied).toEqual([]);
+            gate.reset(5);
+            expect(applied).toEqual(["d6"]);
+        });
+
+        it("unseed (same-canvas reload) still keeps buffered events", () => {
+            const { gate, applied, delta } = setup();
+            gate.reset(3);
+            gate.unseed();
+            delta(4);
+            gate.reset(3);
+            expect(applied).toEqual(["d4"]);
+        });
+    });
+
+    it("stops refetching when the server stays below a remote max it reported before the refetch", async () => {
+        const { gate, refetch } = setup(() => 1);
+        gate.reset(1);
+        gate.observeRemote(11);
+        for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(1000);
+        expect(refetch).toHaveBeenCalledTimes(1);
+    });
 });

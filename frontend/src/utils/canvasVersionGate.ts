@@ -20,6 +20,11 @@
  *
  * Events without a version (an older backend, live drag frames) pass straight
  * through, as before. Pure and framework-free so it is unit-tested directly.
+ *
+ * Versions count per canvas, so a gate must never carry anything across a
+ * canvas switch: `forget` drops the seed, the buffer, the remote maximum and
+ * any retry state, and orphans a refetch still in flight. `unseed` is for a
+ * reload of the SAME canvas (a reconnect), where buffered events stay valid.
  */
 
 export type CanvasEventKind = "delta" | "snapshot";
@@ -46,6 +51,12 @@ export type CanvasVersionGate = {
     reset: (version: number | null) => void;
     /** Forget the seed and buffer everything until the next `reset` (a reload). */
     unseed: () => void;
+    /**
+     * Forget everything learned so far: seed, buffer, remote maximum, retry
+     * state, and any refetch in flight (its result is dropped). For a switch
+     * to another canvas, whose versions are unrelated; buffers until `reset`.
+     */
+    forget: () => void;
     offer: (
         version: number | undefined,
         kind: CanvasEventKind,
@@ -73,6 +84,9 @@ export function createCanvasVersionGate(
     let forced = false;
     let failures = 0;
     let disposed = false;
+    // Bumped by `forget`: a refetch started under an older generation belongs
+    // to another canvas and must neither apply nor touch the state.
+    let generation = 0;
 
     const clearTimer = () => {
         if (timer !== null) clearTimeout(timer);
@@ -129,9 +143,12 @@ export function createCanvasVersionGate(
         clearTimer();
         resyncing = true;
         forced = false;
+        const startedIn = generation;
+        const remoteAtStart = remote;
+        const stale = () => disposed || startedIn !== generation;
         try {
             const fresh = await options.refetch();
-            if (disposed) return;
+            if (stale()) return;
             failures = 0;
             if (fresh) {
                 if (fresh.version === null) {
@@ -139,16 +156,31 @@ export function createCanvasVersionGate(
                 } else if (last === null || fresh.version >= last) {
                     last = fresh.version;
                     dropThrough(fresh.version);
+                    // The refetch read the server after every version we had
+                    // been told about when it started, so a remote maximum
+                    // from then that is above it cannot be real (it would
+                    // refetch forever). One learned during the refetch may be
+                    // newer, so it stands; buffered events count via the buffer.
+                    if (
+                        remoteAtStart !== null &&
+                        remote === remoteAtStart &&
+                        remote > fresh.version
+                    ) {
+                        remote = fresh.version;
+                    }
                     fresh.apply();
                 }
             }
         } catch {
+            if (stale()) return;
             failures += 1;
             forced = true;
         } finally {
-            resyncing = false;
+            // A forgotten refetch's flag was already cleared by `forget`, and
+            // a newer refetch may own it now.
+            if (startedIn === generation) resyncing = false;
         }
-        if (disposed) return;
+        if (stale()) return;
         if (forced) {
             schedule(Math.min(gapDelayMs * 2 ** failures, maxRetryDelayMs));
         } else {
@@ -174,6 +206,17 @@ export function createCanvasVersionGate(
             seeded = false;
             last = null;
             clearTimer();
+        },
+        forget() {
+            generation += 1;
+            seeded = false;
+            last = null;
+            remote = null;
+            buffer.clear();
+            clearTimer();
+            resyncing = false;
+            forced = false;
+            failures = 0;
         },
         offer(version, kind, apply) {
             if (disposed) return;

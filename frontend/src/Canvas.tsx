@@ -3307,16 +3307,18 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         });
     });
 
-    // The canvas the gate's version counts on. A switch forgets the old seed
-    // at once, so nothing of the new canvas is judged against the old count
-    // while its payload loads (the reset below re-seeds it).
+    // The canvas the gate's version counts on. A switch forgets everything
+    // the gate learned about the old canvas at once (seed, buffered events,
+    // remote maximum, a refetch in flight), so nothing of the old board can
+    // apply to the new one and the new one is never judged against the old
+    // count while its payload loads (the reset below re-seeds it).
     let gateCanvasId: string | null = null;
     createEffect(() => {
         const currentId = canvasId();
         const data = props.canvasData;
         if (currentId !== gateCanvasId) {
             gateCanvasId = currentId;
-            canvasVersionGate.unseed();
+            canvasVersionGate.forget();
         }
         if (
             !data ||
