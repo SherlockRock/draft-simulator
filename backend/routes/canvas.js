@@ -854,6 +854,52 @@ function resolveParentage({ lockedById, pending }) {
   return { nextTree, rejection: null };
 }
 
+// All cards are already locked and validated. Use their placement PKs (a
+// draft can appear on multiple canvases). No later step reads these instances.
+async function writeCardPositions(positions, lockedCards, transaction) {
+  // Keep single moves and two-card swaps on the instance path.
+  if (positions.length <= 2) {
+    for (const p of positions) {
+      const updates = { positionX: p.positionX, positionY: p.positionY };
+      if (p.group_id !== undefined) updates.group_id = p.group_id;
+      await lockedCards.get(p.draft_id).update(updates, { transaction });
+    }
+    return;
+  }
+
+  const ids = [];
+  const xs = [];
+  const ys = [];
+  const groups = [];
+  for (const p of positions) {
+    const row = lockedCards.get(p.draft_id);
+    const group = p.group_id === undefined ? row.group_id : p.group_id;
+    // Match instance.update: unchanged cards retain their updatedAt.
+    if (
+      row.positionX === p.positionX &&
+      row.positionY === p.positionY &&
+      row.group_id === group
+    ) {
+      continue;
+    }
+    ids.push(row.id);
+    xs.push(p.positionX);
+    ys.push(p.positionY);
+    groups.push(group);
+  }
+  if (!ids.length) return;
+
+  await CanvasDraft.sequelize.query(
+    `UPDATE "CanvasDrafts" AS card
+        SET "positionX" = move.x, "positionY" = move.y,
+            group_id = move.gid, "updatedAt" = statement_timestamp()
+       FROM unnest($1::int[], $2::float8[], $3::float8[], $4::uuid[])
+         AS move(id, x, y, gid)
+      WHERE card.id = move.id`,
+    { bind: [ids, xs, ys, groups], transaction },
+  );
+}
+
 /**
  * The transactional half of PUT /:canvasId/draft-positions.
  *
@@ -1111,8 +1157,8 @@ async function commitDraftPositions({
 
     // ---- The writes run in the SAME order as the locks ----
     //
-    // Groups, then Cards, then annotations, every one of them against an
-    // instance this transaction already holds FOR UPDATE. Reordering the writes
+    // Groups, Cards, annotations, then pools. Every target is a row this
+    // transaction already holds FOR UPDATE. Reordering the writes
     // is safe precisely because every lock is already taken and every row's
     // presence was validated above, which is also what makes the old
     // `updated === 0` 404 branch dead rather than merely unreachable.
@@ -1120,13 +1166,7 @@ async function commitDraftPositions({
       await lockedById.get(groupId).update(updates, { transaction: t });
     }
 
-    for (const p of positions) {
-      const updates = { positionX: p.positionX, positionY: p.positionY };
-      if (p.group_id !== undefined) updates.group_id = p.group_id;
-      await lockedCardByDraftId
-        .get(p.draft_id)
-        .update(updates, { transaction: t });
-    }
+    await writeCardPositions(positions, lockedCardByDraftId, t);
 
     for (const a of annotations) {
       const updates = { positionX: a.positionX, positionY: a.positionY };
