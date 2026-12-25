@@ -77,8 +77,38 @@ async function generateUniqueCanvasDraftName(
   return uniqueDraftNameInSet(baseName, existingNames);
 }
 
-// Draft.name is a STRING (VARCHAR(255)).
-const MAX_DRAFT_NAME_LENGTH = 255;
+// Draft.name and CanvasGroup.name are STRING (VARCHAR(255)).
+const MAX_NAME_COLUMN_LENGTH = 255;
+
+/**
+ * "Name" -> "Name 1", "Name 3" -> "Name 4", ... the first candidate not in
+ * `existingNames`. Shared by the draft and group name generators.
+ *
+ * BigInt, not parseInt: a suffix past 2^53 ("Game 99999999999999999999")
+ * parses to a float that `+ 1` no longer changes, and then a collision kept
+ * this synchronous loop spinning forever (one request froze the server). With
+ * BigInt every candidate is distinct, so the loop ends after at most
+ * existingNames.size + 1 tries. The base is shortened, never the number, so
+ * the result fits the column.
+ */
+function nextNumberedName(name, existingNames) {
+  const numberMatch = name.match(/^(.+?)\s+(\d+)$/);
+  const base = numberMatch ? numberMatch[1] : name;
+  let counter = numberMatch ? BigInt(numberMatch[2]) + 1n : 1n;
+
+  const candidate = () => {
+    const suffix = ` ${counter}`;
+    const room = Math.max(1, MAX_NAME_COLUMN_LENGTH - suffix.length);
+    return `${base.substring(0, room)}${suffix}`;
+  };
+
+  let candidateName = candidate();
+  while (existingNames.has(candidateName)) {
+    counter += 1n;
+    candidateName = candidate();
+  }
+  return candidateName;
+}
 
 function uniqueDraftNameInSet(baseName, existingNames) {
   const MAX_NAME_LENGTH = 250; // Leave room for number suffix
@@ -94,37 +124,7 @@ function uniqueDraftNameInSet(baseName, existingNames) {
     return trimmedBaseName;
   }
 
-  // Name collision detected - parse existing number from name if present
-  const numberMatch = trimmedBaseName.match(/^(.+?)\s+(\d+)$/);
-  let baseNameWithoutNumber;
-  let counter;
-
-  // BigInt, not parseInt: a suffix past 2^53 ("Game 99999999999999999999")
-  // parses to a float that `+ 1` no longer changes, and then a collision kept
-  // this synchronous loop spinning forever. With BigInt every candidate is
-  // distinct, so the loop ends after at most existingNames.size + 1 tries.
-  if (numberMatch) {
-    baseNameWithoutNumber = numberMatch[1];
-    counter = BigInt(numberMatch[2]) + 1n;
-  } else {
-    baseNameWithoutNumber = trimmedBaseName;
-    counter = 1n;
-  }
-
-  // Keep the whole name within the column: shorten the base, never the number.
-  const candidate = () => {
-    const suffix = ` ${counter}`;
-    const room = Math.max(1, MAX_DRAFT_NAME_LENGTH - suffix.length);
-    return `${baseNameWithoutNumber.substring(0, room)}${suffix}`;
-  };
-
-  let candidateName = candidate();
-  while (existingNames.has(candidateName)) {
-    counter += 1n;
-    candidateName = candidate();
-  }
-
-  return candidateName;
+  return nextNumberedName(trimmedBaseName, existingNames);
 }
 
 /**
@@ -150,27 +150,7 @@ async function generateUniqueCanvasGroupName(baseName, canvasId, transaction = n
     return baseName;
   }
 
-  const numberMatch = baseName.match(/^(.+?)\s+(\d+)$/);
-  let baseNameWithoutNumber;
-  let startingCounter;
-
-  if (numberMatch) {
-    baseNameWithoutNumber = numberMatch[1];
-    startingCounter = parseInt(numberMatch[2], 10) + 1;
-  } else {
-    baseNameWithoutNumber = baseName;
-    startingCounter = 1;
-  }
-
-  let counter = startingCounter;
-  let candidateName = `${baseNameWithoutNumber} ${counter}`;
-
-  while (existingNames.has(candidateName)) {
-    counter++;
-    candidateName = `${baseNameWithoutNumber} ${counter}`;
-  }
-
-  return candidateName;
+  return nextNumberedName(baseName, existingNames);
 }
 
 module.exports = {
@@ -179,5 +159,6 @@ module.exports = {
   draftHasSharedWithUser,
   generateUniqueCanvasDraftName,
   uniqueDraftNameInSet,
+  nextNumberedName,
   generateUniqueCanvasGroupName,
 };

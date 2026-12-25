@@ -1,8 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { uniqueDraftNameInSet } = require("../../helpers");
+const {
+  uniqueDraftNameInSet,
+  nextNumberedName,
+  generateUniqueCanvasGroupName,
+} = require("../../helpers");
+const { CanvasGroup } = require("../../models/Canvas");
 
 describe("uniqueDraftNameInSet", () => {
   it("keeps a free name and numbers a taken one", () => {
@@ -47,5 +52,37 @@ describe("uniqueDraftNameInSet", () => {
     const taken = new Set(["Game"]);
     for (let i = 1; i <= 5000; i++) taken.add(`Game ${i}`);
     expect(uniqueDraftNameInSet("Game", taken)).toBe("Game 5001");
+  });
+});
+
+describe("nextNumberedName", () => {
+  it("advances a suffix beyond 2^53 instead of looping on a float", () => {
+    const taken = new Set(["Group 9007199254740993", "Group 9007199254740994"]);
+    expect(nextNumberedName("Group 9007199254740992", taken)).toBe("Group 9007199254740995");
+  });
+});
+
+describe("generateUniqueCanvasGroupName", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  // Same bug as the draft generator: the group loop also used parseInt and
+  // never ended on a long numeric collision. It now shares nextNumberedName.
+  it("terminates on a numeric suffix beyond Number.MAX_SAFE_INTEGER", async () => {
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue(
+      ["Group 99999999999999999999", "Group 100000000000000000000"].map((name) => ({ name })),
+    );
+    await expect(
+      generateUniqueCanvasGroupName("Group 99999999999999999999", "canvas-1"),
+    ).resolves.toBe("Group 100000000000000000001");
+  });
+
+  it("keeps a free name and numbers a taken one, within 255 characters", async () => {
+    const long = "g".repeat(255);
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([{ name: "New Group" }, { name: long }]);
+    await expect(generateUniqueCanvasGroupName("Fresh", "c")).resolves.toBe("Fresh");
+    await expect(generateUniqueCanvasGroupName("New Group", "c")).resolves.toBe("New Group 1");
+    const numbered = await generateUniqueCanvasGroupName(long, "c");
+    expect(numbered.length).toBeLessThanOrEqual(255);
+    expect(numbered.endsWith(" 1")).toBe(true);
   });
 });
