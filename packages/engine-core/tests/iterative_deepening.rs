@@ -256,13 +256,18 @@ fn hook_does_not_fire_when_the_heuristic_bails_after_depth_one() {
 
 #[test]
 fn hook_fires_for_the_depth_before_a_deadline_cut_iteration() {
-    // Slot-6 shape: depth 1 = 10 ms, depth 2 = 400 ms, budget 40 ms → depth 2 starts and is cut.
+    // Slot-6 shape: a cheap depth 1, then a depth 2 far costlier than the 2×
+    // heuristic predicts → depth 2 starts and is cut at the deadline. Depth 1
+    // is instant (not a 10 ms sleep against a 40 ms budget, which let a loaded
+    // box push depth 1 past the heuristic's bail point, so depth 2 never
+    // started), and depth 2 would run a minute, so only the deadline ends it.
     let h = CancelHandle::new();
     let mut seen = Vec::new();
+    let t0 = Instant::now();
     let r = deepen_with_hook(
-        cooperative(|d| if d == 1 { 10 } else { 400 }),
+        cooperative(|d| if d == 1 { 0 } else { 60_000 }),
         5,
-        Duration::from_millis(40),
+        Duration::from_millis(1_000),
         1,
         &h,
         |res: &SearchResult<usize>| seen.push(res.depth),
@@ -271,6 +276,7 @@ fn hook_fires_for_the_depth_before_a_deadline_cut_iteration() {
     assert_eq!(r.depth, 1);
     assert!(r.partial);
     assert_eq!(seen, vec![1]);
+    assert!(t0.elapsed() < Duration::from_secs(30), "depth 2 was cut at the deadline");
 }
 
 #[test]
