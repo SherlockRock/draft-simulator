@@ -10,8 +10,8 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-export function createDb(databaseUrl) {
-  const pool = new pg.Pool({ connectionString: databaseUrl });
+export function createDb(databaseUrl, poolOptions = {}) {
+  const pool = new pg.Pool({ connectionString: databaseUrl, ...poolOptions });
   return {
     pool,
     query: (text, params) => pool.query(text, params),
@@ -19,10 +19,71 @@ export function createDb(databaseUrl) {
   };
 }
 
-export async function migrate(db) {
-  const sqlPath = fileURLToPath(new URL("./init.sql", import.meta.url));
-  const sql = await readFile(sqlPath, "utf8");
-  await db.query(sql);
+const readSql = (name) => readFile(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
+
+/**
+ * Apply init.sql, then the CONCURRENTLY-built indexes (indexes.sql). Index
+ * build failures only warn: they speed up reads, nothing depends on them.
+ */
+export async function migrate(db, { log = console } = {}) {
+  await db.query(await readSql("init.sql"));
+  try {
+    const { built, invalid } = await buildConcurrentIndexes(db);
+    if (!built) log.info("indexes: another process is building them; skipped");
+    for (const name of invalid) log.warn(`indexes: ${name} is INVALID; rerun migrate to rebuild`);
+  } catch (err) {
+    log.warn(`indexes: build failed (${err.message}); reads stay slow until the next migrate`);
+  }
+}
+
+// Arbitrary app-wide key: only one process builds the indexes at a time.
+const INDEX_LOCK_KEY = 0x6670_6d69; // "fpmi"
+
+/** Split indexes.sql into single statements (comments stripped). */
+export function splitStatements(sql) {
+  return sql
+    .replace(/--.*$/gm, "")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Build indexes.sql one statement at a time on a dedicated connection.
+ * pg_try_advisory_lock, not pg_advisory_lock: a session blocked on the lock
+ * holds a snapshot, which CREATE INDEX CONCURRENTLY waits out, so a blocking
+ * wait would deadlock with the builder. Losers just skip. An INVALID index
+ * left by an interrupted build is dropped and rebuilt (IF NOT EXISTS would
+ * otherwise keep the broken one forever).
+ */
+export async function buildConcurrentIndexes(db) {
+  const statements = splitStatements(await readSql("indexes.sql"));
+  const names = statements.map((s) => /IF NOT EXISTS\s+(\w+)/i.exec(s)?.[1]).filter(Boolean);
+  const client = await db.pool.connect();
+  try {
+    const { rows } = await client.query("SELECT pg_try_advisory_lock($1) AS got", [INDEX_LOCK_KEY]);
+    if (!rows[0].got) return { built: false, invalid: [] };
+    try {
+      for (const name of await invalidIndexes(client, names)) {
+        await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`);
+      }
+      for (const sql of statements) await client.query(sql);
+      return { built: true, invalid: await invalidIndexes(client, names) };
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1)", [INDEX_LOCK_KEY]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+async function invalidIndexes(client, names) {
+  const { rows } = await client.query(
+    `SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+     WHERE NOT i.indisvalid AND c.relname = ANY($1)`,
+    [names],
+  );
+  return rows.map((r) => r.relname);
 }
 
 /** Run `fn(client)` inside a transaction; rolls back on throw. */
