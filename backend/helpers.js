@@ -77,6 +77,9 @@ async function generateUniqueCanvasDraftName(
   return uniqueDraftNameInSet(baseName, existingNames);
 }
 
+// Draft.name is a STRING (VARCHAR(255)).
+const MAX_DRAFT_NAME_LENGTH = 255;
+
 function uniqueDraftNameInSet(baseName, existingNames) {
   const MAX_NAME_LENGTH = 250; // Leave room for number suffix
   let trimmedBaseName = baseName;
@@ -94,23 +97,31 @@ function uniqueDraftNameInSet(baseName, existingNames) {
   // Name collision detected - parse existing number from name if present
   const numberMatch = trimmedBaseName.match(/^(.+?)\s+(\d+)$/);
   let baseNameWithoutNumber;
-  let startingCounter;
+  let counter;
 
+  // BigInt, not parseInt: a suffix past 2^53 ("Game 99999999999999999999")
+  // parses to a float that `+ 1` no longer changes, and then a collision kept
+  // this synchronous loop spinning forever. With BigInt every candidate is
+  // distinct, so the loop ends after at most existingNames.size + 1 tries.
   if (numberMatch) {
     baseNameWithoutNumber = numberMatch[1];
-    startingCounter = parseInt(numberMatch[2], 10) + 1;
+    counter = BigInt(numberMatch[2]) + 1n;
   } else {
     baseNameWithoutNumber = trimmedBaseName;
-    startingCounter = 1;
+    counter = 1n;
   }
 
-  // Find the next available number
-  let counter = startingCounter;
-  let candidateName = `${baseNameWithoutNumber} ${counter}`;
+  // Keep the whole name within the column: shorten the base, never the number.
+  const candidate = () => {
+    const suffix = ` ${counter}`;
+    const room = Math.max(1, MAX_DRAFT_NAME_LENGTH - suffix.length);
+    return `${baseNameWithoutNumber.substring(0, room)}${suffix}`;
+  };
 
+  let candidateName = candidate();
   while (existingNames.has(candidateName)) {
-    counter++;
-    candidateName = `${baseNameWithoutNumber} ${counter}`;
+    counter += 1n;
+    candidateName = candidate();
   }
 
   return candidateName;
