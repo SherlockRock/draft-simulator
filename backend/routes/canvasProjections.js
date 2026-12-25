@@ -76,16 +76,31 @@ const teamTournamentInclude = () => ({
   attributes: ["id", "name", "source"],
 });
 
+//
+// Each roster is its own query (`separate`), not a join. Team1.TeamPlayers and
+// Team2.TeamPlayers are sibling has-many includes: joined into the group
+// SELECT they multiply, roster1 x roster2 rows per group (100 at the 10-player
+// cap), and deduplicating them dominated GET /canvas/:id and every
+// buildCanvasSnapshot. Separate queries inherit the caller's transaction.
+// Ordered by ordinal so the roster order is deterministic (the join returned
+// whatever order Postgres produced); this matches routes/teams.js.
+const teamPlayersInclude = () => ({
+  model: TeamPlayer,
+  as: "TeamPlayers",
+  separate: true,
+  order: [["ordinal", "ASC"]],
+});
+
 const TEAM_INCLUDE = [
   {
     model: Team,
     as: "Team1",
-    include: [{ model: TeamPlayer, as: "TeamPlayers" }, teamTournamentInclude()],
+    include: [teamPlayersInclude(), teamTournamentInclude()],
   },
   {
     model: Team,
     as: "Team2",
-    include: [{ model: TeamPlayer, as: "TeamPlayers" }, teamTournamentInclude()],
+    include: [teamPlayersInclude(), teamTournamentInclude()],
   },
 ];
 
