@@ -173,6 +173,26 @@ describe("PUT /:canvasId/group/:groupId series length response", () => {
     expect(res.body.group.CanvasDrafts[0]).toHaveProperty("Draft");
   });
 
+  // Structural: the length change created Cards server-side, which no
+  // single-row delta can describe, so observers still get the full snapshot.
+  it("broadcasts the full canvasUpdate snapshot when the length changes", async () => {
+    await request(buildCanvasApp())
+      .put("/api/canvas/c-1/group/g-1")
+      .send({ metadata: { length: 5, seriesType: "standard" } });
+
+    const events = socketService.emitToRoom.mock.calls.map((call) => call[1]);
+    expect(events).toEqual(["canvasUpdate"]);
+  });
+
+  it("broadcasts only the Group row when the length did not change", async () => {
+    await request(buildCanvasApp())
+      .put("/api/canvas/c-1/group/g-1")
+      .send({ name: "Renamed" });
+
+    const events = socketService.emitToRoom.mock.calls.map((call) => call[1]);
+    expect(events).toEqual(["canvasGroupUpdated"]);
+  });
+
   // The reflow runs off this payload, so a request that did NOT change the
   // length must not carry one — an absent key is how the client tells "no
   // growth happened" from "grew to the same size".

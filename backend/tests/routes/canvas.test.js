@@ -65,6 +65,8 @@ function mockCanvasJson(id = "c-1") {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  // Managed transactions (sequelize.transaction(cb)) run the callback.
+  vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => fn({}));
   vi.spyOn(auth, "protect").mockImplementation((req, _res, next) => {
     req.user = { id: "u1" };
     next();
@@ -152,7 +154,7 @@ describe("canvas route mutation access", () => {
       .send({ group_id: null });
 
     expect(res.status).toBe(200);
-    expect(update).toHaveBeenCalledWith({ group_id: null });
+    expect(update).toHaveBeenCalledWith({ group_id: null }, { transaction: expect.anything() });
     // Ungrouping names no container, so it must cost no lookup.
     expect(findAll).not.toHaveBeenCalledWith(
       expect.objectContaining({ attributes: ["id"] })

@@ -28,6 +28,12 @@ const Canvas = sequelize.define("Canvas", {
     allowNull: false,
     defaultValue: "wide",
   },
+  // Broadcast ordering counter; written only by services/canvasVersion.
+  version: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0,
+  },
 });
 
 const UserCanvas = sequelize.define("UserCanvas", {

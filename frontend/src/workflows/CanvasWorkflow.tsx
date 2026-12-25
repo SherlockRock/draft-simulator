@@ -64,6 +64,7 @@ import {
 import type { RestrictionGroup } from "../components/ChampionPanel";
 import { getDraftWorldPosition } from "../utils/canvasWorldPosition";
 import { resolveCopyPlacement } from "../utils/copyPlacement";
+import { applyCanvasGroupDelta } from "../utils/canvasDeltas";
 import { DEFAULT_GROUP_WIDTH, DEFAULT_GROUP_HEIGHT } from "../utils/gridLayout";
 import { cardHeight, cardWidth, GROUP_BORDER_WIDTH } from "../utils/helpers";
 
@@ -354,9 +355,21 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
     const updateCanvasMutation = useMutation(() => ({
         mutationFn: (data: { name: string; description?: string; icon?: string }) =>
             updateCanvasName({ canvasId: canvasId(), ...data }),
-        onSuccess: () => {
+        onSuccess: (updated) => {
             toast.success("Canvas updated");
-            refetchCanvas();
+            // The response carries the saved row; refetching the whole canvas
+            // for a rename cost the editor a full snapshot (~450 KB on a
+            // 600-draft canvas). Observers get `canvasMetaUpdated`.
+            mutateCanvas((prev) =>
+                prev && prev.id === updated.id
+                    ? {
+                          ...prev,
+                          name: updated.name,
+                          description: updated.description ?? null,
+                          icon: updated.icon ?? null
+                      }
+                    : prev
+            );
             queryClient.invalidateQueries({ queryKey: ["canvasList"] });
         },
         onError: (error: Error) => {
@@ -364,10 +377,19 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
         }
     }));
 
+    // Copy and delete are structural: the route broadcasts a full snapshot to
+    // the whole room, sender included, and the mounted Canvas applies it to
+    // both its stores and this resource. Refetching on top of that downloaded
+    // the canvas twice. Canvas is NOT mounted in the draft view, so there the
+    // sidebar still needs the refetch to see its own edit.
+    const refetchIfCanvasUnmounted = () => {
+        if (isDraftView()) refetchCanvas();
+    };
+
     const copyDraftMutation = useMutation(() => ({
         mutationFn: copyDraftInCanvas,
         onSuccess: () => {
-            refetchCanvas();
+            refetchIfCanvasUnmounted();
             toast.success("Draft copied successfully");
         },
         onError: (error: Error) => {
@@ -377,8 +399,22 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
 
     const updateGroupMutation = useMutation(() => ({
         mutationFn: updateCanvasGroup,
-        onSuccess: () => {
-            refetchCanvas();
+        onSuccess: (data) => {
+            // A series length change created or destroyed Cards server-side —
+            // structural, so take the whole canvas. Anything else changed only
+            // this Group's row, which the response carries.
+            if (data.group.CanvasDrafts?.length) {
+                refetchCanvas();
+                return;
+            }
+            mutateCanvas((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          groups: applyCanvasGroupDelta(prev.groups, data.group)
+                      }
+                    : prev
+            );
         },
         onError: (error: Error) => {
             toast.error(`Failed to update group: ${error.message}`);
@@ -388,7 +424,7 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
     const deleteDraftMutation = useMutation(() => ({
         mutationFn: deleteDraftFromCanvas,
         onSuccess: () => {
-            refetchCanvas();
+            refetchIfCanvasUnmounted();
             toast.success("Draft deleted successfully");
         },
         onError: (error: Error) => {

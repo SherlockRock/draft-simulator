@@ -50,7 +50,9 @@ import {
     bulkDeleteCanvasItems,
     refreshEsclubSeries,
     fetchEsclubSync,
-    applyLeagueRefresh
+    applyLeagueRefresh,
+    fetchCanvas,
+    fetchCanvasVersion
 } from "./utils/actions";
 import { createLeagueRefreshScope, runLeagueRefresh } from "./utils/leagueRefreshFlow";
 import { leagueImportAfterApply } from "./utils/leagueImport";
@@ -73,6 +75,9 @@ import {
     GroupMovedSchema,
     GroupResizedSchema,
     CanvasDraftUpdateSchema,
+    CanvasMetaUpdatedSchema,
+    CanvasDraftUpdatedSchema,
+    CanvasGroupUpdatedSchema,
     AnnotationMovedSchema,
     AnnotationResizedSchema,
     CanvasAnnotation,
@@ -98,6 +103,14 @@ import {
     type PoolDropTarget
 } from "./utils/poolDropResolver";
 import { validateSocketEvent } from "./utils/socketValidation";
+import {
+    applyCanvasDraftDelta,
+    applyCanvasGroupDelta,
+    applyCanvasMetaDelta,
+    patchCanvasDraftStore,
+    patchCanvasGroupStore
+} from "./utils/canvasDeltas";
+import { createCanvasVersionGate } from "./utils/canvasVersionGate";
 import { CanvasCard } from "./components/CanvasCard";
 import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
 import { useCanvasSelection } from "./hooks/useCanvasSelection";
@@ -418,7 +431,28 @@ type CanvasComponentProps = {
     sharePopperContent?: JSX.Element;
 };
 
+// How often an open canvas confirms it has not missed a trailing broadcast.
+const CANVAS_VERSION_POLL_MS = 30_000;
+
+type CanvasSnapshotData = {
+    version?: number;
+    canvas: {
+        id: string;
+        name: string;
+        description?: string | null;
+        icon?: string | null;
+        cardLayout?: CardLayout;
+    };
+    drafts: CanvasDraft[];
+    connections: Connection[];
+    groups?: CanvasGroup[];
+    annotations?: CanvasAnnotation[];
+    pools?: CanvasPoolPlacement[];
+};
+
 type DraftNameUpdatedData = {
+    version?: number;
+    canvasId?: string;
     draftId: string;
     name: string;
     last_edited_at?: string | null;
@@ -3142,9 +3176,150 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const debouncedEmitGroupResize = debounce(emitGroupResize, 25);
 
+    // The whole canvas, applied in place: from a `canvasUpdate` broadcast, or
+    // from the refetch the version gate runs on a gap.
+    const applyCanvasSnapshot = (data: CanvasSnapshotData) => {
+        // Reconcile (merge in place) instead of replacing the arrays
+        // wholesale. A wholesale replace hands `<For>` brand-new object
+        // references for every draft/group, so it destroys and recreates
+        // every series row + container — including the swap button that
+        // may be under the cursor — which leaves its :hover/cursor stale
+        // until the next real mousemove. Both arrays key on a stable
+        // top-level id: `draft_id` for Cards, `id` for Groups. Keying
+        // Cards positionally used to bind the wrong Card to retained DOM
+        // whenever the server returned them in a different order — the
+        // payload has no ORDER BY, so any drag's UPDATE can reorder it.
+        const drafts = data.drafts.map((cd) => ({
+            ...cd,
+            Draft: cd.Draft.type === "canvas" ? pickSync.merge(cd.Draft) : cd.Draft
+        }));
+        setCanvasDrafts(reconcile(drafts, { key: "draft_id" }));
+        setConnections(data.connections);
+        setCanvasGroups(reconcile(data.groups ?? [], { key: "id" }));
+        // Reconcile, never a wholesale replace — a wholesale replace
+        // hands `<For>` new object references for every note, which
+        // destroys and recreates the DOM under the cursor and strands
+        // :hover until the next real mousemove.
+        setAnnotations(reconcile(data.annotations ?? [], { key: "id" }));
+        // A snapshot is built BEFORE any concurrent champion op
+        // commits, so it must not overwrite newer champion state:
+        // guard per row on the champions revision, and replay this
+        // client's still-unacknowledged ops on top (design §4.3).
+        // Per-row version guard + pending-ops replay lives in
+        // mergePoolSnapshotRow (unit-tested); it unwraps the live
+        // store row it is handed, so nothing proxied reaches reconcile.
+        const mergedPools = (data.pools ?? []).map((incoming) => {
+            const { row, remaining } = mergePoolSnapshotRow(
+                incoming,
+                canvasPools.find((p) => p.id === incoming.id),
+                pendingPoolOps.get(incoming.id) ?? [],
+                // A canvasUpdate snapshot arriving mid-drag must not
+                // snap the actively-dragged card back to the
+                // position it had when the snapshot was built.
+                draggedPoolId() === incoming.id
+            );
+            pendingPoolOps.set(incoming.id, remaining);
+            return row;
+        });
+        setCanvasPools(reconcile(mergedPools, { key: "id" }));
+        canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) => {
+            if (!prev) return prev;
+            return {
+                ...prev,
+                name: data.canvas.name,
+                description: data.canvas.description ?? prev.description,
+                icon: data.canvas.icon ?? prev.icon,
+                cardLayout: data.canvas.cardLayout ?? prev.cardLayout,
+                version: data.version ?? prev.version,
+                drafts,
+                connections: data.connections,
+                groups: data.groups ?? prev.groups,
+                annotations: data.annotations ?? prev.annotations,
+                // The SAME merged array the store received, never the
+                // raw payload: the cache re-seeds the stores on a
+                // canvas switch-away-and-back, so a stale snapshot
+                // written here would resurface after the pending queue
+                // has been cleared.
+                pools: data.pools ? mergedPools : prev.pools
+            };
+        });
+    };
+
+    // Canvas broadcasts carry the database's per-canvas version; the gate
+    // applies deltas strictly in order, ignores stale ones and refetches once
+    // on a gap, so a missed event can never leave this client silently wrong
+    // (utils/canvasVersionGate). The refetch is gentle: it reconciles the
+    // stores like a snapshot and keeps the viewport and open editors.
+    const canvasVersionGate = createCanvasVersionGate({
+        refetch: async () => {
+            const id = canvasId();
+            if (!id || isLocalMode()) return null;
+            const fresh = await fetchCanvas(id);
+            if (id !== canvasId()) return null;
+            return {
+                version: fresh.version ?? null,
+                apply: () =>
+                    applyCanvasSnapshot({
+                        version: fresh.version,
+                        canvas: {
+                            id: fresh.id,
+                            name: fresh.name,
+                            description: fresh.description,
+                            icon: fresh.icon,
+                            cardLayout: fresh.cardLayout
+                        },
+                        drafts: fresh.drafts,
+                        connections: fresh.connections,
+                        groups: fresh.groups,
+                        annotations: fresh.annotations,
+                        pools: fresh.pools
+                    })
+            };
+        }
+    });
+    onCleanup(() => canvasVersionGate.dispose());
+    /** True when a versioned event names another canvas (one just left). */
+    const isForOtherCanvas = (eventCanvasId: string | undefined) =>
+        eventCanvasId !== undefined && eventCanvasId !== canvasId();
+
+    // A dropped LAST event leaves no later version to reveal the gap, so ask
+    // for the server's version now and then, and whenever the tab comes back.
+    const checkCanvasVersion = async () => {
+        const id = canvasId();
+        if (!id || isLocalMode() || untrack(loadedCanvasId) !== id) return;
+        try {
+            const { version } = await fetchCanvasVersion(id);
+            if (id === canvasId()) canvasVersionGate.observeRemote(version);
+        } catch {
+            // The next check (or event) retries.
+        }
+    };
+    createEffect(() => {
+        if (isLocalMode() || !canvasId() || connectionStatus() !== "connected") return;
+        const onVisibility = () => {
+            if (document.visibilityState === "visible") void checkCanvasVersion();
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        const poll = setInterval(onVisibility, CANVAS_VERSION_POLL_MS);
+        onCleanup(() => {
+            document.removeEventListener("visibilitychange", onVisibility);
+            clearInterval(poll);
+        });
+    });
+
+    // The canvas the gate's version counts on. A switch forgets everything
+    // the gate learned about the old canvas at once (seed, buffered events,
+    // remote maximum, a refetch in flight), so nothing of the old board can
+    // apply to the new one and the new one is never judged against the old
+    // count while its payload loads (the reset below re-seeds it).
+    let gateCanvasId: string | null = null;
     createEffect(() => {
         const currentId = canvasId();
         const data = props.canvasData;
+        if (currentId !== gateCanvasId) {
+            gateCanvasId = currentId;
+            canvasVersionGate.forget();
+        }
         if (
             !data ||
             props.isLoading ||
@@ -3196,6 +3371,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         // Canvas room membership (gated joinCanvas) is handled by
         // CanvasSocketProvider so presence survives the draft view.
         setLoadedCanvasId(currentId);
+        // Broadcasts older than this payload are already in it. A cached
+        // payload (switching back to this canvas) may be stale, so confirm
+        // against the server right away.
+        untrack(() => canvasVersionGate.reset(data.version ?? null));
+        void checkCanvasVersion();
     });
 
     // Sync canvas state after reconnection
@@ -3204,6 +3384,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         if (justReconnected()) {
             // Reset loadedCanvasId so the data-loading effect will re-apply the fresh data
             batch(() => {
+                // Hold broadcasts until the fresh payload re-seeds the gate.
+                canvasVersionGate.unseed();
                 canvasContext.refetchCanvas();
                 setLoadedCanvasId(null);
                 clearReconnected();
@@ -3319,120 +3501,113 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         if (isLocalMode()) return;
         const socket = socketAccessor();
         if (!socket) return;
-        socket.on(
-            "canvasUpdate",
-            (data: {
-                canvas: {
-                    id: string;
-                    name: string;
-                    description?: string | null;
-                    icon?: string | null;
-                    cardLayout?: CardLayout;
-                };
-                drafts: CanvasDraft[];
-                connections: Connection[];
-                groups?: CanvasGroup[];
-                annotations?: CanvasAnnotation[];
-                pools?: CanvasPoolPlacement[];
-            }) => {
-                // Reconcile (merge in place) instead of replacing the arrays
-                // wholesale. A wholesale replace hands `<For>` brand-new object
-                // references for every draft/group, so it destroys and recreates
-                // every series row + container — including the swap button that
-                // may be under the cursor — which leaves its :hover/cursor stale
-                // until the next real mousemove. Both arrays key on a stable
-                // top-level id: `draft_id` for Cards, `id` for Groups. Keying
-                // Cards positionally used to bind the wrong Card to retained DOM
-                // whenever the server returned them in a different order — the
-                // payload has no ORDER BY, so any drag's UPDATE can reorder it.
-                const drafts = data.drafts.map((cd) => ({
-                    ...cd,
-                    Draft:
-                        cd.Draft.type === "canvas" ? pickSync.merge(cd.Draft) : cd.Draft
-                }));
-                setCanvasDrafts(reconcile(drafts, { key: "draft_id" }));
-                setConnections(data.connections);
-                setCanvasGroups(reconcile(data.groups ?? [], { key: "id" }));
-                // Reconcile, never a wholesale replace — a wholesale replace
-                // hands `<For>` new object references for every note, which
-                // destroys and recreates the DOM under the cursor and strands
-                // :hover until the next real mousemove.
-                setAnnotations(reconcile(data.annotations ?? [], { key: "id" }));
-                // A snapshot is built BEFORE any concurrent champion op
-                // commits, so it must not overwrite newer champion state:
-                // guard per row on the champions revision, and replay this
-                // client's still-unacknowledged ops on top (design §4.3).
-                // Per-row version guard + pending-ops replay lives in
-                // mergePoolSnapshotRow (unit-tested); it unwraps the live
-                // store row it is handed, so nothing proxied reaches reconcile.
-                const mergedPools = (data.pools ?? []).map((incoming) => {
-                    const { row, remaining } = mergePoolSnapshotRow(
-                        incoming,
-                        canvasPools.find((p) => p.id === incoming.id),
-                        pendingPoolOps.get(incoming.id) ?? [],
-                        // A canvasUpdate snapshot arriving mid-drag must not
-                        // snap the actively-dragged card back to the
-                        // position it had when the snapshot was built.
-                        draggedPoolId() === incoming.id
-                    );
-                    pendingPoolOps.set(incoming.id, remaining);
-                    return row;
-                });
-                setCanvasPools(reconcile(mergedPools, { key: "id" }));
+        socket.on("canvasUpdate", (data: CanvasSnapshotData) => {
+            if (data.canvas && data.canvas.id !== canvasId()) return;
+            canvasVersionGate.offer(data.version, "snapshot", () =>
+                applyCanvasSnapshot(data)
+            );
+        });
+        socket.on("draftNameUpdated", (data: DraftNameUpdatedData) => {
+            if (isForOtherCanvas(data.canvasId)) return;
+            const apply = () => {
+                setCanvasDrafts(
+                    (cd) => cd.Draft.id === data.draftId,
+                    "Draft",
+                    (draft) => ({
+                        ...draft,
+                        name: data.name,
+                        // A rename is a content edit ("changed since your last visit").
+                        ...(data.last_edited_at !== undefined
+                            ? {
+                                  last_edited_at: data.last_edited_at,
+                                  last_edited_by: data.last_edited_by ?? null
+                              }
+                            : {})
+                    })
+                );
                 canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) => {
                     if (!prev) return prev;
                     return {
                         ...prev,
-                        name: data.canvas.name,
-                        description: data.canvas.description ?? prev.description,
-                        icon: data.canvas.icon ?? prev.icon,
-                        cardLayout: data.canvas.cardLayout ?? prev.cardLayout,
-                        drafts,
-                        connections: data.connections,
-                        groups: data.groups ?? prev.groups,
-                        annotations: data.annotations ?? prev.annotations,
-                        // The SAME merged array the store received, never the
-                        // raw payload: the cache re-seeds the stores on a
-                        // canvas switch-away-and-back, so a stale snapshot
-                        // written here would resurface after the pending queue
-                        // has been cleared.
-                        pools: data.pools ? mergedPools : prev.pools
+                        drafts: prev.drafts.map((draft) =>
+                            draft.Draft.id === data.draftId
+                                ? {
+                                      ...draft,
+                                      Draft: {
+                                          ...draft.Draft,
+                                          name: data.name,
+                                          // Same stamp as the store: the cache
+                                          // re-seeds the store on a canvas switch.
+                                          ...(data.last_edited_at !== undefined
+                                              ? {
+                                                    last_edited_at: data.last_edited_at,
+                                                    last_edited_by:
+                                                        data.last_edited_by ?? null
+                                                }
+                                              : {})
+                                      }
+                                  }
+                                : draft
+                        )
                     };
                 });
-            }
-        );
-        socket.on("draftNameUpdated", (data: DraftNameUpdatedData) => {
-            setCanvasDrafts(
-                (cd) => cd.Draft.id === data.draftId,
-                "Draft",
-                (draft) => ({
-                    ...draft,
-                    name: data.name,
-                    // A rename is a content edit ("changed since your last visit").
-                    ...(data.last_edited_at !== undefined
-                        ? {
-                              last_edited_at: data.last_edited_at,
-                              last_edited_by: data.last_edited_by ?? null
-                          }
-                        : {})
-                })
+            };
+            canvasVersionGate.offer(
+                typeof data.version === "number" ? data.version : undefined,
+                "delta",
+                apply
             );
-            canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) => {
-                if (!prev) return prev;
-                return {
-                    ...prev,
-                    drafts: prev.drafts.map((draft) =>
-                        draft.Draft.id === data.draftId
-                            ? {
-                                  ...draft,
-                                  Draft: {
-                                      ...draft.Draft,
-                                      name: data.name
-                                  }
-                              }
-                            : draft
-                    )
-                };
+        });
+        // Narrow deltas that replaced the full `canvasUpdate` snapshot for
+        // single-row edits (see utils/canvasDeltas). Each patches the store
+        // row in place AND the cached canvas, exactly as the snapshot did for
+        // that row, in version order through the gate.
+        socket.on("canvasMetaUpdated", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "canvasMetaUpdated",
+                rawData,
+                CanvasMetaUpdatedSchema
+            );
+            if (!data || data.canvasId !== canvasId()) return;
+            canvasVersionGate.offer(data.version, "delta", () =>
+                canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) =>
+                    prev ? applyCanvasMetaDelta(prev, data) : prev
+                )
+            );
+        });
+        socket.on("canvasDraftUpdated", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "canvasDraftUpdated",
+                rawData,
+                CanvasDraftUpdatedSchema
+            );
+            if (!data || isForOtherCanvas(data.canvasId)) return;
+            canvasVersionGate.offer(data.version, "delta", () => {
+                patchCanvasDraftStore(setCanvasDrafts, data);
+                canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) =>
+                    prev
+                        ? { ...prev, drafts: applyCanvasDraftDelta(prev.drafts, data) }
+                        : prev
+                );
+            });
+        });
+        socket.on("canvasGroupUpdated", (rawData: unknown) => {
+            const data = validateSocketEvent(
+                "canvasGroupUpdated",
+                rawData,
+                CanvasGroupUpdatedSchema
+            );
+            if (!data || isForOtherCanvas(data.canvasId)) return;
+            const { group } = data;
+            canvasVersionGate.offer(data.version, "delta", () => {
+                // A Group row commit, so nothing about it is in flight any more.
+                clearRelayedDrag(group.id);
+                patchCanvasGroupStore(setCanvasGroups, group);
+                canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) =>
+                    prev
+                        ? { ...prev, groups: applyCanvasGroupDelta(prev.groups, group) }
+                        : prev
+                );
             });
         });
         const onDraftUpdate = (rawData: unknown) => {
@@ -3778,38 +3953,47 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         socket.on("selectionMoved", onSelectionMoved);
         socket.on("groupResized", (rawData: unknown) => {
             const data = validateSocketEvent("groupResized", rawData, GroupResizedSchema);
-            if (!data) return;
-            // A resize broadcast is a commit, so whatever was in flight is not.
-            clearRelayedDrag(data.groupId);
-            const group = canvasGroups.find((g) => g.id === data.groupId);
-            const draftPositionDelta =
-                group?.type === "custom" && data.positionX !== undefined
-                    ? data.positionX - group.positionX
-                    : undefined;
+            if (!data || isForOtherCanvas(data.canvasId)) return;
+            // Versioned when it is the committed resize (PUT /group), so it
+            // rebases Cards exactly once and in order; live frames have none.
+            canvasVersionGate.offer(data.version, "delta", () => {
+                // A resize broadcast is a commit, so whatever was in flight is not.
+                clearRelayedDrag(data.groupId);
+                const group = canvasGroups.find((g) => g.id === data.groupId);
+                const draftPositionDelta =
+                    group?.type === "custom" && data.positionX !== undefined
+                        ? data.positionX - group.positionX
+                        : undefined;
 
-            setCanvasGroups((g) => g.id === data.groupId, {
-                ...(data.positionX === undefined ? {} : { positionX: data.positionX }),
-                width: data.width,
-                height: data.height
+                setCanvasGroups((g) => g.id === data.groupId, {
+                    ...(data.positionX === undefined
+                        ? {}
+                        : { positionX: data.positionX }),
+                    width: data.width,
+                    height: data.height
+                });
+                if (draftPositionDelta !== undefined && draftPositionDelta !== 0) {
+                    // CARDS ONLY, and that is correct under nesting — do not "fix"
+                    // this by widening it to child Groups. A Card's coordinates are
+                    // relative to its container, so a left-edge move has to rebase
+                    // them; a Group's are absolute world at every depth (ADR-0006),
+                    // so a child Group must NOT move when its parent's edge does.
+                    setCanvasDrafts(
+                        (draft) => draft.group_id === data.groupId,
+                        (draft) => ({
+                            ...draft,
+                            positionX: draft.positionX - draftPositionDelta
+                        })
+                    );
+                }
             });
-            if (draftPositionDelta !== undefined && draftPositionDelta !== 0) {
-                // CARDS ONLY, and that is correct under nesting — do not "fix"
-                // this by widening it to child Groups. A Card's coordinates are
-                // relative to its container, so a left-edge move has to rebase
-                // them; a Group's are absolute world at every depth (ADR-0006),
-                // so a child Group must NOT move when its parent's edge does.
-                setCanvasDrafts(
-                    (draft) => draft.group_id === data.groupId,
-                    (draft) => ({
-                        ...draft,
-                        positionX: draft.positionX - draftPositionDelta
-                    })
-                );
-            }
         });
         onCleanup(() => {
             socket.off("canvasUpdate");
             socket.off("draftNameUpdated");
+            socket.off("canvasMetaUpdated");
+            socket.off("canvasDraftUpdated");
+            socket.off("canvasGroupUpdated");
             socket.off("draftUpdate", onDraftUpdate);
             socket.off("canvasObjectMoved");
             socket.off("annotationMoved");
