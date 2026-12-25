@@ -151,6 +151,74 @@ describe("user import route canvas access", () => {
   });
 });
 
+describe("batched canvas JSON imports", () => {
+  function setupBatch() {
+    const transaction = makeTransaction();
+    vi.spyOn(sequelize, "transaction").mockResolvedValue(transaction);
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
+    vi.spyOn(Canvas, "findByPk").mockResolvedValue({
+      id: "c-1", changed: vi.fn(), save: vi.fn(),
+    });
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([
+      { Draft: { name: "Game" } },
+    ]);
+    vi.spyOn(Draft, "bulkCreate").mockResolvedValue([]);
+    vi.spyOn(CanvasDraft, "bulkCreate").mockResolvedValue([]);
+    return transaction;
+  }
+
+  function sendBatch(dedupeStrategy) {
+    const drafts = ["Game", "Game 1", "Game 1"].map((name, i) => ({
+      name, picks: Array(20).fill(""), team1Name: String(i),
+    }));
+    return request(buildApp()).post("/api/users/me/import/canvas/c-1")
+      .send({ data: { drafts }, options: { dedupeStrategy } });
+  }
+
+  it.each([
+    ["rename", ["Game 1", "Game 2", "Game 3"], [0, 1, 2]],
+    ["skip", ["Game 1"], [1]],
+  ])("resolves %s against existing and newly reserved names", async (mode, names, indices) => {
+    const transaction = setupBatch();
+    const res = await sendBatch(mode);
+    expect(res.status).toBe(200);
+    expect(res.body.summary).toMatchObject({
+      draftsCreated: names.length, draftsSkipped: 3 - names.length,
+    });
+    expect(CanvasDraft.findAll).toHaveBeenCalledOnce();
+    expect(CanvasDraft.findAll).toHaveBeenCalledWith(expect.objectContaining({
+      where: { canvas_id: "c-1" },
+      include: [expect.objectContaining({ where: { type: "canvas" } })],
+      transaction,
+    }));
+    for (const model of [Draft, CanvasDraft]) {
+      expect(model.bulkCreate).toHaveBeenCalledOnce();
+      expect(model.bulkCreate.mock.calls[0][1]).toMatchObject({ transaction, validate: true });
+    }
+    const rows = Draft.bulkCreate.mock.calls[0][0];
+    expect(rows.map(row => row.name)).toEqual(names);
+    expect(new Set(rows.map(row => row.id)).size).toBe(names.length);
+    expect(CanvasDraft.bulkCreate.mock.calls[0][0]).toEqual(indices.map((i, j) =>
+      expect.objectContaining({
+        draft_id: rows[j].id, canvas_id: "c-1", positionX: 50 + i * 40, team1Name: String(i),
+      }),
+    ));
+    expect(transaction.commit).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("returns 500 without broadcasting on insert failure (rollback fails: %s)", async (lost) => {
+    const transaction = setupBatch();
+    if (lost) transaction.rollback.mockRejectedValueOnce(new Error("offline"));
+    CanvasDraft.bulkCreate.mockRejectedValueOnce(new Error("lost connection"));
+    const res = await sendBatch("rename");
+    expect(res.status).toBe(500);
+    expect(Draft.bulkCreate).toHaveBeenCalledOnce();
+    expect(transaction.rollback).toHaveBeenCalledOnce();
+    expect(transaction.commit).not.toHaveBeenCalled();
+    expect(socketService.emitToRoom).not.toHaveBeenCalled();
+  });
+});
+
 describe("imported draft pick revisions", () => {
   it.each(["account export", "canvas JSON"])(
     "%s overwrite invalidates pending pick mutations",
