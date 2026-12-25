@@ -52,8 +52,8 @@ const BODY = {
 };
 
 // Since the annotations lock order, Cards are LOCKED by `CanvasDraft.findAll`
-// (`ORDER BY draft_id ASC ... FOR UPDATE`) and written through the locked
-// instance, not through a static `CanvasDraft.update` with a where clause. The
+// (`ORDER BY draft_id ASC ... FOR UPDATE`) and written by locked placement id,
+// via instance updates for singles/swaps or one statement for larger moves. The
 // static call took its row locks in caller-supplied array order with no dedupe,
 // which is the deadlock this endpoint's lock order exists to remove — so these
 // mocks moved with it.
@@ -213,6 +213,64 @@ describe("PUT /:canvasId/draft-positions", () => {
       "draftPositionsUpdated",
       expect.objectContaining({ positions: BODY.positions, group: null })
     );
+  });
+
+  it("batches changed placements by locked id and preserves group tri-state", async () => {
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
+    const t = mockTransaction();
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([{ id: "new" }]);
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([
+      cardRow("a", { id: 1, group: "old" }),
+      cardRow("b", { id: 2, group: "old" }),
+      cardRow("c", { id: 3 }),
+      cardRow("d", { id: 4 }),
+    ]);
+    const query = vi.spyOn(sequelize, "query").mockResolvedValue([]);
+    const positions = [
+      { draft_id: "c", positionX: 0, positionY: 0, group_id: "new" },
+      { draft_id: "a", positionX: -1.5, positionY: 4 },
+      { draft_id: "d", positionX: 0, positionY: 0 },
+      { draft_id: "b", positionX: 2, positionY: 5, group_id: null },
+    ];
+    await request(buildApp())
+      .put("/api/canvas/c1/draft-positions")
+      .send({ positions })
+      .expect(200);
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE "CanvasDrafts"'),
+      {
+        bind: [[3, 1, 2], [0, -1.5, 2], [0, 4, 5], ["new", "old", null]],
+        transaction: t,
+      }
+    );
+    expect(t.commit).toHaveBeenCalled();
+    expect(socketService.emitToRoom).toHaveBeenCalledWith(
+      "c1",
+      "draftPositionsUpdated",
+      expect.objectContaining({ positions })
+    );
+  });
+
+  it("rolls back a failed batch write without broadcasting", async () => {
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
+    const t = mockTransaction();
+    mockCanvasDrafts(["d1", "d2", "d3"]);
+    vi.spyOn(sequelize, "query").mockRejectedValue(new Error("write failed"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await request(buildApp())
+      .put("/api/canvas/c1/draft-positions")
+      .send({
+        positions: [
+          ...BODY.positions,
+          { draft_id: "d3", positionX: 3, positionY: 4 },
+        ],
+      })
+      .expect(500);
+    expect(t.rollback).toHaveBeenCalled();
+    expect(t.commit).not.toHaveBeenCalled();
+    expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 
   // The container lookup is new: a Card's group_id is now checked against this
