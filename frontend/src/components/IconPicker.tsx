@@ -135,6 +135,8 @@ export const IconPicker = (props: IconPickerProps) => {
                                         >
                                             <img
                                                 src={champion.img}
+                                                loading="lazy"
+                                                decoding="async"
                                                 alt={champion.name}
                                                 class="h-full w-full object-cover transition-[filter] group-hover:brightness-110 group-focus-visible:brightness-110"
                                             />
