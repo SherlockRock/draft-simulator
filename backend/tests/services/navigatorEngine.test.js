@@ -196,8 +196,16 @@ describe("computeForDraft streams progress from the real engine", () => {
 
     const partials = seen.filter((m) => m.kind === "partial");
     const heartbeats = seen.filter((m) => m.kind === "heartbeat");
-    expect(partials.length).toBeGreaterThanOrEqual(1);
-    expect(partials[0].response.meta.depthReached).toBe(1);
+    // A partial goes out once per completed depth that a deeper one followed: always 1..D-1 for a
+    // final at depth D, plus D itself when depth D+1 started and was cut. How deep the 5 s budget
+    // gets is the machine's business (a loaded box reached only depth 1 and sent none, failing a
+    // pinned ">= 1"), so the expected depths are derived from the final instead of assumed.
+    const finalDepth = result.snapshot.meta.depthReached;
+    const below = Array.from({ length: finalDepth - 1 }, (_, i) => i + 1);
+    expect([below, [...below, finalDepth]]).toContainEqual(
+      partials.map((m) => m.response.meta.depthReached),
+    );
+    expect(partials.every((m) => m.response.meta.inProgress)).toBe(true);
     expect(heartbeats.length).toBeGreaterThanOrEqual(1);
     expect(result.snapshot.source).toBe("persisted");
     expect(result.snapshot.meta.inProgress).toBe(false);

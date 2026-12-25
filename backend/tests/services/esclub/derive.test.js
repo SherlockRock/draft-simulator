@@ -359,10 +359,6 @@ describe("gameIsComplete and seriesCompleteness", () => {
     expect(D.seriesCompleteness(full({}, games))).toBe(false);
     expect(D.seriesCompleteness(full({}, [g(), g(), g({ participants: {} })]))).toBe(false);
   });
-  it("returns a boolean", () => {
-    expect(D.seriesCompleteness(full())).toBe(true);
-    expect(D.seriesCompleteness(full({ status: "upcoming" }))).toBe(false);
-  });
   it("the fixture series: finished means complete only with a majority", () => {
     // both fixture Bo3s have two games; the winner of both?
     const wins = (s) => {

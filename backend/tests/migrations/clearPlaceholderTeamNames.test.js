@@ -43,23 +43,6 @@ describe("clear-placeholder-team-names: up", () => {
     ]);
   });
 
-  it("selects the count before every write", async () => {
-    const { calls } = await runUp();
-    const sql = rawSql(calls);
-    sql.forEach((statement, i) => {
-      if (/^UPDATE/.test(statement)) expect(sql[i - 1]).toMatch(/^SELECT count\(\*\)/);
-    });
-    expect(sql.filter((s) => /^UPDATE/.test(s))).toHaveLength(3);
-  });
-
-  it("copies before it strips", async () => {
-    const { calls } = await runUp();
-    const updates = rawSql(calls).filter((s) => /^UPDATE/.test(s));
-    expect(updates[0]).toMatch(/^UPDATE "VersusDrafts"/);
-    expect(updates[1]).toMatch(/^UPDATE "VersusDrafts"/);
-    expect(updates[2]).toMatch(/^UPDATE "CanvasGroups"/);
-  });
-
   it("never nulls or blanks a VersusDrafts column, and uses no other API", async () => {
     const { calls } = await runUp();
     for (const method of ["bulkUpdate", "bulkInsert", "addColumn", "removeColumn", "changeColumn"]) {

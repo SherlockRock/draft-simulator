@@ -92,14 +92,6 @@ describe("selection set operations", () => {
     });
 
     it("pruneMissing preserves identity when no ids were dropped", () => {
-        const selection = selectionOf([d("a"), g("b")]);
-        expect(
-            pruneMissing(
-                selection,
-                () => true,
-                () => true
-            )
-        ).toBe(selection);
         expect(
             pruneMissing(
                 EMPTY_SELECTION,

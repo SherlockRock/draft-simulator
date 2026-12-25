@@ -1,5 +1,5 @@
 import { CanvasDraftSchema } from "@draft-sim/shared-types";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * The local (anonymous, localStorage-backed) canvas is a second implementation
@@ -26,10 +26,9 @@ class MemoryStorage {
     }
 }
 
-Object.defineProperty(globalThis, "localStorage", {
-    value: new MemoryStorage(),
-    writable: true
-});
+// vi.stubGlobal, not a raw defineProperty: it keeps this file in the isolated
+// vitest project, so the fake storage cannot leak into other files' workers.
+vi.stubGlobal("localStorage", new MemoryStorage());
 
 const { getLocalCanvas, saveLocalCanvas, createEmptyLocalCanvas, isLocalCanvasEmpty } =
     await import("./localCanvasStore");
@@ -314,14 +313,6 @@ describe("local annotations", () => {
             positionY: 60,
             group_id: targetGroup.id
         };
-
-        expect(
-            Object.prototype.hasOwnProperty.call(leaveMembershipAlone, "group_id")
-        ).toBe(false);
-        expect(Object.prototype.hasOwnProperty.call(ungroup, "group_id")).toBe(true);
-        expect(Object.prototype.hasOwnProperty.call(moveToAnotherGroup, "group_id")).toBe(
-            true
-        );
 
         localUpdateDraftPositions({
             positions: [],

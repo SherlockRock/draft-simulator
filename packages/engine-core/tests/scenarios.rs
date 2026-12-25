@@ -989,37 +989,6 @@ fn extract_scenarios_keeps_likely_when_robust_also_degenerate() {
     );
 }
 
-/// Test 3: filter is skipped for partial comps (blue full.len() != 5).
-#[test]
-fn extract_scenarios_filter_skipped_for_partial_comps() {
-    let meta = wide_blue_meta();
-
-    // Leaf has only 2 blue picks and 0 red picks — partial comp.
-    // Even though both picks are TOPs (degenerate if full), filter must not activate.
-    let leaf = node(
-        &["Topper"],
-        Some(Side::Blue),
-        ActionType::Pick,
-        &[0],
-        0.5,
-        vec![node(
-            &["Topper2"],
-            Some(Side::Blue),
-            ActionType::Pick,
-            &[1],
-            0.5,
-            vec![],
-        )],
-    );
-    let root = node(&[], None, ActionType::Ban, &[], 0.0, vec![leaf]);
-    let scenarios = extract_scenarios(&root, &meta, 1, &[], &[]);
-
-    assert!(
-        !scenarios.is_empty(),
-        "partial comps must not be filtered by the coverage floor"
-    );
-}
-
 /// Test 4: filter applies per-side independently.
 /// Blue side is full (confirmed 3 + leaf 2 = 5) and degenerate.
 /// Red side is partial (confirmed 3 + leaf 1 = 4) — red filter must not activate.

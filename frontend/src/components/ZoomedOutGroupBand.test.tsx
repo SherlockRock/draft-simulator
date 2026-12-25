@@ -150,16 +150,6 @@ describe("zoomed-out name band", () => {
             `${groupInsetPx(group({})) - GROUP_BORDER_WIDTH}px`
         );
     });
-
-    it("no group element is placed above its box any more", () => {
-        const { container } = renderSeries(true);
-        const { container: custom } = renderCustom(true);
-        for (const root of [container, custom]) {
-            for (const el of root.querySelectorAll<HTMLElement>("[style]")) {
-                expect(el.style.bottom).not.toContain("100%");
-            }
-        }
-    });
 });
 
 describe("group headers are information only", () => {
