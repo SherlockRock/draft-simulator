@@ -193,6 +193,52 @@ describe("createCulling", () => {
         dispose();
     });
 
+    it("keeps one observer while Cards come and go above the threshold", () => {
+        const { made, register, dispose } = mount("container", 200);
+        const stops = Array.from({ length: 300 }, () => register(fakeEl()));
+        expect(made).toHaveLength(1);
+        expect(made[0].observed.size).toBe(300);
+        stops[299]();
+        stops[298]();
+        expect(made).toHaveLength(1);
+        expect(made[0].observed.size).toBe(298);
+        dispose();
+    });
+
+    it("crosses the threshold both ways (199 -> 201 -> 199) with one observer per crossing", () => {
+        const { made, register, dispose } = mount("container", 200);
+        const els = Array.from({ length: 201 }, () => fakeEl());
+        const stops = els.slice(0, 199).map((el) => register(el));
+        expect(made).toHaveLength(0);
+        stops.push(register(els[199]));
+        stops.push(register(els[200]));
+        expect(made).toHaveLength(1);
+        made[0].report(els[0], false);
+        expect(isFar(els[0])).toBe(true);
+        stops[200]();
+        expect(made).toHaveLength(1);
+        expect(made[0].disconnected).toBe(false);
+        stops[199]();
+        expect(made[0].disconnected).toBe(true);
+        expect(els.some(isFar)).toBe(false);
+        stops.push(register(els[199]));
+        expect(made).toHaveLength(2);
+        dispose();
+    });
+
+    it("ignores a late report from an observer that has been disconnected", () => {
+        const { made, register, dispose } = mount("container", 2);
+        const a = fakeEl();
+        register(a);
+        const stopB = register(fakeEl());
+        expect(made).toHaveLength(1);
+        stopB();
+        expect(made[0].disconnected).toBe(true);
+        made[0].report(a, false);
+        expect(isFar(a)).toBe(false);
+        dispose();
+    });
+
     it("defaults to a threshold of a few hundred Cards", () => {
         expect(CULL_MIN_CARDS).toBeGreaterThanOrEqual(100);
         expect(CULL_MIN_CARDS).toBeLessThanOrEqual(300);

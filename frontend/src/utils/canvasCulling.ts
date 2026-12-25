@@ -1,4 +1,10 @@
-import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
+import {
+    createEffect,
+    createMemo,
+    createSignal,
+    onCleanup,
+    type Accessor
+} from "solid-js";
 
 /**
  * Off-screen culling for Cards (index.css, `.canvas-world .canvas-card.cv-far`).
@@ -85,13 +91,19 @@ export const createCulling = <E extends Markable, R>(
         cards.get(el)?.(isFar);
     };
 
-    const active = () => count() >= minCards;
+    // Memoized: the effect below must re-run only when culling turns on or
+    // off, not on every registration (that rebuilt the observer and
+    // re-observed the whole board once per Card).
+    const active = createMemo(() => count() >= minCards);
 
     createEffect(() => {
         const rootEl = root();
         if (rootEl === undefined || !factory || !active()) return;
         const current = factory(
             (entries) => {
+                // A report queued by an observer that has since been
+                // disconnected must not re-mark anything.
+                if (observer !== current) return;
                 for (const entry of entries) {
                     if (cards.has(entry.target))
                         mark(entry.target, !entry.isIntersecting);
