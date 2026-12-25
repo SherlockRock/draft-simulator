@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
     createEmptyLocalCanvas,
     getLocalCanvas,
@@ -29,10 +29,9 @@ class MemoryStorage {
     }
 }
 
-Object.defineProperty(globalThis, "localStorage", {
-    value: new MemoryStorage(),
-    writable: true
-});
+// vi.stubGlobal, not a raw defineProperty: it keeps this file in the isolated
+// vitest project, so the fake storage cannot leak into other files' workers.
+vi.stubGlobal("localStorage", new MemoryStorage());
 
 beforeEach(() => {
     localStorage.clear();

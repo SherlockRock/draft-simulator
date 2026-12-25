@@ -2,16 +2,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig } from "vitest/config";
 import solidPlugin from "vite-plugin-solid";
+import { NEEDS_ISOLATION } from "./vitest.isolation";
 
-// Most test files are plain node unit tests whose imports never change between
-// files, so re-importing the whole module graph per file (vitest's default
-// isolation) was ~60% of the suite's CPU. Those run in one "shared" project
-// with isolate: false. Any file that swaps modules or globals (vi.mock,
-// vi.doMock, vi.stubGlobal, vi.stubEnv) or opts into jsdom keeps full
-// isolation, because a mock registered in one file would otherwise leak into
-// the next file on the same worker. The split is computed from file contents,
-// so a new test that starts mocking moves to the isolated project by itself.
-const NEEDS_ISOLATION = /\bvi\.(?:do)?[mM]ock\(|\bvi\.stub(?:Global|Env)\(|@vitest-environment/;
+// Shared vs isolated test projects: see vitest.isolation.ts.
+
 const testFiles = readdirSync("src", { recursive: true, encoding: "utf8" })
     .filter((file) => /\.test\.tsx?$/.test(file))
     .map((file) => join("src", file));
