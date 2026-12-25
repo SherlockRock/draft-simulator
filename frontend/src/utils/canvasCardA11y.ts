@@ -1,7 +1,9 @@
 import { resolveChampion } from "./constants";
 
 /**
- * The accessible name on a Card's root (`role="group"`).
+ * The accessible name on a culled Card's root (`role="group"`). CanvasCard
+ * sets it only while the Card is culled, so a rendered Card keeps its plain
+ * semantics and nothing is announced twice.
  *
  * Off-screen Cards are culled with `content-visibility: auto` (index.css,
  * utils/canvasCulling.ts), and Chromium leaves a skipped subtree out of the
@@ -42,3 +44,16 @@ export const cardAccessibleName = (card: {
         side(card.rightTeam, TEAM2_BANS, TEAM2_PICKS)
     ].join(". ");
 };
+
+/**
+ * The root's ARIA attributes. Only a culled Card (contents skipped) is a named
+ * group; a rendered Card gets none, so its own inputs and slots speak for it
+ * exactly as before culling existed and nothing is announced twice.
+ */
+export const cardRootA11y = (
+    culled: boolean,
+    card: Parameters<typeof cardAccessibleName>[0]
+): { role: "group" | undefined; "aria-label": string | undefined } =>
+    culled
+        ? { role: "group", "aria-label": cardAccessibleName(card) }
+        : { role: undefined, "aria-label": undefined };

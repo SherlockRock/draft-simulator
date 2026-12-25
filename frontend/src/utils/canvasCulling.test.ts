@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRoot, createSignal } from "solid-js";
 import {
-    NEAR_CLASS,
+    CULL_MIN_CARDS,
+    FAR_CLASS,
     NEAR_MARGIN,
     createCulling,
     type ObserverFactory
@@ -28,9 +29,6 @@ const fakeEl = () => {
                 if (force) classes.add(name);
                 else classes.delete(name);
                 return force;
-            },
-            remove: (name: string) => {
-                classes.delete(name);
             },
             contains: (name: string) => classes.has(name)
         }
@@ -67,17 +65,19 @@ const fakeObservers = <R>() => {
 };
 
 /** Build the registry under a root; effects have run by the time it returns. */
-const mount = <R>(initialRoot?: R) => {
+const mount = <R>(initialRoot?: R, minCards = 1) => {
     const { made, factory } = fakeObservers<R>();
     const { register, setRoot, dispose } = createRoot((dispose) => {
         const [root, setRoot] = createSignal<R | undefined>(initialRoot);
-        return { register: createCulling(root, factory), setRoot, dispose };
+        return { register: createCulling(root, factory, minCards), setRoot, dispose };
     });
     return { made, register, setRoot, dispose };
 };
 
+const isFar = (el: FakeEl) => el.classList.contains(FAR_CLASS);
+
 describe("createCulling", () => {
-    it("queues Cards until the container exists, then marks only intersecting ones near", () => {
+    it("queues Cards until the container exists, then marks only reported-far ones", () => {
         const { made, register, setRoot, dispose } = mount<{ id: string }>();
         const a = fakeEl();
         const b = fakeEl();
@@ -92,72 +92,121 @@ describe("createCulling", () => {
             rootMargin: NEAR_MARGIN
         });
         expect([...made[0].observed]).toEqual([a, b]);
+        // Observed but not yet reported: nothing is contained.
+        expect(isFar(a) || isFar(b)).toBe(false);
 
         made[0].report(a, true);
         made[0].report(b, false);
-        expect(a.classList.contains(NEAR_CLASS)).toBe(true);
-        expect(b.classList.contains(NEAR_CLASS)).toBe(false);
+        expect(isFar(a)).toBe(false);
+        expect(isFar(b)).toBe(true);
         made[0].report(a, false);
-        expect(a.classList.contains(NEAR_CLASS)).toBe(false);
+        expect(isFar(a)).toBe(true);
         dispose();
         expect(made[0].disconnected).toBe(true);
+        // Unmount leaves nothing contained.
+        expect(isFar(a) || isFar(b)).toBe(false);
     });
 
-    it("unregistering stops observing and drops the near mark", () => {
+    it("tells the Card when its far state changes, once per change", () => {
         const { made, register, dispose } = mount("container");
         const a = fakeEl();
-        const stop = register(a);
+        const heard: boolean[] = [];
+        register(a, (far) => heard.push(far));
+        made[0].report(a, false);
+        made[0].report(a, false);
         made[0].report(a, true);
-        expect(a.classList.contains(NEAR_CLASS)).toBe(true);
-        stop();
-        expect(made[0].observed.has(a)).toBe(false);
-        expect(a.classList.contains(NEAR_CLASS)).toBe(false);
+        expect(heard).toEqual([true, false]);
         dispose();
     });
 
-    it("marks a Card near as soon as focus moves into it, until unregistered", () => {
+    it("unregistering stops observing and drops the far mark", () => {
+        const { made, register, dispose } = mount("container");
+        const a = fakeEl();
+        const heard: boolean[] = [];
+        const stop = register(a, (far) => heard.push(far));
+        made[0].report(a, false);
+        expect(isFar(a)).toBe(true);
+        stop();
+        expect(made[0].observed.has(a)).toBe(false);
+        expect(isFar(a)).toBe(false);
+        expect(heard).toEqual([true, false]);
+        dispose();
+    });
+
+    it("uncontains a Card as soon as focus moves into it, until unregistered", () => {
         const { made, register, dispose } = mount("container");
         const a = fakeEl();
         const stop = register(a);
         made[0].report(a, false);
         a.focusIn();
-        expect(a.classList.contains(NEAR_CLASS)).toBe(true);
+        expect(isFar(a)).toBe(false);
         stop();
         expect(a.listenerCount()).toBe(0);
-        expect(a.classList.contains(NEAR_CLASS)).toBe(false);
         dispose();
     });
 
-    it("re-observes every Card on a new container", () => {
+    it("re-observes every Card on a new container, uncontained until it reports", () => {
         const { made, register, setRoot, dispose } = mount("first");
         const a = fakeEl();
         register(a);
+        made[0].report(a, false);
         setRoot("second");
         expect(made).toHaveLength(2);
         expect(made[0].disconnected).toBe(true);
         expect(made[1].observed.has(a)).toBe(true);
+        expect(isFar(a)).toBe(false);
         dispose();
     });
 
-    it("does nothing without an IntersectionObserver", () => {
+    // The council's fallback finding: the old rule contained every Card NOT
+    // marked near, so without an observer the whole board was contained.
+    it("contains nothing without an IntersectionObserver", () => {
         const { register, dispose } = createRoot((dispose) => ({
-            register: createCulling<FakeEl, string>(() => "container", undefined),
+            register: createCulling<FakeEl, string>(() => "container", undefined, 1),
             dispose
         }));
         const a = fakeEl();
-        expect(() => register(a)()).not.toThrow();
-        expect(a.classList.contains(NEAR_CLASS)).toBe(false);
+        const heard: boolean[] = [];
+        expect(() => register(a, (far) => heard.push(far))()).not.toThrow();
+        expect(isFar(a)).toBe(false);
+        expect(heard).toEqual([]);
         dispose();
+    });
+
+    it("runs no observer on a small board, and starts and stops at the threshold", () => {
+        const { made, register, dispose } = mount("container", 3);
+        const cards = [fakeEl(), fakeEl(), fakeEl()];
+        const stop0 = register(cards[0]);
+        register(cards[1]);
+        expect(made).toHaveLength(0);
+
+        register(cards[2]);
+        expect(made).toHaveLength(1);
+        expect(made[0].observed.size).toBe(3);
+        made[0].report(cards[1], false);
+        expect(isFar(cards[1])).toBe(true);
+
+        // Back under the threshold: observer gone, nothing left contained.
+        stop0();
+        expect(made[0].disconnected).toBe(true);
+        expect(cards.some(isFar)).toBe(false);
+        dispose();
+    });
+
+    it("defaults to a threshold of a few hundred Cards", () => {
+        expect(CULL_MIN_CARDS).toBeGreaterThanOrEqual(100);
+        expect(CULL_MIN_CARDS).toBeLessThanOrEqual(300);
     });
 });
 
 describe("index.css culling rule", () => {
     const css = readFileSync(join(__dirname, "..", "index.css"), "utf8");
-    const rule = /\.canvas-world \.canvas-card:not\(\.cv-near\)\s*\{([^}]*)\}/.exec(css);
+    const rule = /\.canvas-world \.canvas-card\.cv-far\s*\{([^}]*)\}/.exec(css);
 
-    it("contains only Cards not marked near", () => {
-        expect(NEAR_CLASS).toBe("cv-near");
+    it("contains only Cards marked far (opt-in, so no observer means no containment)", () => {
+        expect(FAR_CLASS).toBe("cv-far");
         expect(rule?.[1]).toContain("content-visibility: auto");
+        expect(css).not.toMatch(/canvas-card:not\(/);
         // Groups stay uncontained: a dragged Card lives in its Group's DOM.
         expect(css).not.toMatch(/group-container[^{]*\{[^}]*content-visibility/);
     });
