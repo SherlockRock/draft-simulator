@@ -79,7 +79,7 @@ beforeEach(() => {
   vi.spyOn(socketService, "emitToRoom").mockImplementation(() => {});
   vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
   vi.spyOn(canvasMutations, "assertCanvasAccess").mockResolvedValue(undefined);
-  vi.spyOn(Canvas.sequelize, "transaction").mockResolvedValue(transaction);
+  vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => (typeof fn === "function" ? fn(transaction) : transaction));
   vi.spyOn(Canvas, "findByPk").mockResolvedValue({
     changed: vi.fn(),
     save: vi.fn().mockResolvedValue(),
@@ -169,6 +169,8 @@ describe("PUT /:canvasId/group/:groupId broadcast selection", () => {
     expect(res.status).toBe(200);
     expect(emittedEvents()).toEqual(["groupResized"]);
     expect(socketService.emitToRoom).toHaveBeenCalledWith("c-1", "groupResized", {
+      version: expect.any(Number),
+      canvasId: "c-1",
       groupId: "g-1",
       width: 640,
       height: 400,

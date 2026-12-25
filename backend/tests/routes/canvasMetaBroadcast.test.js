@@ -36,6 +36,8 @@ let canvasRow;
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  // Managed transactions (sequelize.transaction(cb)) run the callback.
+  vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => fn({}));
   vi.spyOn(auth, "protect").mockImplementation((req, _res, next) => {
     req.user = { id: "u1" };
     next();
@@ -88,6 +90,7 @@ describe("canvas meta broadcasts", () => {
     expect(room).toBe("c-1");
     expect(event).toBe("canvasMetaUpdated");
     expect(payload).toEqual({
+      version: expect.any(Number),
       canvasId: "c-1",
       name: "New",
       description: "",
@@ -107,6 +110,7 @@ describe("canvas meta broadcasts", () => {
       "c-1",
       "canvasMetaUpdated",
       {
+        version: expect.any(Number),
         canvasId: "c-1",
         cardLayout: "wide",
       },

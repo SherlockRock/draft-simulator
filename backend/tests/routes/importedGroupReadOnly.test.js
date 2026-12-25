@@ -122,7 +122,7 @@ beforeEach(() => {
   vi.spyOn(socketService, "emitToRoom").mockImplementation(() => {});
   vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
   vi.spyOn(canvasMutations, "assertCanvasAccess").mockResolvedValue(undefined);
-  vi.spyOn(Canvas.sequelize, "transaction").mockResolvedValue(transaction);
+  vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => (typeof fn === "function" ? fn(transaction) : transaction));
   vi.spyOn(Canvas, "findByPk").mockResolvedValue({
     changed: vi.fn(),
     save: vi.fn().mockResolvedValue(),
@@ -495,7 +495,7 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
 
     expect(res.body.error).toBeUndefined();
     expect(res.status).toBe(200);
-    expect(canvasDraftRow.update).toHaveBeenCalledWith(saved);
+    expect(canvasDraftRow.update).toHaveBeenCalledWith(saved, { transaction: expect.anything() });
     // A card team-name edit is a content edit: the only Draft write is the
     // "changed since your last visit" stamp, never an esclub-owned field.
     expect(Draft.update).toHaveBeenCalledTimes(1);
@@ -521,7 +521,8 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
     expect(canvasDraftRow.update).toHaveBeenCalledWith({
       positionX: 10,
       positionY: 20,
-    });
+    },
+      { transaction: expect.anything() },);
     expect(Draft.findOne).not.toHaveBeenCalled();
     // A move is layout, not content: no "changed since your last visit" stamp.
     expect(Draft.update).not.toHaveBeenCalled();
@@ -531,7 +532,7 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
     const res = await putDraft({ group_id: null });
 
     expect(res.status).toBe(200);
-    expect(canvasDraftRow.update).toHaveBeenCalledWith({ group_id: null });
+    expect(canvasDraftRow.update).toHaveBeenCalledWith({ group_id: null }, { transaction: expect.anything() });
     expect(Draft.findOne).not.toHaveBeenCalled();
     expect(Draft.update).not.toHaveBeenCalled();
   });
@@ -558,10 +559,11 @@ describe("PUT draft on an imported game (Answer Q3 A)", () => {
     expect(res.status).toBe(200);
     expect(Draft.update).toHaveBeenCalledWith(
       expect.objectContaining({ winner: "blue", blueSideTeam: 2, firstPick: "red" }),
-      { where: { id: "d-1" } },
+      { where: { id: "d-1" }, transaction: expect.anything() },
     );
     expect(canvasDraftRow.update).toHaveBeenCalledWith(
       expect.objectContaining({ team1Name: "Alpha" }),
+      { transaction: expect.anything() },
     );
   });
 });

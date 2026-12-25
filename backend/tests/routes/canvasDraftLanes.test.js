@@ -12,6 +12,7 @@ const { Canvas, CanvasDraft, CanvasGroup, CanvasConnection, CanvasAnnotation, Ca
 const Draft = require("../../models/Draft");
 const { DRAFT_ATTRIBUTES } = require("../../routes/canvasProjections");
 const mutations = require("../../services/canvasMutations");
+const canvasVersion = require("../../services/canvasVersion");
 let transaction;
 let draft;
 let placements;
@@ -35,7 +36,7 @@ beforeEach(() => {
   vi.spyOn(mutations, "assertCanvasAccess").mockResolvedValue(undefined);
   transaction = { commit: vi.fn(async () => { transaction.finished = "commit"; }),
     rollback: vi.fn(async () => { transaction.finished = "rollback"; }) };
-  vi.spyOn(Draft.sequelize, "transaction").mockResolvedValue(transaction);
+  vi.spyOn(Draft.sequelize, "transaction").mockImplementation(async (fn) => (typeof fn === "function" ? fn(transaction) : transaction));
   draft = { picks: [...Array(10).fill("Ban"), "Ahri", "Aatrox"],
     lanes: { Ahri: "mid", Aatrox: "top" }, update: vi.fn(async (changes) => Object.assign(draft, changes)) };
   vi.spyOn(Draft, "findOne").mockResolvedValue(draft);
@@ -70,7 +71,7 @@ describe("PUT draft lanes", () => {
     // A delta, not the canvas snapshot: this Draft's lanes and its
     // "changed since your last visit" stamp, nothing else.
     expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "canvasDraftUpdated", {
-      draftId: "d1", placement: {},
+      version: expect.any(Number), canvasId: "c1", draftId: "d1", placement: {},
       draft: { lanes: response.body.lanes, last_edited_at: expect.any(Date), last_edited_by: "u1" },
     });
     const wire = JSON.parse(JSON.stringify(socketService.emitToRoom.mock.calls[0][2]));
@@ -86,8 +87,21 @@ describe("PUT draft lanes", () => {
     expect(socketService.emitToRoom.mock.calls.map(([room, event]) => [room, event]))
       .toEqual([["c1", "canvasDraftUpdated"], ["c2", "canvasDraftUpdated"]]);
     expect(CanvasDraft.findAll).toHaveBeenCalledWith({
-      where: { draft_id: "d1" }, attributes: ["canvas_id"], raw: true,
+      where: { draft_id: "d1" }, attributes: ["canvas_id"], raw: true, transaction,
     });
+    // Each room gets its own canvas's version, bumped inside the write
+    // transaction (before commit), in canvas id order.
+    const versions = socketService.emitToRoom.mock.calls.map(([, , payload]) => payload.version);
+    expect(versions[1]).toBe(versions[0] + 1);
+    expect(socketService.emitToRoom.mock.calls.map(([, , payload]) => payload.canvasId))
+      .toEqual(["c1", "c2"]);
+  });
+  it("bumps the canvas versions inside the write transaction", async () => {
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersions");
+    await put({ champion: "Ahri", lane: "top" }).expect(200);
+    expect(bump).toHaveBeenCalledWith(["c1", "c1"], transaction);
+    expect(bump.mock.invocationCallOrder[0])
+      .toBeLessThan(transaction.commit.mock.invocationCallOrder[0]);
   });
   it("clears a lane with the same response shape", async () => {
     draft.lanes = { Ahri: "mid" };

@@ -1103,6 +1103,14 @@ export const CanvasResponseSchema = z.object({
   lastViewport: ViewportSchema,
   userPermissions: z.enum(["view", "edit", "admin"]),
   changes: CanvasChangesSchema.nullable().optional().catch(null),
+  // Broadcast version this payload is at least as new as (see
+  // CanvasVersionSchema). Optional so an older backend still parses.
+  version: z.number().int().optional(),
+});
+
+/** GET /canvas/:id/version: the canvas's current broadcast version. */
+export const CanvasVersionResponseSchema = z.object({
+  version: z.number().int(),
 });
 
 export const ShareLinkResponseSchema = z.object({
@@ -1427,6 +1435,9 @@ export const GroupMovedSchema = z.object({
 });
 
 export const GroupResizedSchema = z.object({
+  // Set on the committed resize (PUT /group); absent on live drag frames.
+  version: z.number().int().optional(),
+  canvasId: z.string().optional(),
   groupId: z.string(),
   width: z.number(),
   height: z.number(),
@@ -1527,12 +1538,22 @@ export const InputFocusPresenceEventSchema = InputFocusPresenceSchema.omit({
 // few hundred bytes. Every field is an ABSOLUTE value (never an increment), so
 // applying a delta twice — the sender gets its own — is a no-op. Structural
 // edits (create/copy/delete/import, series length change) still broadcast the
-// snapshot, and a reconnect refetches the whole canvas, so a missed delta
-// converges on the next resync.
+// snapshot. Every one carries the canvas `version`, so a missed or reordered
+// event shows up as a gap and the client refetches (never silently wrong).
 // -----------------------------------------------------------------------------
 
 /** Canvas-level settings: rename/description/icon, or the card layout. */
+/**
+ * Per-canvas broadcast version (Canvases.version, bumped by the database in
+ * the same transaction as the write). A client applies a delta only when it is
+ * exactly the next version, ignores older ones and refetches on a gap; a
+ * snapshot applies whenever it is newer. Optional only so a client keeps
+ * working against an older backend, which never sends it.
+ */
+export const CanvasVersionSchema = z.number().int().optional();
+
 export const CanvasMetaUpdatedSchema = z.object({
+  version: CanvasVersionSchema,
   canvasId: z.string(),
   name: z.string().optional(),
   description: z.string().nullable().optional(),
@@ -1546,6 +1567,10 @@ export const CanvasMetaUpdatedSchema = z.object({
  * present; `null` is a real value (ungroup, inherit team name, clear winner).
  */
 export const CanvasDraftUpdatedSchema = z.object({
+  version: CanvasVersionSchema,
+  // The canvas this version counts on, so a late event from the canvas the
+  // client just left cannot advance the new one's version.
+  canvasId: z.string().optional(),
   draftId: z.string(),
   placement: CanvasDraftSchema.pick({
     positionX: true,
@@ -1576,6 +1601,8 @@ export const CanvasDraftUpdatedSchema = z.object({
  * receiver shallow-merges it without clobbering a concurrent move.
  */
 export const CanvasGroupUpdatedSchema = z.object({
+  version: CanvasVersionSchema,
+  canvasId: z.string().optional(),
   group: CanvasGroupSchema.partial().extend({ id: z.string() }),
 });
 

@@ -1,0 +1,230 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCanvasVersionGate, type CanvasResync } from "./canvasVersionGate";
+
+// A tiny model of client state: deltas set one value, a refetch replaces it.
+function setup(serverVersion = () => 0, options: { failFirst?: number } = {}) {
+    const applied: string[] = [];
+    let failures = options.failFirst ?? 0;
+    const refetch = vi.fn(async (): Promise<CanvasResync | null> => {
+        if (failures > 0) {
+            failures -= 1;
+            throw new Error("network");
+        }
+        const version = serverVersion();
+        return { version, apply: () => applied.push(`fresh@${version}`) };
+    });
+    const gate = createCanvasVersionGate({ refetch, gapDelayMs: 1000 });
+    const delta = (version: number) =>
+        gate.offer(version, "delta", () => applied.push(`d${version}`));
+    const snapshot = (version: number) =>
+        gate.offer(version, "snapshot", () => applied.push(`s${version}`));
+    return { gate, applied, refetch, delta, snapshot };
+}
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+describe("canvasVersionGate", () => {
+    it("applies contiguous deltas in order", () => {
+        const { gate, applied, delta, refetch } = setup();
+        gate.reset(3);
+        delta(4);
+        delta(5);
+        expect(applied).toEqual(["d4", "d5"]);
+        expect(gate.current()).toBe(5);
+        vi.runAllTimers();
+        expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it("ignores stale and duplicate events", () => {
+        const { gate, applied, delta, snapshot } = setup();
+        gate.reset(5);
+        delta(5);
+        delta(3);
+        snapshot(4);
+        delta(6);
+        delta(6);
+        expect(applied).toEqual(["d6"]);
+    });
+
+    it("reorders events that arrive out of order without refetching", () => {
+        const { gate, applied, delta, refetch } = setup();
+        gate.reset(0);
+        delta(2);
+        delta(3);
+        expect(applied).toEqual([]);
+        delta(1);
+        expect(applied).toEqual(["d1", "d2", "d3"]);
+        vi.advanceTimersByTime(5000);
+        expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it("refetches exactly once on a gap that does not close, then drains", async () => {
+        const { gate, applied, delta, refetch } = setup(() => 2);
+        gate.reset(0);
+        delta(2); // 1 was dropped
+        delta(3);
+        delta(4);
+        expect(applied).toEqual([]);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(refetch).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(refetch).toHaveBeenCalledOnce();
+        expect(applied).toEqual(["fresh@2", "d3", "d4"]);
+        expect(gate.current()).toBe(4);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(refetch).toHaveBeenCalledOnce();
+    });
+
+    it("buffers events that arrive during the refetch", async () => {
+        let resolveFetch: (value: CanvasResync) => void = () => {};
+        const applied: string[] = [];
+        const refetch = vi.fn(
+            () =>
+                new Promise<CanvasResync>((resolve) => {
+                    resolveFetch = resolve;
+                })
+        );
+        const gate = createCanvasVersionGate({ refetch, gapDelayMs: 1000 });
+        gate.reset(0);
+        gate.offer(2, "delta", () => applied.push("d2"));
+        await vi.advanceTimersByTimeAsync(1000);
+        gate.offer(3, "delta", () => applied.push("d3"));
+        gate.offer(5, "delta", () => applied.push("d5"));
+        resolveFetch({ version: 4, apply: () => applied.push("fresh@4") });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(applied).toEqual(["fresh@4", "d5"]);
+        expect(gate.current()).toBe(5);
+    });
+
+    it("a newer snapshot closes a gap without a refetch", async () => {
+        const { gate, applied, delta, snapshot, refetch } = setup();
+        gate.reset(0);
+        delta(2);
+        snapshot(3);
+        delta(4);
+        expect(applied).toEqual(["s3", "d4"]);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it("catches a dropped trailing event through observeRemote", async () => {
+        const { gate, applied, delta, refetch } = setup(() => 2);
+        gate.reset(0);
+        delta(1);
+        // 2 was dropped and nothing follows it.
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(refetch).not.toHaveBeenCalled();
+        gate.observeRemote(2);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(refetch).toHaveBeenCalledOnce();
+        expect(applied).toEqual(["d1", "fresh@2"]);
+    });
+
+    it("observeRemote at the current version does nothing", async () => {
+        const { gate, refetch } = setup();
+        gate.reset(7);
+        gate.observeRemote(7);
+        gate.observeRemote(6);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it("observeRemote closes once the late event arrives", async () => {
+        const { gate, delta, refetch } = setup();
+        gate.reset(0);
+        gate.observeRemote(1);
+        delta(1);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it("coalesces many triggers into one refetch", async () => {
+        const { gate, delta, refetch } = setup(() => 10);
+        gate.reset(0);
+        delta(3);
+        gate.observeRemote(9);
+        gate.requestResync();
+        gate.requestResync();
+        delta(5);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(refetch).toHaveBeenCalledOnce();
+    });
+
+    it("retries a failed refetch with backoff", async () => {
+        const { gate, applied, delta, refetch } = setup(() => 2, { failFirst: 2 });
+        gate.reset(0);
+        delta(2);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(refetch).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(refetch).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(refetch).toHaveBeenCalledTimes(3);
+        expect(applied).toEqual(["fresh@2"]);
+    });
+
+    it("does not let an older refetch roll the state back", async () => {
+        const { gate, applied, delta } = setup(() => 1);
+        gate.reset(0);
+        gate.requestResync();
+        delta(1);
+        delta(2);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(applied).toEqual(["d1", "d2"]);
+        expect(gate.current()).toBe(2);
+    });
+
+    it("buffers until seeded, then applies only what is newer", () => {
+        const { gate, applied, delta } = setup();
+        delta(4);
+        delta(5);
+        delta(6);
+        gate.reset(5);
+        expect(applied).toEqual(["d6"]);
+    });
+
+    it("unseed buffers again until the reload's reset", () => {
+        const { gate, applied, delta } = setup();
+        gate.reset(1);
+        gate.unseed();
+        delta(2);
+        delta(3);
+        expect(applied).toEqual([]);
+        gate.reset(2);
+        expect(applied).toEqual(["d3"]);
+    });
+
+    it("passes unversioned events straight through", () => {
+        const { gate, applied } = setup();
+        gate.reset(0);
+        gate.offer(undefined, "delta", () => applied.push("live"));
+        expect(applied).toEqual(["live"]);
+    });
+
+    it("works against a backend that sends no versions", () => {
+        const { gate, applied } = setup();
+        gate.offer(undefined, "delta", () => applied.push("a"));
+        gate.reset(null);
+        gate.offer(undefined, "snapshot", () => applied.push("b"));
+        expect(applied).toEqual(["a", "b"]);
+    });
+
+    it("a remount with a stale cache catches up from a buffered newer event", async () => {
+        const { gate, applied, delta, refetch } = setup(() => 9);
+        delta(9);
+        gate.reset(4); // stale cached canvas
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(refetch).toHaveBeenCalledOnce();
+        expect(applied).toEqual(["fresh@9"]);
+    });
+
+    it("stops after dispose", async () => {
+        const { gate, delta, refetch } = setup();
+        gate.reset(0);
+        delta(3);
+        gate.dispose();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(refetch).not.toHaveBeenCalled();
+    });
+});

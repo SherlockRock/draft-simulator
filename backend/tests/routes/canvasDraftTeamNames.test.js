@@ -56,6 +56,8 @@ const projectedRow = {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  // Managed transactions (sequelize.transaction(cb)) run the callback.
+  vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => fn({}));
   vi.spyOn(auth, "protect").mockImplementation((req, _res, next) => {
     req.user = { id: "user-1" };
     next();
@@ -99,6 +101,7 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
 
     expect(canvasDraftRow.update).toHaveBeenCalledWith(
       expect.objectContaining({ team1Name: "T1", team2Name: "Gen.G" }),
+      { transaction: expect.anything() },
     );
   });
 
@@ -110,6 +113,7 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
 
     expect(canvasDraftRow.update).toHaveBeenCalledWith(
       expect.objectContaining({ team1Name: null }),
+      { transaction: expect.anything() },
     );
   });
 
@@ -146,6 +150,8 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
         room: CANVAS_ID,
         event: "canvasDraftUpdated",
         payload: {
+          version: expect.any(Number),
+          canvasId: CANVAS_ID,
           draftId: DRAFT_ID,
           placement: { team1Name: "T1" },
           draft: {
@@ -157,12 +163,45 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
     ]);
     expect(Draft.update).toHaveBeenCalledWith(
       expect.objectContaining({ last_edited_by: "user-1" }),
-      { where: { id: DRAFT_ID } },
+      { where: { id: DRAFT_ID }, transaction: expect.anything() },
     );
     const wire = JSON.parse(JSON.stringify(emitted[0].payload));
     expect(CanvasDraftUpdatedSchema.safeParse(wire).success).toBe(true);
     expect(CanvasGroup.findAll).not.toHaveBeenCalled();
     expect(CanvasDraft.findAll).not.toHaveBeenCalled();
+  });
+
+  it("bumps the canvas version inside the write transaction, after the writes", async () => {
+    const tx = { id: "tx" };
+    Canvas.sequelize.transaction.mockImplementation(async (fn) => fn(tx));
+    const canvasVersion = require("../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion").mockResolvedValue(41);
+    const emitted = [];
+    socketService.emitToRoom.mockImplementation((room, event, payload) => {
+      emitted.push(payload);
+    });
+
+    await request(buildApp())
+      .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
+      .send({ team1Name: "T1", winner: "blue" })
+      .expect(200);
+
+    expect(bump).toHaveBeenCalledWith(CANVAS_ID, tx);
+    expect(canvasDraftRow.update).toHaveBeenCalledWith({ team1Name: "T1" }, { transaction: tx });
+    expect(bump.mock.invocationCallOrder[0]).toBeGreaterThan(
+      Draft.update.mock.invocationCallOrder[0],
+    );
+    expect(emitted[0].version).toBe(41);
+  });
+
+  it("does not bump the version for a write it does not broadcast", async () => {
+    const canvasVersion = require("../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion");
+    await request(buildApp())
+      .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
+      .send({ positionX: 5 })
+      .expect(200);
+    expect(bump).not.toHaveBeenCalled();
   });
 
   it("puts the game fields on the delta but keeps completedAt off the wire", async () => {

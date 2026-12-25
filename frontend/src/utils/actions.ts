@@ -32,6 +32,7 @@ import {
     VersusDraftSchema,
     VersusDraftListItemSchema,
     CanvasResponseSchema,
+    CanvasVersionResponseSchema,
     ShareLinkResponseSchema,
     UserDetailsSchema,
     CanvasListItemSchema,
@@ -148,6 +149,11 @@ export const copyDraftInCanvas = async (data: {
 
 export const fetchCanvas = async (canvasId: string) => {
     return apiGet(`/canvas/${canvasId}`, CanvasResponseSchema);
+};
+
+/** The canvas's broadcast version alone (gap check for a dropped last event). */
+export const fetchCanvasVersion = async (canvasId: string) => {
+    return apiGet(`/canvas/${canvasId}/version`, CanvasVersionResponseSchema);
 };
 
 /** "Changed since your last visit": these drafts were on screen at these edit times. */

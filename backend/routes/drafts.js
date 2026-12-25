@@ -6,7 +6,7 @@ const router = express.Router();
 // Usage: const result = DraftSchema.safeParse(req.body);
 const Draft = require("../models/Draft");
 const { buildCanvasSnapshot } = require("./canvasProjections");
-const { serializeByKey } = require("../utils/serializeByKey");
+const canvasVersion = require("../services/canvasVersion");
 const { CanvasDraft, Canvas, UserCanvas } = require("../models/Canvas.js");
 const { protect, getUserFromRequest } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
@@ -215,138 +215,135 @@ router.put("/:id", protect, async (req, res) => {
     // The canvas this edit is happening on, when there is one. Hoisted because
     // both the authorization check and the name-uniqueness check need it.
     const { canvas_id } = req.query;
-    // Read → write → emit serialized per Draft so `draftNameUpdated` leaves
-    // in commit order; see utils/serializeByKey. Early `return`s leave this
-    // closure only — the outer handler has nothing after it.
-    await serializeByKey(`draft:${req.params.id}`, async () => {
-      const draft = await Draft.findByPk(req.params.id);
+    const draft = await Draft.findByPk(req.params.id);
 
-      if (!draft) {
-        return res.status(404).json({ error: "Draft not found" });
-      }
+    if (!draft) {
+      return res.status(404).json({ error: "Draft not found" });
+    }
 
-      // Check authorization: owner OR canvas editor
-      let authorized = draft.owner_id === req.user.id;
+    // Check authorization: owner OR canvas editor
+    let authorized = draft.owner_id === req.user.id;
 
-      if (!authorized) {
-        // Check canvas-based edit access if canvas_id is provided
-        if (canvas_id) {
-          // Verify draft is actually on this canvas
-          const canvasDraftAssoc = await CanvasDraft.findOne({
-            where: { draft_id: draft.id, canvas_id },
-          });
-          if (canvasDraftAssoc) {
-            authorized = Boolean(
-              await checkCanvasAccess({
-                userId: req.user.id,
-                canvasId: canvas_id,
-              }),
-            );
-          }
-        }
-      }
-
-      if (!authorized) {
-        return res
-          .status(403)
-          .json({ error: "Not authorized to edit this draft" });
-      }
-
-      const originalName = draft.name;
-      const willChangeDescription =
-        description !== undefined && description !== draft.description;
-      const willChangeIcon = icon !== undefined && icon !== draft.icon;
-
-      // Handle name change for canvas drafts with uniqueness validation
-      if (name && name !== draft.name && draft.type === "canvas") {
-        // This is a canvas draft being renamed - need to validate uniqueness
-        const canvasAssociations = await CanvasDraft.findAll({
-          where: { draft_id: draft.id },
-          attributes: ["canvas_id"],
+    if (!authorized) {
+      // Check canvas-based edit access if canvas_id is provided
+      if (canvas_id) {
+        // Verify draft is actually on this canvas
+        const canvasDraftAssoc = await CanvasDraft.findOne({
+          where: { draft_id: draft.id, canvas_id },
         });
-
-        if (canvasAssociations.length > 0) {
-          // De-duplicate against the canvas the edit is actually happening on. A
-          // draft can sit on several canvases (copy-to-canvas, JSON import), and
-          // this used to always take canvasAssociations[0] — so renaming on
-          // canvas B was validated against canvas A, which both invented "(2)"
-          // suffixes for names that were free on B and let real duplicates
-          // through on B. Falls back to the first association when the request
-          // carries no canvas_id, or names a canvas this draft is not on.
-          const targetCanvasId =
-            canvasAssociations.find((assoc) => assoc.canvas_id === canvas_id)
-              ?.canvas_id ?? canvasAssociations[0].canvas_id;
-          const { generateUniqueCanvasDraftName } = require("../helpers");
-          draft.name = await generateUniqueCanvasDraftName(
-            name,
-            targetCanvasId,
-            draft.id,
+        if (canvasDraftAssoc) {
+          authorized = Boolean(
+            await checkCanvasAccess({
+              userId: req.user.id,
+              canvasId: canvas_id,
+            }),
           );
-        } else {
-          draft.name = name;
         }
-      } else if (name && name !== draft.name) {
+      }
+    }
+
+    if (!authorized) {
+      return res
+        .status(403)
+        .json({ error: "Not authorized to edit this draft" });
+    }
+
+    const originalName = draft.name;
+    const willChangeDescription =
+      description !== undefined && description !== draft.description;
+    const willChangeIcon = icon !== undefined && icon !== draft.icon;
+
+    // Handle name change for canvas drafts with uniqueness validation
+    if (name && name !== draft.name && draft.type === "canvas") {
+      // This is a canvas draft being renamed - need to validate uniqueness
+      const canvasAssociations = await CanvasDraft.findAll({
+        where: { draft_id: draft.id },
+        attributes: ["canvas_id"],
+      });
+
+      if (canvasAssociations.length > 0) {
+        // De-duplicate against the canvas the edit is actually happening on. A
+        // draft can sit on several canvases (copy-to-canvas, JSON import), and
+        // this used to always take canvasAssociations[0] — so renaming on
+        // canvas B was validated against canvas A, which both invented "(2)"
+        // suffixes for names that were free on B and let real duplicates
+        // through on B. Falls back to the first association when the request
+        // carries no canvas_id, or names a canvas this draft is not on.
+        const targetCanvasId =
+          canvasAssociations.find((assoc) => assoc.canvas_id === canvas_id)
+            ?.canvas_id ?? canvasAssociations[0].canvas_id;
+        const { generateUniqueCanvasDraftName } = require("../helpers");
+        draft.name = await generateUniqueCanvasDraftName(
+          name,
+          targetCanvasId,
+          draft.id,
+        );
+      } else {
         draft.name = name;
       }
+    } else if (name && name !== draft.name) {
+      draft.name = name;
+    }
 
-      if (publicStatus !== undefined) {
-        draft.public = publicStatus;
-      }
+    if (publicStatus !== undefined) {
+      draft.public = publicStatus;
+    }
 
-      if (description !== undefined) {
-        draft.description = description;
-      }
+    if (description !== undefined) {
+      draft.description = description;
+    }
 
-      if (icon !== undefined) {
-        draft.icon = icon;
-      }
+    if (icon !== undefined) {
+      draft.icon = icon;
+    }
 
-      // Name, description and icon are content; the public flag is not.
-      const contentEdited =
-        draft.name !== originalName || willChangeDescription || willChangeIcon;
-      if (contentEdited) {
-        Object.assign(draft, contentEditStamp(req.user.id));
-      }
-      await draft.save();
-
-      // Of the fields this route writes, the canvas payload carries only `name`
-      // and the content-edit stamp ("changed since your last visit"); `public`,
-      // `description` and `icon` are not in DRAFT_ATTRIBUTES. So the canvas room
-      // hears `draftNameUpdated` (name + stamp) for a content edit and nothing
-      // for a public-flag toggle. This used to rebuild and broadcast the whole
-      // canvas snapshot for any non-rename edit — ~450 KB per client on a
-      // 600-draft canvas.
-      //
-      // Resolve the canvas lookup BEFORE sending the response: a DB failure here
-      // must produce a clean 500, not throw ERR_HTTP_HEADERS_SENT out of an
-      // already-sent response (Express 4 does not catch that, and the process
-      // has no unhandledRejection handler — it would crash the backend).
-      let canvasBroadcast = null;
-      if (canvas_id && contentEdited) {
-        const canvas = await Canvas.findByPk(canvas_id);
-        if (canvas) {
-          canvasBroadcast = {
+    // Name, description and icon are content; the public flag is not.
+    const contentEdited =
+      draft.name !== originalName || willChangeDescription || willChangeIcon;
+    if (contentEdited) {
+      Object.assign(draft, contentEditStamp(req.user.id));
+    }
+    // Of the fields this route writes, the canvas payload carries only `name`
+    // and the content-edit stamp ("changed since your last visit"); `public`,
+    // `description` and `icon` are not in DRAFT_ATTRIBUTES. So the canvas room
+    // hears `draftNameUpdated` (name + stamp) for a content edit and nothing
+    // for a public-flag toggle. This used to rebuild and broadcast the whole
+    // canvas snapshot for any non-rename edit — ~450 KB per client on a
+    // 600-draft canvas. The canvas version is bumped in the same transaction
+    // as the write (services/canvasVersion), and all of it happens BEFORE the
+    // response: a DB failure must produce a clean 500, not throw
+    // ERR_HTTP_HEADERS_SENT out of an already-sent response.
+    const broadcastsToCanvas = Boolean(canvas_id) && contentEdited;
+    const version = await Draft.sequelize.transaction(async (transaction) => {
+      await draft.save({ transaction });
+      return broadcastsToCanvas
+        ? canvasVersion.bumpCanvasVersion(canvas_id, transaction)
+        : null;
+    });
+    const canvasBroadcast =
+      version === null
+        ? null
+        : {
             event: "draftNameUpdated",
             payload: {
+              version,
+              canvasId: canvas_id,
               draftId: draft.id,
               name: draft.name,
               last_edited_at: draft.last_edited_at,
               last_edited_by: draft.last_edited_by,
             },
           };
-        }
-      }
 
-      res.json(draft);
-      socketService.emitToRoom(draft.id, "draftUpdate", draft.toJSON());
-      if (canvasBroadcast) {
-        socketService.emitToRoom(
-          canvas_id,
-          canvasBroadcast.event,
-          canvasBroadcast.payload,
-        );
-      }
-    });
+    res.json(draft);
+    socketService.emitToRoom(draft.id, "draftUpdate", draft.toJSON());
+    if (canvasBroadcast) {
+      socketService.emitToRoom(
+        canvas_id,
+        canvasBroadcast.event,
+        canvasBroadcast.payload,
+      );
+    }
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server Error" });

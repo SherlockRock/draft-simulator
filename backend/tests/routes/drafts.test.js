@@ -68,6 +68,8 @@ function mockDraft({ ownerId = "owner-1" } = {}) {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  // Managed transactions (sequelize.transaction(cb)) run the callback.
+  vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => fn({}));
   vi.spyOn(auth, "protect").mockImplementation((req, _res, next) => {
     req.user = { id: "u1" };
     next();
@@ -292,6 +294,8 @@ describe("draft route canvas access", () => {
     // A rename is a content edit: the stamp rides along so other members'
     // canvases can mark the draft changed live.
     expect(canvasEvents[0].payload).toEqual({
+      version: expect.any(Number),
+      canvasId: "c-1",
       draftId: "d-1",
       name: "Renamed",
       last_edited_at: expect.any(Date),

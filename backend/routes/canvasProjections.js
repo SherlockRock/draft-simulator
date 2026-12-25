@@ -17,6 +17,7 @@ const VersusDraft = require("../models/VersusDraft.js");
 const LeagueSeries = require("../models/LeagueSeries.js");
 const LeagueStage = require("../models/LeagueStage.js");
 const LeagueGame = require("../models/LeagueGame.js");
+const canvasVersion = require("../services/canvasVersion");
 const { esclubSerieUrl } = require("../utils/esclubLinks");
 
 // Single source of truth for the canvas payload shape. Fourteen call sites
@@ -277,7 +278,16 @@ async function withPlayedAt(rows) {
   });
 }
 
+/**
+ * The whole canvas as one `canvasUpdate` broadcast, labelled with a freshly
+ * bumped version (services/canvasVersion). The bump comes BEFORE the content
+ * reads: it waits for any in-flight versioned write on this canvas to commit,
+ * so the content is at least as new as every version up to this one. Callers
+ * run it after their write has committed (never inside a transaction that
+ * holds the Canvas row, which this bump would wait on).
+ */
 async function buildCanvasSnapshot(canvasId) {
+  const version = await canvasVersion.bumpCanvasVersion(canvasId);
   const [canvas, drafts, connections, groups, annotations, poolPlacements] =
     await Promise.all([
       Canvas.findByPk(canvasId),
@@ -301,7 +311,8 @@ async function buildCanvasSnapshot(canvasId) {
     ]);
 
   return {
-    canvas: canvas ? canvas.toJSON() : null,
+    version,
+    canvas: canvas ? { ...canvas.toJSON(), version } : null,
     drafts: await withPlayedAt(drafts),
     connections,
     groups: groups.map(projectGroup),
