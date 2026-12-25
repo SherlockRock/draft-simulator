@@ -54,7 +54,7 @@ if (!process.env.DATABASE_URL) {
   process.exit(1);
 }
 const db = createDb(process.env.DATABASE_URL);
-await migrate(db);
+await migrate(db, { log });
 log.info("schema migrated");
 
 const envFile = process.env.COLLECTOR_ENV_FILE ?? "/etc/firstpick-collector/env";
