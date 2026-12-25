@@ -18,6 +18,7 @@ use engine_core::role_solver::ChampionMeta;
 use engine_core::scenarios::extract_scenarios;
 use engine_core::search::{search, SearchParams, TreeNode};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const POOL: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
 
@@ -66,8 +67,8 @@ fn ctx() -> EvalContext {
         our_picks: Vec::new(),
         opp_picks: Vec::new(),
         penalties: Penalties { out_of_role: 0.25, out_of_pool: 0.75 },
-        champion_meta,
-        meta: MetaData { win_rates, ..Default::default() },
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(MetaData { win_rates, ..Default::default() }),
         phase_weights_blue: weights(),
         phase_weights_red: weights(),
         synergy_multiplier: 1.0,
@@ -75,6 +76,7 @@ fn ctx() -> EvalContext {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
