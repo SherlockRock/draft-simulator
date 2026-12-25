@@ -24,6 +24,67 @@ const EXPECTED_PROTOCOL_MAJOR = 1;
 // αβ's 5000ms is the compute deadline (it's a one-shot algorithm).
 const AB_COMPUTE_BUDGET_MS = 5000;
 
+// Response byte cap: the largest response origin/main sent under the 5 s
+// budget (slot 1, depth 5: 1119 KiB of JSON with 6 champions per role). A
+// faster engine searches deeper inside the same budget, and each ply costs
+// 4-10x the bytes (slot 0 at depth 7 is 27.8 MB). An over-cap final is
+// replaced by the deepest completed depth that fits, which the engine
+// streamed as a partial while the deeper one ran.
+const MAX_RESPONSE_BYTES = 1_150_000;
+
+const PARTIAL_PREFIX = '{"kind":"partial","response":';
+
+function isOversizedPartial(raw, maxBytes) {
+  return (
+    typeof raw === "string" &&
+    raw.startsWith(PARTIAL_PREFIX) &&
+    raw.length - PARTIAL_PREFIX.length - 1 > maxBytes
+  );
+}
+
+// Records the deepest streamed partial whose response fits under `maxBytes`.
+// Heartbeats and oversized partials are skipped without parsing.
+function makePartialRecorder(maxBytes) {
+  let fitting = null;
+  return {
+    onRaw(raw) {
+      if (typeof raw !== "string" || !raw.startsWith(PARTIAL_PREFIX)) return;
+      if (isOversizedPartial(raw, maxBytes)) return;
+      try {
+        fitting = JSON.parse(raw).response;
+      } catch {
+        // an unparseable partial is never a fallback
+      }
+    },
+    fitting() {
+      return fitting;
+    },
+  };
+}
+
+// The final response, or the recorded partial when the final is over the cap.
+// An over-cap final is never parsed (tens of MB take seconds); `cancelled`
+// comes from the token instead, and a cancelled compute keeps its final so
+// the caller still swallows it. A substituted partial is a fully searched
+// depth, so it is marked complete, with the final's computeTimeMs.
+function capResponse(responseJson, recorder, maxBytes, cancelled) {
+  const fitting = recorder.fitting();
+  if (responseJson.length <= maxBytes || !fitting || cancelled) {
+    return JSON.parse(responseJson);
+  }
+  const at = responseJson.lastIndexOf('"computeTimeMs":');
+  const computeTimeMs = at >= 0 ? parseInt(responseJson.slice(at + 16), 10) : NaN;
+  return {
+    ...fitting,
+    meta: {
+      ...fitting.meta,
+      inProgress: false,
+      depthInProgress: 0,
+      computeTimeMs: Number.isFinite(computeTimeMs) ? computeTimeMs : fitting.meta.computeTimeMs,
+    },
+  };
+}
+
 // Default rev-4 phase weights, ported from packages/engine-proto/src/weights.ts.
 //
 // Pick2 coverage bumped from 0.6 → 1.5 to overcome high-WR mismatch dominance
@@ -382,14 +443,21 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
   activeTokens.set(session.id, { version, token });
 
   let responseJson;
+  const recorder = makePartialRecorder(MAX_RESPONSE_BYTES);
   try {
-    const forward = makeProgressForwarder(
+    const progress = makeProgressForwarder(
       () => {
         const current = activeTokens.get(session.id);
         return Boolean(current) && current.version === version;
       },
       options.onProgress,
     );
+    // Always attached: the byte cap needs the partials even with no consumer.
+    // Over-cap partials are not streamed to the room either.
+    const forward = (raw) => {
+      recorder.onRaw(raw);
+      if (progress && !isOversizedPartial(raw, MAX_RESPONSE_BYTES)) progress(raw);
+    };
     responseJson = await engine.compute(JSON.stringify(request), token, forward);
   } catch (err) {
     const decoded = decodeEngineError(err);
@@ -412,7 +480,7 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
     }
   }
 
-  const response = JSON.parse(responseJson);
+  const response = capResponse(responseJson, recorder, MAX_RESPONSE_BYTES, token.isCancelled());
   assertProtocolMajor(response.protocolVersion);
 
   // Snapshot policy (spec § Node ↔ Rust Boundary "Timeout partial snapshot
@@ -440,6 +508,10 @@ async function shutdownEngine() {
 
 module.exports = {
   computeForDraft,
+  makePartialRecorder,
+  isOversizedPartial,
+  capResponse,
+  MAX_RESPONSE_BYTES,
   getEngineStatus,
   shutdownEngine,
   shapeSnapshot,
