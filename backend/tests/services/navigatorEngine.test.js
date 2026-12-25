@@ -201,6 +201,14 @@ describe("computeForDraft streams progress from the real engine", () => {
     expect(heartbeats.length).toBeGreaterThanOrEqual(1);
     expect(result.snapshot.source).toBe("persisted");
     expect(result.snapshot.meta.inProgress).toBe(false);
+    // The final is handed back for broadcast before its insert; the row
+    // identity is assigned up front and the insert reuses it.
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(typeof result.snapshot.id).toBe("string");
+    const persisted = await result.persist();
     expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].id).toBe(result.snapshot.id);
+    expect(createSpy.mock.calls[0][0].createdAt).toBe(result.snapshot.createdAt);
+    expect(persisted.id).toBe(result.snapshot.id);
   }, 30000);
 });

@@ -137,6 +137,9 @@ export interface NavigatorSnapshotData {
         budgetHit?: boolean;
     } | null;
     createdAt: string | null;
+    /** Server hash of tree + scenarios. A final whose hash equals the held
+     *  partial's arrives as a small marker and promotes that partial. */
+    content_hash?: string;
 }
 
 export interface NavigatorWorkflowContextValue {
