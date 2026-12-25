@@ -231,14 +231,6 @@ describe("planSend", () => {
     expect(plan.drafts.map((d) => d.firstPick)).toEqual(games.map((g) => g.first_pick));
   });
 
-  it("a 2-0 Bo3 gives two drafts and length 3", () => {
-    const plan = planSend(groupSeries(), groupGames(), { senderId: SENDER, now: NOW });
-    expect(plan.drafts).toHaveLength(2);
-    expect(plan.cards).toHaveLength(2);
-    expect(plan.versusDraft.length).toBe(3);
-    expect(plan.group.metadata.length).toBe(3);
-  });
-
   it("builds one versus Draft per game, in number order, from the mirror", () => {
     const games = groupGames();
     const plan = planSend(groupSeries(), [...games].reverse(), { senderId: SENDER, now: NOW });

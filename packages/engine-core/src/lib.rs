@@ -18,11 +18,3 @@ pub mod role_solver;
 pub mod scenarios;
 pub mod search;
 pub mod transposition;
-
-#[cfg(test)]
-mod smoke {
-    #[test]
-    fn crate_compiles() {
-        assert_eq!(2 + 2, 4);
-    }
-}

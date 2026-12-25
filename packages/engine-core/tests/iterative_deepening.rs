@@ -21,7 +21,6 @@ fn returns_deepest_within_budget() {
         1,
         &h,
     );
-    assert!(result.is_ok());
     let r = result.unwrap();
     assert!(r.depth >= 1, "must complete at least depth 1");
 }
@@ -254,13 +253,16 @@ fn hook_does_not_fire_when_the_heuristic_bails_after_depth_one() {
 
 #[test]
 fn hook_fires_for_the_depth_before_a_deadline_cut_iteration() {
-    // Slot-6 shape: depth 1 = 10 ms, depth 2 = 400 ms, budget 40 ms → depth 2 starts and is cut.
+    // Slot-6 shape: depth 1 = 10 ms, depth 2 = 2 s, budget 200 ms → depth 2 starts and is cut.
+    // The budget is wide on purpose: at 40 ms a loaded machine stretching depth 1 past ~15 ms
+    // tripped the 2x-estimate bail before depth 2 started, and the hook saw nothing (flaked
+    // in the 2026-12-24 10-run baseline). Depth 1 must now overrun by ~55 ms to change the path.
     let h = CancelHandle::new();
     let mut seen = Vec::new();
     let r = deepen_with_hook(
-        cooperative(|d| if d == 1 { 10 } else { 400 }),
+        cooperative(|d| if d == 1 { 10 } else { 2000 }),
         5,
-        Duration::from_millis(40),
+        Duration::from_millis(200),
         1,
         &h,
         |res: &SearchResult<usize>| seen.push(res.depth),

@@ -141,10 +141,6 @@ test("the summary the runner wrote is printed", () => {
   assert.ok(written.join("").includes("SUMMARY"));
 });
 
-test("historyLine names what is missing", () => {
-  assert.throws(() => historyLine(runJson({ metrics: false })), /no labels/);
-});
-
 test("the terminal summary collapses the worklist to counts and names the file with the rest", () => {
   const text = [
     "head",

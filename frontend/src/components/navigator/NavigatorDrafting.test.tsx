@@ -19,6 +19,11 @@ import { eventsToConfirmedTurns, synthesizeFullTree } from "../../utils/treeReco
 import { TURN_SEQUENCE } from "../../utils/turnSequence";
 import NavigatorDrafting from "./NavigatorDrafting";
 
+// Every test mounts the whole page. Whichever test mounts first pays the one-time warm-up
+// (1-4.6 s measured across full runs on a loaded 4-core box, 2026-12-24) against vitest's 5 s
+// default, and failed twice that day; later mounts are ~0.3 s. The budget covers the warm-up.
+vi.setConfig({ testTimeout: 15_000 });
+
 // The seat rows and the role module solve on the FROZEN 2026-10-10 share table, the table the
 // item5 shares snapshot was captured on (plan-level decision 2); the live champions.json
 // follows the latest patch.

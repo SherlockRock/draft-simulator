@@ -1,5 +1,18 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { defineConfig } from "vitest/config";
 import solidPlugin from "vite-plugin-solid";
+import { NEEDS_ISOLATION } from "./vitest.isolation";
+
+// Shared vs isolated test projects: see vitest.isolation.ts.
+
+const testFiles = readdirSync("src", { recursive: true, encoding: "utf8" })
+    .filter((file) => /\.test\.tsx?$/.test(file))
+    .map((file) => join("src", file));
+const isolatedFiles = testFiles.filter((file) =>
+    NEEDS_ISOLATION.test(readFileSync(file, "utf8"))
+);
+const sharedFiles = testFiles.filter((file) => !isolatedFiles.includes(file));
 
 export default defineConfig({
     // The solid plugin compiles JSX in .test.tsx files. Component tests opt
@@ -20,7 +33,22 @@ export default defineConfig({
         }
     },
     test: {
-        include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
-        environment: "node"
+        environment: "node",
+        // Worker isolation is read per pool type from the root config (vitest
+        // 3.2 ignores it on a project), so the shared project gets its own pool
+        // type: threads without isolation. The isolated project stays on forks.
+        poolOptions: { threads: { isolate: false } },
+        projects: [
+            { extends: true, test: { name: "isolated", include: isolatedFiles } },
+            {
+                extends: true,
+                test: {
+                    name: "shared",
+                    include: sharedFiles,
+                    pool: "threads",
+                    isolate: false
+                }
+            }
+        ]
     }
 });

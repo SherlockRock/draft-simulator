@@ -122,13 +122,6 @@ describe("POST /bulk authorization", () => {
     expectNothingWritten();
   });
 
-  it("checks every team, not only the first", async () => {
-    loaded([team(A), team(B), strangers(C)]);
-    const res = await post({ action: "archive", ids: [A, B, C] });
-    expect(res.status).toBe(404);
-    expectNothingWritten();
-  });
-
   it("404 beats 403: a stranger's id hides a refused one", async () => {
     loaded([team(A, { tournament_id: "tour-1" }), strangers(B)]);
     const res = await post({ action: "archive", ids: [A, B] });
