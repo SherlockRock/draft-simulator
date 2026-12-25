@@ -15,6 +15,7 @@ import {
   markMatchSkipped,
   markMatchFailed,
   countMatchesByStatus,
+  buildConcurrentIndexes,
 } from "./db.mjs";
 
 // Throwaway DB on the dev machine's local Postgres, peer-auth over the unix
@@ -66,6 +67,45 @@ test("migrate() is idempotent and creates both tables", async () => {
     rows.map((r) => r.table_name),
     ["matches", "summoners"],
   );
+});
+
+const READ_INDEXES = ["idx_matches_fetched_patch", "idx_matches_fetched_recent", "idx_matches_region_status"];
+const indexState = async () => {
+  const { rows } = await db.query(
+    `SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+     WHERE c.relname = ANY($1) ORDER BY c.relname`,
+    [READ_INDEXES],
+  );
+  return rows;
+};
+
+test("migrate() builds the read indexes, valid", async () => {
+  assert.deepEqual(
+    await indexState(),
+    READ_INDEXES.map((relname) => ({ relname, indisvalid: true })),
+  );
+});
+
+test("buildConcurrentIndexes rebuilds an INVALID leftover", async () => {
+  // A failed concurrent build leaves an INVALID index behind under its name.
+  await db.query("DROP INDEX idx_matches_fetched_recent");
+  await insertPendingMatches(db, { region: "na1", seedTier: "MASTER", seedDivision: "I", matchIds: ["A", "B"] });
+  await assert.rejects(db.query("CREATE UNIQUE INDEX CONCURRENTLY idx_matches_fetched_recent ON matches (region)"));
+  assert.equal((await indexState()).find((r) => r.relname === "idx_matches_fetched_recent").indisvalid, false);
+  const result = await buildConcurrentIndexes(db);
+  assert.deepEqual(result, { built: true, invalid: [] });
+  assert.ok((await indexState()).every((r) => r.indisvalid));
+});
+
+test("buildConcurrentIndexes skips while another session holds the lock", async () => {
+  const other = await db.pool.connect();
+  try {
+    await other.query("SELECT pg_advisory_lock($1)", [0x6670_6d69]);
+    assert.deepEqual(await buildConcurrentIndexes(db), { built: false, invalid: [] });
+  } finally {
+    await other.query("SELECT pg_advisory_unlock($1)", [0x6670_6d69]);
+    other.release();
+  }
 });
 
 test("upsertSummoners inserts new rows with rank_updated_at stamped", async () => {

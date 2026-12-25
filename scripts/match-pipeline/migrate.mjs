@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Apply init.sql to $DATABASE_URL. Idempotent — the collector also runs this
+ * Apply init.sql and indexes.sql to $DATABASE_URL. Idempotent — the collector also runs this
  * at startup, so a bare `node migrate.mjs` is only needed for manual setup.
  */
 
