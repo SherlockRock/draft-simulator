@@ -74,3 +74,29 @@ code {
 .canvas-nav-flash {
     animation: canvas-nav-flash 1.8s ease-out forwards;
 }
+
+/*
+ * Off-screen culling for Cards (~350 DOM nodes each); see
+ * utils/canvasCulling.ts. Without it every frame of a pan, drag, zoom or
+ * remote move paid paint, layerize and hit-test for every Card on the canvas.
+ *
+ * Only Cards FAR from the viewport are contained: `.cv-near` (an
+ * IntersectionObserver, one container size of margin) opts the rest out, so
+ * nothing on screen renders any differently. `auto`, not `hidden`, keeps a
+ * skipped Card in the accessibility tree, find-in-page and tab order, and
+ * script reads of its layout still return real values.
+ *
+ * `auto` applies paint containment, which clips children drawn outside the
+ * box; Chromium widens its on-screen test by the same clip margin, so a child
+ * hanging towards the viewport keeps its Card rendering until the observer
+ * catches up. The furthest, in world px (guarded by canvasCulling.test.ts):
+ *   - a co-coach's slot tag, `max-w-32` scaled up to 2.5x beside the slot: 324
+ *   - connection anchors, half of max(6, 8 / MIN_ZOOM) past the edge: 40
+ *   - the "Locked" tooltip (-top-8): 32; the "In progress" badge (-top-2.5): 10
+ * Groups are deliberately not culled: a dragged Card stays in its Group's DOM
+ * until the drop, so a contained Group would clip it mid-drag.
+ */
+.canvas-world .canvas-card:not(.cv-near) {
+    content-visibility: auto;
+    overflow-clip-margin: 360px;
+}
