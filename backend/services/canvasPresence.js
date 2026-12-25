@@ -225,16 +225,22 @@ function createPresenceStore() {
     return true;
   }
 
-  function clearSelectionsOf(socketId) {
+  // Selection and focus can only be set by a joined socket, and leave()
+  // clears both before removing the membership. Inspect only that socket's
+  // canvases on disconnect, still checking last-tab ownership in each.
+  function clearOwnedPresence(socketId, clear) {
+    const indexed = socketIndex.get(socketId);
+    if (!indexed) return [];
+    const { userId, canvasIds } = indexed;
     const cleared = [];
-    for (const [canvasId, users] of canvases) {
-      for (const userId of users.keys()) {
-        if (clearSelection(canvasId, userId, socketId)) {
-          cleared.push({ canvasId, userId });
-        }
-      }
+    for (const canvasId of canvasIds) {
+      if (clear(canvasId, userId, socketId)) cleared.push({ canvasId, userId });
     }
     return cleared;
+  }
+
+  function clearSelectionsOf(socketId) {
+    return clearOwnedPresence(socketId, clearSelection);
   }
 
   function selectionsSnapshot(canvasId) {
@@ -262,15 +268,7 @@ function createPresenceStore() {
   }
 
   function clearInputFocusesOf(socketId) {
-    const cleared = [];
-    for (const [canvasId, users] of canvases) {
-      for (const userId of users.keys()) {
-        if (clearInputFocus(canvasId, userId, socketId)) {
-          cleared.push({ canvasId, userId });
-        }
-      }
-    }
-    return cleared;
+    return clearOwnedPresence(socketId, clearInputFocus);
   }
 
   function inputFocusesSnapshot(canvasId) {

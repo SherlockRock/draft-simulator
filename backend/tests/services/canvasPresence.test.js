@@ -318,3 +318,35 @@ describe("createPresenceStore", () => {
     });
   });
 });
+
+describe("disconnect across multiple canvases", () => {
+  it("clears only joined rooms still owned by the departing tab", () => {
+    const items = [{ kind: "draft", id: "d" }];
+    const target = { draftId: "d", index: 0 };
+    for (const canvasId of ["left", "owned", "other-tab", "shared"]) {
+      store.join(canvasId, ALICE, "s1");
+      store.join(canvasId, ALICE, "s2");
+      store.join(canvasId, BOB, "bob");
+      for (const [userId, socketId] of [[ALICE.userId, "s1"], [BOB.userId, "bob"]]) {
+        store.setInputFocus(canvasId, userId, socketId, target);
+        store.setSelection(canvasId, userId, socketId, items);
+      }
+    }
+    store.leave("left", ALICE.userId, "s1");
+    store.setInputFocus("other-tab", ALICE.userId, "s2", target);
+    store.setSelection("other-tab", ALICE.userId, "s2", items);
+    store.setSelection("shared", ALICE.userId, "s2", items);
+
+    const owned = { canvasId: "owned", userId: ALICE.userId };
+    expect(store.clearInputFocusesOf("s1")).toEqual([
+      owned, { canvasId: "shared", userId: ALICE.userId },
+    ]);
+    expect(store.clearSelectionsOf("s1")).toEqual([owned]);
+    store.leaveAll("s1");
+    expect(store.clearSelectionsOf("s1")).toEqual([]);
+    expect(store.clearInputFocusesOf("s1")).toEqual([]);
+    expect(store.selectionsSnapshot("shared")).toHaveLength(2);
+    expect(store.inputFocusesSnapshot("other-tab")).toHaveLength(2);
+    expect(store.inputFocusesSnapshot("owned")).toEqual([{ userId: BOB.userId, target }]);
+  });
+});
