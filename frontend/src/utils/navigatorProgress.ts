@@ -111,3 +111,42 @@ export function eventListChanged(
     const nextLastId = next.length > 0 ? next[next.length - 1].id : null;
     return prevLastId !== nextLastId;
 }
+
+interface SnapshotIdentity {
+    source: "persisted" | "cache" | "partial";
+    id: string | null;
+    after_event_id: string | null;
+    createdAt: string | null;
+}
+
+/** The server subscribes a joining socket to the room BEFORE it reads the
+ *  snapshot, so a partial or final can reach the client ahead of the join
+ *  response — and the same final can arrive both ways. The join response must
+ *  not replace a snapshot the client already holds for the very state the join
+ *  reports unless it brings something newer:
+ *  - held must be for the same draft and the join's latest event;
+ *  - a join snapshot for that state that is a final (persisted) replaces a
+ *    held partial; the same final (same id) is a duplicate and is skipped; of
+ *    two different finals (a swap/branch recompute) the later createdAt wins;
+ *  - a join snapshot that is missing or for an older state never wins. */
+export function joinKeepsHeldSnapshot(input: {
+    held: SnapshotIdentity | null;
+    heldDraftId: string | null;
+    joinDraftId: string | null;
+    joinLatestEventId: string | null;
+    joinSnapshot: SnapshotIdentity | null;
+}): boolean {
+    const { held, joinSnapshot } = input;
+    if (!held || input.heldDraftId === null || input.heldDraftId !== input.joinDraftId) {
+        return false;
+    }
+    if (held.after_event_id !== input.joinLatestEventId) return false;
+    if (!joinSnapshot || joinSnapshot.after_event_id !== held.after_event_id) return true;
+    if (held.source === "persisted" && joinSnapshot.id !== null) {
+        if (joinSnapshot.id === held.id) return true;
+        const heldAt = held.createdAt ? Date.parse(held.createdAt) : NaN;
+        const joinAt = joinSnapshot.createdAt ? Date.parse(joinSnapshot.createdAt) : NaN;
+        return heldAt > joinAt;
+    }
+    return joinSnapshot.source === "partial";
+}

@@ -4,6 +4,7 @@ const NavigatorDraft = require("../models/NavigatorDraft");
 const NavigatorEvent = require("../models/NavigatorEvent");
 const NavigatorSnapshot = require("../models/NavigatorSnapshot");
 const navigatorEngine = require("../services/navigatorEngine");
+const navigatorTransport = require("../services/navigatorTransport");
 // Note: computeForDraft is accessed via navigatorEngine.* (not destructured)
 // so test-time spies on navigatorEngine.computeForDraft are honoured.
 const { getOurSideForGame } = require("../utils/navigatorSide");
@@ -27,8 +28,82 @@ function getSocketUserId(socket) {
   return socket.user?.id || socket.user?.dataValues?.id || null;
 }
 
-function getRoomName(sessionId) {
-  return `navigator:${sessionId}`;
+const { getRoomName, getCompressedRoomName } = navigatorTransport;
+
+// Per-session final-snapshot insert still in flight. The final is broadcast
+// before its JSONB insert; a join or snapshot re-request in that window waits
+// for the insert so it reads the snapshot the room already has. Entries never
+// reject and are removed when the insert settles.
+const pendingPersists = new Map();
+
+// Per-session broadcast final that is not (yet) in the DB. Set at broadcast,
+// removed once the insert succeeds. If the insert fails even after one retry
+// the entry stays — replaced only by the session's next broadcast final — and
+// joins / snapshot re-requests serve it instead of the older DB row, so no
+// client is left on "computing" for a tree the room already saw.
+const unpersistedFinals = new Map();
+
+const PERSIST_RETRY_DELAY_MS = 250;
+
+function isAlreadyInserted(error) {
+  // The first attempt may have committed before it reported failure; the row
+  // id is fixed up front, so a retry that hits the primary key means "done".
+  return Boolean(error) && error.name === "SequelizeUniqueConstraintError";
+}
+
+async function persistWithRetry(sessionId, persist) {
+  try {
+    await persist();
+    return true;
+  } catch (firstError) {
+    console.warn(
+      `[nav] snapshot persist failed session=${sessionId}, retrying once: ${firstError && firstError.message}`,
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, PERSIST_RETRY_DELAY_MS));
+  try {
+    await persist();
+    return true;
+  } catch (error) {
+    if (isAlreadyInserted(error)) return true;
+    console.error(
+      `[nav] snapshot persist failed twice session=${sessionId} (served from memory until the next final):`,
+      error,
+    );
+    return false;
+  }
+}
+
+// `broadcastSnapshot` is the final the room just received (null for a stale,
+// unbroadcast result, which is persisted best-effort as before).
+function trackPersist(sessionId, persist, broadcastSnapshot = null) {
+  if (broadcastSnapshot) unpersistedFinals.set(sessionId, broadcastSnapshot);
+  const pending = persistWithRetry(sessionId, persist).then((ok) => {
+    if (ok && broadcastSnapshot && unpersistedFinals.get(sessionId) === broadcastSnapshot) {
+      unpersistedFinals.delete(sessionId);
+    }
+  });
+  const tracked = pending.finally(() => {
+    if (pendingPersists.get(sessionId) === tracked) {
+      pendingPersists.delete(sessionId);
+    }
+  });
+  pendingPersists.set(sessionId, tracked);
+  return tracked;
+}
+
+async function waitForPendingPersist(sessionId) {
+  const pending = pendingPersists.get(sessionId);
+  if (pending) await pending;
+}
+
+// The authoritative latest snapshot for a draft: a broadcast final whose
+// insert failed wins over the (older) DB row.
+async function latestSnapshotForClient(sessionId, draftId) {
+  await waitForPendingPersist(sessionId);
+  const inMemory = unpersistedFinals.get(sessionId);
+  if (inMemory && inMemory.navigator_draft_id === draftId) return inMemory;
+  return toClientSnapshot(await findLatestSnapshot(draftId));
 }
 
 function emitNavigatorError(socket, error) {
@@ -183,7 +258,7 @@ async function listCompletedGames(sessionId, currentDraftId) {
 //   1. Sequelize DB row (has `pruned_tree`/`compute_meta` columns) — converts to wire shape.
 //   2. Already wire-shaped object (has `tree`/`meta` plus a `source` field) — passes through.
 // The polymorphism is deliberate: `findLatestSnapshot` returns DB rows while
-// `storeSnapshot`/`persistSnapshot` produce wire shape directly.
+// `shapeSnapshot`/`persistSnapshot` produce wire shape directly.
 function toClientSnapshot(snapshot) {
   if (!snapshot) {
     return null;
@@ -206,8 +281,8 @@ function toClientSnapshot(snapshot) {
   };
 }
 
-async function emitDraftUpdate(io, sessionId, payload) {
-  io.to(getRoomName(sessionId)).emit("navigatorDraftUpdate", payload);
+async function emitDraftUpdate(io, sessionId, payload, options) {
+  return navigatorTransport.broadcastDraftUpdate(io, sessionId, payload, options);
 }
 
 async function recomputeAndBroadcast(io, socket, session, draft, events, version, options = {}) {
@@ -218,6 +293,9 @@ async function recomputeAndBroadcast(io, socket, session, draft, events, version
     // for a state it has already left. The version gate lives in the service.
     const lastEventId = navigatorEngine.getLastEventId(events);
     let depthPainted = 0;
+    // Content hash of the last partial broadcast for this compute: a final
+    // with the same hash goes out as a small marker (navigatorTransport).
+    let lastPartialHash = null;
     const onProgress = (message) => {
       if (message.kind === "partial") {
         const response = message.response;
@@ -226,7 +304,11 @@ async function recomputeAndBroadcast(io, socket, session, draft, events, version
           ...navigatorEngine.shapeSnapshot(draft.id, lastEventId, response),
           source: "partial",
         };
-        void emitDraftUpdate(io, session.id, { draft, events, snapshot });
+        lastPartialHash = navigatorTransport.broadcastDraftUpdate(io, session.id, {
+          draft,
+          events,
+          snapshot,
+        });
       } else if (message.kind === "heartbeat") {
         io.to(getRoomName(session.id)).emit("navigatorEngineHeartbeat", {
           draftId: draft.id,
@@ -252,13 +334,25 @@ async function recomputeAndBroadcast(io, socket, session, draft, events, version
       log.debug(
         `[nav] dropping stale engine result: session=${session.id} job_v=${result.version} current_v=${currentVersion}`,
       );
+      // Not broadcast, but still persisted, as before the broadcast moved
+      // ahead of the insert.
+      if (typeof result.persist === "function") {
+        await trackPersist(session.id, result.persist);
+      }
       return null;
     }
-    await emitDraftUpdate(io, session.id, {
-      draft,
-      events,
-      snapshot: result.snapshot,
-    });
+    // Broadcast first, then insert: the room never waits on the JSONB write.
+    // An insert failure is logged by trackPersist and does not turn into a
+    // "compute failed" broadcast — every watcher already has a valid tree.
+    navigatorTransport.broadcastDraftUpdate(
+      io,
+      session.id,
+      { draft, events, snapshot: result.snapshot },
+      { previousContentHash: lastPartialHash },
+    );
+    if (typeof result.persist === "function") {
+      await trackPersist(session.id, result.persist, result.snapshot);
+    }
     return result.snapshot;
   } catch (error) {
     if (error && error.code === "engine.invalid_input") {
@@ -284,28 +378,66 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
 
   wrap("navigatorJoin", async (data = {}) => {
     try {
-      const ctx = await loadAuthorizedContext(socket, data);
-      if (!ctx) return;
-      const { session, draft, events } = ctx;
       const { sessionId } = data;
-      const snapshot = draft ? await findLatestSnapshot(draft.id) : null;
+      if (!sessionId) {
+        emitNavigatorError(socket, "sessionId is required");
+        return;
+      }
+      const session = await findOwnedSession(sessionId, socket);
+      if (!session) return;
+
+      // Join the rooms BEFORE reading draft, events and snapshot: anything
+      // broadcast from here on reaches this socket, and anything broadcast
+      // earlier is in the reads below (a final's insert is awaited). The
+      // client dedupes a snapshot it gets both ways (joinKeepsHeldSnapshot).
+      const compression = navigatorTransport.wantsCompression(data);
+      if (socket.data) socket.data.navigatorCompression = compression;
+      socket.join(getRoomName(sessionId));
+      if (compression) {
+        socket.join(getCompressedRoomName(sessionId));
+      } else if (typeof socket.leave === "function") {
+        socket.leave(getCompressedRoomName(sessionId));
+      }
+
+      const draft = await findCurrentDraft(sessionId);
+      const events = draft ? await listDraftEvents(draft.id) : [];
+      const snapshot = draft ? await latestSnapshotForClient(sessionId, draft.id) : null;
       const completedGames = await listCompletedGames(
         sessionId,
         draft ? draft.id : null,
       );
 
-      socket.join(getRoomName(sessionId));
-      socket.emit("navigatorJoinResponse", {
+      navigatorTransport.emitToSocket(socket, "navigatorJoinResponse", {
         success: true,
         session,
         draft,
         events,
-        snapshot: toClientSnapshot(snapshot),
+        snapshot,
         completedGames,
       });
     } catch (error) {
       console.error("Error in navigatorJoin:", error);
       emitNavigatorError(socket, "Failed to join navigator session");
+    }
+  });
+
+  // A compressing client that got a final marker it cannot promote (it joined
+  // or reconnected after the matching partial, or the final differed) asks
+  // for the full latest snapshot of this draft.
+  wrap("navigatorSnapshotRequest", async (data = {}) => {
+    try {
+      const ctx = await loadAuthorizedContext(socket, data, { requireDraftId: true });
+      if (!ctx) return;
+      const { session, draft, events } = ctx;
+      const snapshot = await latestSnapshotForClient(session.id, draft.id);
+      navigatorTransport.emitToSocket(socket, "navigatorDraftUpdate", {
+        draft,
+        events,
+        snapshot,
+      });
+    } catch (error) {
+      console.error("Error in navigatorSnapshotRequest:", error);
+      emitNavigatorError(socket, "Failed to load navigator snapshot");
     }
   });
 

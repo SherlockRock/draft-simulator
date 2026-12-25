@@ -516,3 +516,217 @@ describe("navigatorStartDraft", () => {
     expect(session.save).toHaveBeenCalled();
   });
 });
+
+describe("final snapshot: broadcast before the insert", () => {
+  const finalSnapshot = {
+    source: "persisted",
+    id: "snap-pre",
+    navigator_draft_id: "draft-1",
+    after_event_id: null,
+    tree: { championIds: [], children: [] },
+    scenarios: [],
+    meta: { depthReached: 2, inProgress: false },
+    createdAt: new Date("2026-12-25T00:00:00Z"),
+    updatedAt: new Date("2026-12-25T00:00:00Z"),
+  };
+
+  it("broadcasts the final, then persists it", async () => {
+    setupHappyMocks();
+    const order = [];
+    let persistedResolve;
+    const persist = vi.fn(() => {
+      order.push("persist");
+      return new Promise((resolve) => {
+        persistedResolve = resolve;
+      });
+    });
+    vi.spyOn(navigatorEngine, "computeForDraft").mockImplementation(async (_d, _s, _e, version) => ({
+      version,
+      snapshot: finalSnapshot,
+      persist,
+    }));
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+    io.emit.mockImplementation((name, payload) => {
+      if (name === "navigatorDraftUpdate" && payload.snapshot) order.push("broadcast");
+    });
+
+    const done = handlers.get("navigatorPick")({ sessionId: "sess-1", draftId: "draft-1", championIds: ["Ahri"], firstSlot: 6 });
+    await vi.waitFor(() => expect(persist).toHaveBeenCalled());
+    expect(order).toEqual(["broadcast", "persist"]);
+    persistedResolve(finalSnapshot);
+    await done;
+  });
+
+  it("a failed insert is logged and does not broadcast a compute failure", async () => {
+    setupHappyMocks();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(navigatorEngine, "computeForDraft").mockImplementation(async (_d, _s, _e, version) => ({
+      version,
+      snapshot: finalSnapshot,
+      persist: () => Promise.reject(new Error("insert failed")),
+    }));
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorPick")({ sessionId: "sess-1", draftId: "draft-1", championIds: ["Ahri"], firstSlot: 6 });
+
+    const snapshotUpdates = io.emit.mock.calls.filter(
+      ([name, payload]) => name === "navigatorDraftUpdate" && payload.snapshot !== undefined,
+    );
+    expect(snapshotUpdates).toHaveLength(1);
+    expect(snapshotUpdates[0][1].snapshot.id).toBe("snap-pre");
+    expect(errorSpy.mock.calls.some(([msg]) => String(msg).includes("snapshot persist failed"))).toBe(true);
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+  });
+
+  it("a join during the insert waits for it, so it reads the broadcast snapshot", async () => {
+    setupHappyMocks();
+    let persistedResolve;
+    let inserted = false;
+    vi.spyOn(navigatorEngine, "computeForDraft").mockImplementation(async (_d, _s, _e, version) => ({
+      version,
+      snapshot: finalSnapshot,
+      persist: () =>
+        new Promise((resolve) => {
+          persistedResolve = () => {
+            inserted = true;
+            resolve(finalSnapshot);
+          };
+        }),
+    }));
+    const findSnapshot = vi.spyOn(NavigatorSnapshot, "findOne").mockImplementation(async () =>
+      inserted
+        ? { id: "snap-pre", navigator_draft_id: "draft-1", after_event_id: null, pruned_tree: finalSnapshot.tree, scenarios: [], compute_meta: finalSnapshot.meta, createdAt: finalSnapshot.createdAt, updatedAt: finalSnapshot.updatedAt }
+        : null,
+    );
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    const pick = handlers.get("navigatorPick")({ sessionId: "sess-1", draftId: "draft-1", championIds: ["Ahri"], firstSlot: 6 });
+    await vi.waitFor(() => expect(persistedResolve).toBeTypeOf("function"));
+    const join = handlers.get("navigatorJoin")({ sessionId: "sess-1" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorJoinResponse")).toEqual([]);
+
+    persistedResolve();
+    await Promise.all([pick, join]);
+    expect(findSnapshot).toHaveBeenCalled();
+    const [, response] = socket.emit.mock.calls.find(([e]) => e === "navigatorJoinResponse");
+    expect(response.snapshot.id).toBe("snap-pre");
+  });
+
+  it("navigatorSnapshotRequest sends the latest snapshot to the asking socket only", async () => {
+    setupHappyMocks();
+    vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue({
+      id: "snap-9", navigator_draft_id: "draft-1", after_event_id: null,
+      pruned_tree: { championIds: [] }, scenarios: [], compute_meta: null,
+      createdAt: "2026-12-25T00:00:00Z", updatedAt: "2026-12-25T00:00:00Z",
+    });
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorSnapshotRequest")({ sessionId: "sess-1", draftId: "draft-1" });
+
+    const [, payload] = socket.emit.mock.calls.find(([e]) => e === "navigatorDraftUpdate");
+    expect(payload.snapshot.id).toBe("snap-9");
+    expect(payload.draft.id).toBe("draft-1");
+    expect(io.emit).not.toHaveBeenCalled();
+  });
+});
+
+describe("review fixes: join race and failed inserts", () => {
+  const tree = { championIds: [], children: [{ championIds: ["Ahri"], children: [] }] };
+  const finalSnapshot = (id) => ({
+    source: "persisted", id, navigator_draft_id: "draft-1", after_event_id: null,
+    tree, scenarios: [], meta: { depthReached: 2, inProgress: false },
+    createdAt: new Date("2026-12-25T00:00:00Z"), updatedAt: new Date("2026-12-25T00:00:00Z"),
+  });
+
+  it("join subscribes to the room before reading draft/events/snapshot, so a final broadcast during a slow read is not missed", async () => {
+    setupHappyMocks();
+    const order = [];
+    const { socket, handlers } = buildFakeSocket();
+    socket.join.mockImplementation((room) => order.push(`join:${room}`));
+    vi.spyOn(NavigatorDraft, "findOne").mockImplementation(async () => {
+      order.push("readDraft");
+      return { id: "draft-1", session_id: "sess-1", status: "active" };
+    });
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+    let inserted = false;
+    vi.spyOn(NavigatorSnapshot, "findOne").mockImplementation(async () => {
+      order.push("readSnapshot");
+      // Injected delay: a compute finishes and inserts while this read runs.
+      await new Promise((r) => setTimeout(r, 30));
+      return inserted
+        ? { id: "snap-new", navigator_draft_id: "draft-1", after_event_id: null, pruned_tree: tree, scenarios: [], compute_meta: null, createdAt: "x", updatedAt: "x" }
+        : null;
+    });
+    installHandlers({ socket });
+
+    const join = handlers.get("navigatorJoin")({ sessionId: "sess-1" });
+    await vi.waitFor(() => expect(order).toContain("readSnapshot"));
+    // The broadcast in the gap targets the room this socket is already in.
+    expect(order.indexOf("join:navigator:sess-1")).toBeLessThan(order.indexOf("readDraft"));
+    inserted = true;
+    await join;
+    expect(order.indexOf("join:navigator:sess-1")).toBeLessThan(order.indexOf("readSnapshot"));
+  });
+
+  it("retries a failed insert once; success clears the in-memory final", async () => {
+    setupHappyMocks();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const persist = vi.fn()
+      .mockRejectedValueOnce(new Error("transient"))
+      .mockResolvedValueOnce(finalSnapshot("snap-a"));
+    vi.spyOn(navigatorEngine, "computeForDraft").mockImplementation(async (_d, _s, _e, version) => ({
+      version, snapshot: finalSnapshot("snap-a"), persist,
+    }));
+    vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue({
+      id: "snap-db", navigator_draft_id: "draft-1", after_event_id: null, pruned_tree: tree,
+      scenarios: [], compute_meta: null, createdAt: "x", updatedAt: "x",
+    });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+    await handlers.get("navigatorPick")({ sessionId: "sess-1", draftId: "draft-1", championIds: ["Ahri"], firstSlot: 6 });
+    expect(persist).toHaveBeenCalledTimes(2);
+
+    await handlers.get("navigatorSnapshotRequest")({ sessionId: "sess-1", draftId: "draft-1" });
+    const [, payload] = socket.emit.mock.calls.find(([e]) => e === "navigatorDraftUpdate");
+    expect(payload.snapshot.id).toBe("snap-db");
+  });
+
+  it("after two failed inserts a re-request and a join get the broadcast final from memory, not the older row", async () => {
+    setupHappyMocks();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const persist = vi.fn().mockRejectedValue(new Error("db down"));
+    vi.spyOn(navigatorEngine, "computeForDraft").mockImplementation(async (_d, _s, _e, version) => ({
+      version, snapshot: finalSnapshot("snap-mem"), persist,
+    }));
+    vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue({
+      id: "snap-old", navigator_draft_id: "draft-1", after_event_id: null, pruned_tree: { championIds: [] },
+      scenarios: [], compute_meta: null, createdAt: "x", updatedAt: "x",
+    });
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+    const { socket, handlers } = buildFakeSocket({ userId: "user-1" });
+    const { io } = installHandlers({ socket });
+    // Distinct session so module state from other tests cannot leak in.
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue({ id: "sess-mem", user_id: "user-1" });
+    await handlers.get("navigatorPick")({ sessionId: "sess-mem", draftId: "draft-1", championIds: ["Ahri"], firstSlot: 6 });
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(
+      io.emit.mock.calls.filter(([n, p]) => n === "navigatorDraftUpdate" && p.snapshot === null),
+    ).toEqual([]);
+
+    await handlers.get("navigatorSnapshotRequest")({ sessionId: "sess-mem", draftId: "draft-1" });
+    const [, payload] = socket.emit.mock.calls.find(([e]) => e === "navigatorDraftUpdate");
+    expect(payload.snapshot.id).toBe("snap-mem");
+    expect(payload.snapshot.tree).toBe(tree);
+
+    await handlers.get("navigatorJoin")({ sessionId: "sess-mem" });
+    const [, joined] = socket.emit.mock.calls.find(([e]) => e === "navigatorJoinResponse");
+    expect(joined.snapshot.id).toBe("snap-mem");
+  });
+});

@@ -1,4 +1,5 @@
 const path = require("path");
+const crypto = require("crypto");
 const fs = require("fs");
 
 const NavigatorSnapshot = require("../models/NavigatorSnapshot");
@@ -262,15 +263,21 @@ function shapeSnapshot(navigatorDraftId, lastEventId, response) {
 }
 
 // Persists a shaped snapshot via the NavigatorSnapshot model and merges the
-// row's id/createdAt/updatedAt into the returned wire shape.
+// row's id/createdAt/updatedAt into the returned wire shape. A shaped snapshot
+// that already carries an id and createdAt (see `prepareFinalSnapshot`) keeps
+// them: the row is written with that id and createdAt, so a client that got
+// the snapshot by broadcast before the insert holds the same identity.
 async function persistSnapshot(shaped) {
-  const row = await NavigatorSnapshot.create({
+  const attrs = {
     navigator_draft_id: shaped.navigator_draft_id,
     after_event_id: shaped.after_event_id,
     pruned_tree: shaped.tree,
     scenarios: shaped.scenarios,
     compute_meta: shaped.meta,
-  });
+  };
+  if (shaped.id) attrs.id = shaped.id;
+  if (shaped.createdAt) attrs.createdAt = shaped.createdAt;
+  const row = await NavigatorSnapshot.create(attrs);
   return {
     ...shaped,
     source: "persisted",
@@ -280,10 +287,16 @@ async function persistSnapshot(shaped) {
   };
 }
 
-// Composition kept for existing callers (computeForDraft). T10's partial-emit
-// path will use shapeSnapshot directly without persisting.
-async function storeSnapshot(navigatorDraft, lastEventId, response) {
-  return persistSnapshot(shapeSnapshot(navigatorDraft.id, lastEventId, response));
+// The final snapshot's wire shape with its row identity assigned up front, so
+// it can be broadcast before the (slow, ~0.4 s for a large tree) JSONB insert.
+function prepareFinalSnapshot(navigatorDraftId, lastEventId, response) {
+  const now = new Date();
+  return {
+    ...shapeSnapshot(navigatorDraftId, lastEventId, response),
+    id: crypto.randomUUID(),
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 function assertProtocolMajor(version) {
@@ -418,13 +431,15 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
   // Snapshot policy (spec § Node ↔ Rust Boundary "Timeout partial snapshot
   // persistence" + "No snapshot writes for cancelled jobs"):
   //   meta.cancelled === true  → swallow (no broadcast, no persist)
-  //   otherwise                → broadcast + persist (including timeout-with-partial)
+  //   otherwise                → broadcast, then persist (including timeout-with-partial)
   if (response.meta && response.meta.cancelled === true) {
     return { version, snapshot: null, partial: response };
   }
 
-  const snapshot = await storeSnapshot(navigatorDraft, lastEventId, response);
-  return { version, snapshot };
+  // The caller broadcasts `snapshot` first and then calls `persist()` (design:
+  // the room must not wait on the DB). `persist` rejects if the insert fails.
+  const snapshot = prepareFinalSnapshot(navigatorDraft.id, lastEventId, response);
+  return { version, snapshot, persist: () => persistSnapshot(snapshot) };
 }
 
 function getEngineStatus() {
@@ -444,6 +459,7 @@ module.exports = {
   shutdownEngine,
   shapeSnapshot,
   persistSnapshot,
+  prepareFinalSnapshot,
   getLastEventId,
   resolveEngineOptions,
   formatPositionsSourceLine,

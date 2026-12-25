@@ -47,6 +47,7 @@ import {
     eventListChanged,
     heartbeatMatchesState,
     isFailedComputeUpdate,
+    joinKeepsHeldSnapshot,
     partialMatchesState,
     shouldCacheSnapshot,
     type LiveHeartbeat
@@ -55,6 +56,13 @@ import {
     NavigatorTreeNodeSchema,
     NavigatorWeightedAssignmentSchema
 } from "../utils/navigatorTreeSchema";
+import {
+    CompressedPayloadSchema,
+    NAVIGATOR_COMPRESSION,
+    createOrderedInbox,
+    inflateToText,
+    supportsNavigatorCompression
+} from "../utils/navigatorTransport";
 import { Socket } from "socket.io-client";
 
 const NavigatorDraftDataSchema = z.object({
@@ -119,6 +127,19 @@ const NavigatorScenarioSchema: z.ZodType<NavigatorScenario> = z.object({
     indicators: z.array(z.string())
 });
 
+const NavigatorSnapshotMetaSchema = z
+    .object({
+        nodesEvaluated: z.number(),
+        computeTimeMs: z.number(),
+        pruningRate: z.number(),
+        depthReached: z.number(),
+        transpositionsFound: z.number(),
+        inProgress: z.boolean().optional(),
+        depthInProgress: z.number().optional(),
+        budgetHit: z.boolean().optional()
+    })
+    .nullable();
+
 const NavigatorSnapshotDataSchema = z.object({
     source: z.enum(["persisted", "cache", "partial"]),
     id: z.string().nullable(),
@@ -126,19 +147,23 @@ const NavigatorSnapshotDataSchema = z.object({
     after_event_id: z.string().nullable(),
     tree: NavigatorTreeNodeSchema,
     scenarios: z.array(NavigatorScenarioSchema),
-    meta: z
-        .object({
-            nodesEvaluated: z.number(),
-            computeTimeMs: z.number(),
-            pruningRate: z.number(),
-            depthReached: z.number(),
-            transpositionsFound: z.number(),
-            inProgress: z.boolean().optional(),
-            depthInProgress: z.number().optional(),
-            budgetHit: z.boolean().optional()
-        })
-        .nullable(),
-    createdAt: z.string().nullable()
+    meta: NavigatorSnapshotMetaSchema,
+    createdAt: z.string().nullable(),
+    content_hash: z.string().optional()
+});
+
+// The final-snapshot marker (backend navigatorTransport): everything of the
+// final except the tree + scenarios the client holds from the last partial.
+const NavigatorSnapshotFinalSchema = z.object({
+    snapshot: z.object({
+        source: z.literal("persisted"),
+        id: z.string().nullable(),
+        navigator_draft_id: z.string(),
+        after_event_id: z.string().nullable(),
+        meta: NavigatorSnapshotMetaSchema,
+        createdAt: z.string().nullable(),
+        content_hash: z.string()
+    })
 });
 
 const NavigatorCompletedGameSchema = z.object({
@@ -343,7 +368,12 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         }
 
         setPendingJoin(sessionId);
-        sock.emit("navigatorJoin", { sessionId });
+        sock.emit(
+            "navigatorJoin",
+            supportsNavigatorCompression()
+                ? { sessionId, compression: NAVIGATOR_COMPRESSION }
+                : { sessionId }
+        );
     };
 
     const leaveSession = () => {
@@ -377,8 +407,39 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             return;
         }
 
-        const confirmedTurns = eventsToConfirmedTurns(response.events ?? []);
-        const draftState = draftEventsToState(response.events ?? []);
+        const session = response.session;
+        const events = response.events ?? [];
+        const latestEventId = events.length > 0 ? events[events.length - 1].id : null;
+        const prev = untrack(navigatorContext);
+        // The server joins the room before reading, so this client may already
+        // hold the same or a newer snapshot for this state from a broadcast.
+        const keepHeld = joinKeepsHeldSnapshot({
+            held: prev.snapshot,
+            heldDraftId: prev.draft?.id ?? null,
+            joinDraftId: response.draft?.id ?? null,
+            joinLatestEventId: latestEventId,
+            joinSnapshot: response.snapshot ?? null
+        });
+        if (keepHeld) {
+            batch(() => {
+                setNavigatorContext({
+                    session,
+                    draft: response.draft ?? null,
+                    events,
+                    snapshot: prev.snapshot,
+                    completedGames: response.completedGames ?? [],
+                    connected: true,
+                    error: null
+                });
+                setLastEventIdSeen(latestEventId);
+                setCurrentSessionId(session.id);
+            });
+            setPendingJoin(null);
+            return;
+        }
+
+        const confirmedTurns = eventsToConfirmedTurns(events);
+        const draftState = draftEventsToState(events);
         const scenarios = response.snapshot
             ? remapScenariosSpine(
                   includeConfirmedDraftStateForScenarios(
@@ -391,9 +452,7 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         const joinSynthetic = response.snapshot
             ? synthesizeFullTree(response.snapshot.tree, confirmedTurns)
             : null;
-        const session = response.session;
         const snapshot = response.snapshot;
-        const events = response.events ?? [];
         batch(() => {
             setNavigatorContext({
                 session,
@@ -405,17 +464,13 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
                 error: null
             });
             setSyntheticTreeSignal(joinSynthetic);
-            setLastEventIdSeen(events.length > 0 ? events[events.length - 1].id : null);
+            setLastEventIdSeen(latestEventId);
             setCurrentSessionId(session.id);
         });
-        if (
-            response.snapshot &&
-            response.session &&
-            shouldCacheSnapshot(response.snapshot.source)
-        ) {
+        if (response.snapshot && shouldCacheSnapshot(response.snapshot.source)) {
             writeCacheEntry(
-                response.session.config_version,
-                response.events ?? [],
+                session.config_version,
+                events,
                 response.snapshot.tree,
                 scenarios,
                 joinSynthetic
@@ -424,6 +479,16 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         setPendingJoin(null);
     };
 
+    // The last partial's engine tree and RAW scenarios (before the spine remap
+    // the stored snapshot gets), kept so a final marker can be applied as the
+    // exact full final it stands for.
+    let lastPartialContent: {
+        contentHash: string;
+        afterEventId: string | null;
+        tree: NavigatorTreeNode;
+        scenarios: NavigatorScenario[];
+    } | null = null;
+
     const handleDraftUpdate = (rawData: unknown) => {
         const data = validateSocketEvent(
             "navigatorDraftUpdate",
@@ -431,7 +496,10 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             NavigatorDraftUpdateSchema
         );
         if (!data) return;
+        applyDraftUpdate(data);
+    };
 
+    const applyDraftUpdate = (data: z.infer<typeof NavigatorDraftUpdateSchema>) => {
         const activeSessionId = untrack(currentSessionId);
         const payloadSessionId = data.session?.id ?? data.draft?.session_id ?? null;
 
@@ -451,6 +519,14 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
                 (prev.events.length > 0 ? prev.events[prev.events.length - 1].id : null);
             if (!partialMatchesState(data.snapshot, latestEventIdForGate)) {
                 return;
+            }
+            if (data.snapshot.source === "partial" && data.snapshot.content_hash) {
+                lastPartialContent = {
+                    contentHash: data.snapshot.content_hash,
+                    afterEventId: data.snapshot.after_event_id,
+                    tree: data.snapshot.tree,
+                    scenarios: data.snapshot.scenarios
+                };
             }
         }
 
@@ -795,6 +871,83 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         setSelectedScenarioIndex(newIdx >= 0 ? newIdx : null);
     }
 
+    // A final identical to the partial this client holds arrives as a marker
+    // (no tree). It is applied as the full final it stands for: the held
+    // partial's engine tree and raw scenarios plus the marker's identity and
+    // meta go through the normal update path, so the result is exactly what
+    // a full final produces (a promote-in-place shortcut was measurably NOT
+    // equal on recorded computes: the reconcile merge is not idempotent).
+    // A client that does not hold that partial (joined or reconnected after
+    // it, or holds a different tree) asks the server for the full snapshot.
+    const handleSnapshotFinal: typeof handleDraftUpdate = (rawData) => {
+        const marker = validateSocketEvent(
+            "navigatorSnapshotFinal",
+            rawData,
+            NavigatorSnapshotFinalSchema
+        )?.snapshot;
+        if (!marker) return;
+        const prev = untrack(navigatorContext);
+        if (!prev.draft || prev.draft.id !== marker.navigator_draft_id) return;
+
+        const held = prev.snapshot;
+        const content = lastPartialContent;
+        if (
+            !held ||
+            !content ||
+            held.source !== "partial" ||
+            held.after_event_id !== marker.after_event_id ||
+            held.content_hash !== marker.content_hash ||
+            content.contentHash !== marker.content_hash ||
+            content.afterEventId !== marker.after_event_id
+        ) {
+            const sock = untrack(currentSocket);
+            const sessionId = untrack(currentSessionId);
+            if (sock && sessionId) {
+                sock.emit("navigatorSnapshotRequest", {
+                    sessionId,
+                    draftId: prev.draft.id
+                });
+            }
+            return;
+        }
+
+        applyDraftUpdate({
+            draft: prev.draft,
+            events: [...prev.events],
+            snapshot: {
+                source: marker.source,
+                id: marker.id,
+                navigator_draft_id: marker.navigator_draft_id,
+                after_event_id: marker.after_event_id,
+                tree: content.tree,
+                scenarios: content.scenarios,
+                meta: marker.meta,
+                createdAt: marker.createdAt,
+                content_hash: marker.content_hash
+            }
+        });
+    };
+
+    // Socket messages are delivered in arrival order; a compressed one waits
+    // for its inflate and holds back whatever arrived after it.
+    const inbox = createOrderedInbox((error) =>
+        console.error("[nav] inbound navigator message failed:", error)
+    );
+    type RawHandler = typeof handleDraftUpdate;
+    const inOrder =
+        (handle: RawHandler): RawHandler =>
+        (rawData) =>
+            inbox.deliver(() => handle(rawData));
+    const inflatedInOrder =
+        (event: string, handle: RawHandler): RawHandler =>
+        (rawData) => {
+            const payload = validateSocketEvent(event, rawData, CompressedPayloadSchema);
+            if (!payload) return;
+            inbox.deliverAfter(inflateToText(payload), (text) =>
+                handle(JSON.parse(text))
+            );
+        };
+
     const handleError = (rawData: unknown) => {
         const data = validateSocketEvent("navigatorError", rawData, NavigatorErrorSchema);
         if (!data) return;
@@ -843,10 +996,19 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             return;
         }
 
-        sock.on("navigatorJoinResponse", handleJoinResponse);
-        sock.on("navigatorDraftUpdate", handleDraftUpdate);
+        sock.on("navigatorJoinResponse", inOrder(handleJoinResponse));
+        sock.on(
+            "navigatorJoinResponseZ",
+            inflatedInOrder("navigatorJoinResponseZ", handleJoinResponse)
+        );
+        sock.on("navigatorDraftUpdate", inOrder(handleDraftUpdate));
+        sock.on(
+            "navigatorDraftUpdateZ",
+            inflatedInOrder("navigatorDraftUpdateZ", handleDraftUpdate)
+        );
+        sock.on("navigatorSnapshotFinal", inOrder(handleSnapshotFinal));
         sock.on("navigatorError", handleError);
-        sock.on("navigatorEngineHeartbeat", handleEngineHeartbeat);
+        sock.on("navigatorEngineHeartbeat", inOrder(handleEngineHeartbeat));
 
         socketWithListeners = sock;
 
@@ -856,7 +1018,10 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             }
 
             sock.off("navigatorJoinResponse");
+            sock.off("navigatorJoinResponseZ");
             sock.off("navigatorDraftUpdate");
+            sock.off("navigatorDraftUpdateZ");
+            sock.off("navigatorSnapshotFinal");
             sock.off("navigatorError");
             sock.off("navigatorEngineHeartbeat");
         });
