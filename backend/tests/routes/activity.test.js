@@ -114,3 +114,25 @@ describe("GET /api/activity/recent", () => {
     expect(live.origin).toBe("live");
   });
 });
+
+describe("GET /api/activity/recent canvas query", () => {
+  // Sequelize's default for limit + a required include is to limit the
+  // parents in a subquery with a correlated UserCanvases probe, which made
+  // Postgres walk every canvas in the database. The flat join is only safe
+  // because the include is pinned to a single user (UserCanvases' PK is
+  // user_id + canvas_id, so each canvas joins one row and LIMIT counts
+  // canvases). Both halves are asserted so neither can drift alone.
+  it("joins flat and pins the membership include to the requesting user", async () => {
+    await request(buildApp()).get("/api/activity/recent?resource_type=canvas");
+
+    expect(Canvas.findAll).toHaveBeenCalledTimes(1);
+    const [options] = Canvas.findAll.mock.calls[0];
+    expect(options.subQuery).toBe(false);
+    expect(options.limit).toBe(50);
+    expect(options.include).toHaveLength(1);
+    expect(options.include[0]).toMatchObject({
+      where: { id: "u1" },
+      required: true,
+    });
+  });
+});

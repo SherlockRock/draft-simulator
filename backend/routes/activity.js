@@ -75,6 +75,14 @@ router.get("/recent", async (req, res) => {
             ],
             order: getSortOrder(sort, "Canvas"),
             limit: fetchLimit,
+            // One flat join instead of Sequelize's default "limit the parents
+            // in a subquery". The default puts a correlated UserCanvases probe
+            // inside a subquery over Canvases, so Postgres walked every canvas
+            // in the database to find this user's 50. Flat is safe here
+            // because the include is pinned to one user and UserCanvases' PK
+            // is (user_id, canvas_id): each canvas joins at most one row, so
+            // LIMIT counts canvases, not join rows.
+            subQuery: false,
             attributes: [
               "id",
               "name",
