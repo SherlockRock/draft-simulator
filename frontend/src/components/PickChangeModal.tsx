@@ -491,6 +491,8 @@ export const PickChangeModal: Component<PickChangeModalProps> = (props) => {
                                                     >
                                                         <img
                                                             src={champion.img}
+                                                            loading="lazy"
+                                                            decoding="async"
                                                             alt={champion.name}
                                                             class={`h-full w-full rounded ${isUnavailable() ? "opacity-40" : ""}`}
                                                         />

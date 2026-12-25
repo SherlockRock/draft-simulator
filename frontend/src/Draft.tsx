@@ -35,6 +35,7 @@ import {
 import type { Draft as DraftType } from "./utils/schemas";
 import { CanvasDraftUpdateSchema, DraftSchema } from "./utils/schemas";
 import BlankSquare from "/src/assets/BlankSquare.webp";
+import { tileFetchPriority } from "./utils/championTilePriority";
 import { SelectTheme } from "./utils/selectTheme";
 import { useMultiFilterableItems } from "./hooks/useFilterableItems";
 
@@ -352,6 +353,7 @@ function Draft(props: props) {
         champId: string;
         champName: string;
         img: string;
+        priority: "high" | "low";
         class?: string;
         className?: string;
         onClick: () => void;
@@ -360,6 +362,8 @@ function Draft(props: props) {
             <img
                 class={tileProps.class ?? tileProps.className}
                 src={tileProps.img}
+                fetchpriority={tileProps.priority}
+                decoding="async"
                 onClick={tileProps.onClick}
                 draggable="false"
                 title={championTileTitle(tileProps.champName, tileProps.champId)}
@@ -571,7 +575,7 @@ function Draft(props: props) {
                                             >
                                                 {/* Table Search Results */}
                                                 <For each={filteredChampions()}>
-                                                    {({ item: champ }) => (
+                                                    {({ item: champ }, index) => (
                                                         <>
                                                             <DraggableWrapper
                                                                 name={`unpicked-${champ.id}`}
@@ -580,6 +584,9 @@ function Draft(props: props) {
                                                                     champId={champ.id}
                                                                     champName={champ.name}
                                                                     img={champ.img}
+                                                                    priority={tileFetchPriority(
+                                                                        index()
+                                                                    )}
                                                                     class={tableClass(
                                                                         champ.id
                                                                     )}
