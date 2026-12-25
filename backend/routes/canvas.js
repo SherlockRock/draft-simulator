@@ -38,6 +38,7 @@ const {
   CanvasItemDeleteError,
   destroyUnreferencedDrafts,
   removeDraftFromCanvas,
+  removeDraftsFromCanvas,
   removeGroupFromCanvas,
   removeAnnotationFromCanvas,
   removePoolFromCanvas,
@@ -2305,12 +2306,8 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
   }
 });
 
-// Update group (name, position, size)
-// Delete a toolbar selection in one request: the single-item deletes in order
-// (groups as given, deepest first from the client, then cards, notes and
-// pools), each with its own transaction as on its single route, then ONE
-// snapshot and canvasUpdate. Per-item canvasUpdates used to briefly restore
-// items the client had already removed. Partial success is reported per item.
+// Delete groups in client order, then cards, notes and pools. Report failures
+// per item, with one snapshot and broadcast for the whole selection.
 const BULK_DELETE_MAX_ITEMS = 500;
 const BULK_DELETE_KINDS = ["groups", "drafts", "annotations", "pools"];
 
@@ -2345,47 +2342,47 @@ router.post("/:canvasId/bulk-delete", protect, async (req, res) => {
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
     const keepDrafts = body.keepContents === true;
-    const steps = [
-      ...lists.groups.map((groupId) => ({
-        kind: "group",
-        id: groupId,
-        run: () => removeGroupFromCanvas({ canvasId, groupId, keepDrafts }),
-      })),
-      ...lists.drafts.map((draftId) => ({
-        kind: "draft",
-        id: draftId,
-        run: () => removeDraftFromCanvas({ canvasId, draftId }),
-      })),
-      ...lists.annotations.map((annotationId) => ({
-        kind: "annotation",
-        id: annotationId,
-        run: () => removeAnnotationFromCanvas({ canvasId, annotationId }),
-      })),
-      ...lists.pools.map((placementId) => ({
-        kind: "pool",
-        id: placementId,
-        run: () => removePoolFromCanvas({ canvasId, placementId }),
-      })),
-    ];
-
-    let deleted = 0;
     const failed = [];
-    for (const step of steps) {
+    async function attempt(kind, id, run) {
       try {
-        await step.run();
-        deleted += 1;
+        await run();
       } catch (error) {
         if (!(error instanceof CanvasItemDeleteError)) {
-          console.error(`Bulk delete: failed to remove ${step.kind}:`, error);
+          console.error(`Bulk delete: failed to remove ${kind}:`, error);
         }
         failed.push({
-          kind: step.kind,
-          id: step.id,
+          kind,
+          id,
           status: error instanceof CanvasItemDeleteError ? error.status : 500,
         });
       }
     }
 
+    for (const groupId of lists.groups) {
+      await attempt("group", groupId, () =>
+        removeGroupFromCanvas({ canvasId, groupId, keepDrafts }),
+      );
+    }
+    if (lists.drafts.length > 1) {
+      failed.push(...(await removeDraftsFromCanvas(canvasId, lists.drafts)));
+    } else if (lists.drafts.length) {
+      const [draftId] = lists.drafts;
+      await attempt("draft", draftId, () =>
+        removeDraftFromCanvas({ canvasId, draftId }),
+      );
+    }
+    for (const annotationId of lists.annotations) {
+      await attempt("annotation", annotationId, () =>
+        removeAnnotationFromCanvas({ canvasId, annotationId }),
+      );
+    }
+    for (const placementId of lists.pools) {
+      await attempt("pool", placementId, () =>
+        removePoolFromCanvas({ canvasId, placementId }),
+      );
+    }
+
+    const deleted = total - failed.length;
     if (deleted > 0) await touchCanvasTimestamp(canvasId);
     const snapshot = deleted > 0 ? await buildCanvasSnapshot(canvasId) : null;
 

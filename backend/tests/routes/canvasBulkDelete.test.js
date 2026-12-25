@@ -234,6 +234,98 @@ describe("POST /:canvasId/bulk-delete", () => {
     expect(canvasUpdates()).toHaveLength(1);
   });
 
+  it("batches eligible cards and prunes only their endpoints in the same transaction", async () => {
+    const tx = {};
+    vi.spyOn(Canvas.sequelize, "transaction").mockImplementation((run) => run(tx));
+    CanvasDraft.findAll
+      .mockResolvedValueOnce([
+        mockCanvasDraft("a", null),
+        mockCanvasDraft("b", "custom"),
+        mockCanvasDraft("c", "series"),
+      ])
+      .mockResolvedValueOnce([mockCanvasDraft("b", null)]); // shared on another canvas
+    CanvasGroup.findAll.mockResolvedValueOnce([{ id: "series" }]);
+    const a = { draft_id: "a" };
+    const b = { draft_id: "b" };
+    const c = { draft_id: "c", anchor_type: "top" };
+    const note = { annotation_id: "n" };
+    CanvasConnection.findAll.mockResolvedValueOnce([
+      { id: "gone", source_draft_ids: [a, b], target_draft_ids: [c] },
+      { id: "trim", source_draft_ids: [a, c], target_draft_ids: [note, b] },
+      { id: "keep", source_draft_ids: [note], target_draft_ids: [c] },
+    ]);
+    const write = vi.spyOn(CanvasConnection, "bulkCreate").mockResolvedValue([]);
+    const res = await request(buildApp())
+      .post("/api/canvas/c-1/bulk-delete")
+      .send({ drafts: ["a", "missing", "b", "c", "a"] });
+
+    expect(res.body).toEqual({
+      success: false,
+      deleted: 2,
+      failed: [
+        { kind: "draft", id: "missing", status: 404 },
+        { kind: "draft", id: "c", status: 403 },
+      ],
+    });
+    expect(CanvasConnection.destroy).toHaveBeenCalledWith({
+      where: { canvas_id: "c-1", id: ["gone"] },
+      transaction: tx,
+    });
+    expect(write).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        id: "trim", source_draft_ids: [c], target_draft_ids: [note],
+      })],
+      expect.objectContaining({ transaction: tx }),
+    );
+    expect(CanvasDraft.destroy).toHaveBeenCalledWith({
+      where: { canvas_id: "c-1", draft_id: ["a", "b"] },
+      transaction: tx,
+    });
+    expect(Draft.destroy).toHaveBeenCalledWith({
+      where: { id: ["a"], versus_draft_id: null },
+      transaction: tx,
+    });
+    expect(canvasUpdates()).toHaveLength(1);
+  });
+
+  it("isolates a database constraint failure and commits the other card", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(Canvas.sequelize, "transaction").mockImplementation((run) => run({}));
+    const bad = { original: { code: "23503" } };
+    CanvasDraft.findAll
+      .mockResolvedValueOnce([mockCanvasDraft("a"), mockCanvasDraft("b")])
+      .mockResolvedValueOnce([mockCanvasDraft("a")])
+      .mockResolvedValueOnce([mockCanvasDraft("b")]);
+    CanvasDraft.destroy.mockRejectedValueOnce(bad).mockRejectedValueOnce(bad);
+    const res = await request(buildApp())
+      .post("/api/canvas/c-1/bulk-delete")
+      .send({ drafts: ["a", "b"] });
+
+    expect(res.body).toEqual({
+      success: false,
+      deleted: 1,
+      failed: [{ kind: "draft", id: "a", status: 500 }],
+    });
+    expect(canvasUpdates()).toHaveLength(1);
+  });
+
+  it("never retries an ambiguous connection failure or broadcasts a success", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const transaction = vi.spyOn(Canvas.sequelize, "transaction")
+      .mockRejectedValue(new Error("connection lost"));
+    const res = await request(buildApp())
+      .post("/api/canvas/c-1/bulk-delete")
+      .send({ drafts: ["a", "b"] });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(res.body).toEqual({
+      success: false,
+      deleted: 0,
+      failed: ["a", "b"].map((id) => ({ kind: "draft", id, status: 500 })),
+    });
+    expect(canvasUpdates()).toHaveLength(0);
+  });
+
   it("broadcasts nothing when nothing was deleted", async () => {
     vi.spyOn(CanvasAnnotation, "findOne").mockResolvedValue(null);
 
