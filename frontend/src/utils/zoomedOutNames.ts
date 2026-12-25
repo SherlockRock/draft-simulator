@@ -20,7 +20,8 @@
  * Same rule as the card: constant on screen until the band is full, then it
  * shrinks with the box. Nothing is ever drawn outside the box.
  *
- * The text sizing is pure CSS on `--cz` (the quantised zoom) and the tuning
+ * The text sizing is pure CSS on `--cz` (the quantised zoom, on the
+ * ZOOMED_OUT_CZ_CLASS elements only) and the tuning
  * variables, written once on the world layer — see `zoomedOutCssZoom`.
  */
 
@@ -86,6 +87,22 @@ export const cardModeFor = (lodOn: boolean): ZoomedOutCardMode => (lodOn ? "name
  * below what reads as a jump.
  */
 const CZ_STEP = Math.log(1.04);
+
+/**
+ * Every element whose own style reads `var(--cz)` carries this class, and
+ * `--cz` is set on the class rather than on the world layer.
+ *
+ * A custom property inherits, so writing it on `.canvas-world` restyled every
+ * descendant (~550 per Card) on each quantised zoom step below 1, though only
+ * three elements read it. A rule on a class is invalidated for that class
+ * alone. A new reader must add the class or it will size against the
+ * fallback, 1 (the guard is in zoomedOutCz.test.tsx).
+ */
+export const ZOOMED_OUT_CZ_CLASS = "zo-cz";
+
+/** The stylesheet text Canvas.tsx renders for the current `--cz`. */
+export const zoomedOutCzRule = (cz: number): string =>
+    `.${ZOOMED_OUT_CZ_CLASS}{--cz:${cz}}`;
 export const zoomedOutCssZoom = (zoom: number): number => {
     if (!Number.isFinite(zoom) || zoom <= 0) return 1;
     if (zoom >= 1) return 1;
