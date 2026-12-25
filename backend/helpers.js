@@ -55,14 +55,6 @@ async function generateUniqueCanvasDraftName(
   const { CanvasDraft } = require("./models/Canvas");
   const Draft = require("./models/Draft");
 
-  const MAX_NAME_LENGTH = 250; // Leave room for number suffix
-  let trimmedBaseName = baseName;
-
-  // Trim base name if too long
-  if (baseName.length > MAX_NAME_LENGTH) {
-    trimmedBaseName = baseName.substring(0, MAX_NAME_LENGTH);
-  }
-
   const canvasDrafts = await CanvasDraft.findAll({
     where: { canvas_id: canvasId },
     include: [
@@ -81,6 +73,18 @@ async function generateUniqueCanvasDraftName(
       .filter((cd) => cd.Draft.id !== excludeDraftId && cd.Draft.type === 'canvas')
       .map((cd) => cd.Draft.name)
   );
+
+  return uniqueDraftNameInSet(baseName, existingNames);
+}
+
+function uniqueDraftNameInSet(baseName, existingNames) {
+  const MAX_NAME_LENGTH = 250; // Leave room for number suffix
+  let trimmedBaseName = baseName;
+
+  // Trim base name if too long
+  if (baseName.length > MAX_NAME_LENGTH) {
+    trimmedBaseName = baseName.substring(0, MAX_NAME_LENGTH);
+  }
 
   // If base name is unique, return it
   if (!existingNames.has(trimmedBaseName)) {
@@ -163,5 +167,6 @@ module.exports = {
   decrypt,
   draftHasSharedWithUser,
   generateUniqueCanvasDraftName,
+  uniqueDraftNameInSet,
   generateUniqueCanvasGroupName,
 };

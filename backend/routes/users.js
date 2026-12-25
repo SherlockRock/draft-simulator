@@ -1,4 +1,5 @@
 const express = require("express");
+const { randomUUID } = require("node:crypto");
 const { sanitizeLanes } = require("@draft-sim/shared-types");
 const router = express.Router();
 const championData = require("../../frontend/src/data/champions.json");
@@ -31,6 +32,7 @@ const {
 } = require("../middleware/canvasMutationErrors");
 const {
   generateUniqueCanvasDraftName,
+  uniqueDraftNameInSet,
   generateUniqueCanvasGroupName,
 } = require("../helpers");
 const { planCanvasGroupImport } = require("../services/canvasGroupImport");
@@ -1180,109 +1182,94 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
     };
     const warnings = [];
 
-    for (let i = 0; i < drafts.length; i += 1) {
-      const importedDraft = drafts[i];
-      const existingCanvasDraft = await findCanvasDraftByName(
-        canvasId,
-        importedDraft.name,
+    // Overwrites must see earlier writes in this file (including pick
+    // revisions). Skip and rename only need the names, in input order.
+    const batch = drafts.length > 1 && dedupeStrategy !== "overwrite";
+    const names = new Set();
+    if (batch) {
+      const rows = await CanvasDraft.findAll({
+        where: { canvas_id: canvasId },
+        attributes: [],
+        include: [{ model: Draft, attributes: ["name"], where: { type: "canvas" } }],
+        raw: true,
+        nest: true,
         transaction,
-      );
-      const positionX = importedDraft.positionX ?? basePositionX + i * 40;
-      const positionY = importedDraft.positionY ?? basePositionY + i * 40;
-
-      if (!existingCanvasDraft) {
-        const newDraft = await Draft.create(
+      });
+      for (const row of rows) names.add(row.Draft.name);
+    }
+    const newDrafts = [];
+    const cards = [];
+    for (const [i, importedDraft] of drafts.entries()) {
+      let name = importedDraft.name;
+      const existingCanvasDraft = batch
+        ? null
+        : await findCanvasDraftByName(canvasId, name, transaction);
+      if (existingCanvasDraft && dedupeStrategy === "overwrite") {
+        await existingCanvasDraft.Draft.update(
           {
-            owner_id: req.user.id,
-            name: importedDraft.name,
-            public: false,
             picks: importedDraft.picks,
             lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
             lanesEdited: false,
-            type: "canvas",
-            firstPick: importedDraft.firstPick || "blue",
-            blueSideTeam: importedDraft.blueSideTeam || 1,
+            picksVersion: sequelize.literal('"picksVersion" + 1'),
+            lastPickMutationId: null,
+            firstPick:
+              importedDraft.firstPick || existingCanvasDraft.Draft.firstPick,
+            blueSideTeam:
+              importedDraft.blueSideTeam ||
+              existingCanvasDraft.Draft.blueSideTeam,
           },
           { transaction },
         );
 
-        await CanvasDraft.create(
-          {
-            canvas_id: canvasId,
-            draft_id: newDraft.id,
-            positionX,
-            positionY,
-            team1Name: importedDraft.team1Name ?? null,
-            team2Name: importedDraft.team2Name ?? null,
-            source_type: "canvas",
-          },
-          { transaction },
-        );
-
-        summary.draftsCreated += 1;
+        summary.draftsUpdated += 1;
         continue;
       }
-
-      if (dedupeStrategy === "skip") {
-        summary.draftsSkipped += 1;
-        continue;
+      if (existingCanvasDraft || names.has(name)) {
+        if (dedupeStrategy === "skip") {
+          summary.draftsSkipped += 1;
+          continue;
+        }
+        name = batch
+          ? uniqueDraftNameInSet(name, names)
+          : await generateUniqueCanvasDraftName(name, canvasId, null, transaction);
       }
+      if (batch) names.add(name);
 
-      if (dedupeStrategy === "rename") {
-        const renamedDraft = await Draft.create(
-          {
-            owner_id: req.user.id,
-            name: await generateUniqueCanvasDraftName(
-              importedDraft.name,
-              canvasId,
-              null,
-              transaction,
-            ),
-            public: false,
-            picks: importedDraft.picks,
-            lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
-            lanesEdited: false,
-            type: "canvas",
-            firstPick: importedDraft.firstPick || "blue",
-            blueSideTeam: importedDraft.blueSideTeam || 1,
-          },
-          { transaction },
-        );
-
-        await CanvasDraft.create(
-          {
-            canvas_id: canvasId,
-            draft_id: renamedDraft.id,
-            positionX,
-            positionY,
-            team1Name: importedDraft.team1Name ?? null,
-            team2Name: importedDraft.team2Name ?? null,
-            source_type: "canvas",
-          },
-          { transaction },
-        );
-
-        summary.draftsCreated += 1;
-        continue;
+      // Pair rows explicitly, independent of INSERT RETURNING order.
+      const draft = {
+        id: randomUUID(),
+        owner_id: req.user.id,
+        name,
+        public: false,
+        picks: importedDraft.picks,
+        lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
+        lanesEdited: false,
+        type: "canvas",
+        firstPick: importedDraft.firstPick || "blue",
+        blueSideTeam: importedDraft.blueSideTeam || 1,
+      };
+      const card = {
+        canvas_id: canvasId,
+        draft_id: draft.id,
+        positionX: importedDraft.positionX ?? basePositionX + i * 40,
+        positionY: importedDraft.positionY ?? basePositionY + i * 40,
+        team1Name: importedDraft.team1Name ?? null,
+        team2Name: importedDraft.team2Name ?? null,
+        source_type: "canvas",
+      };
+      if (batch) {
+        newDrafts.push(draft);
+        cards.push(card);
+      } else {
+        await Draft.create(draft, { transaction });
+        await CanvasDraft.create(card, { transaction });
       }
-
-      await existingCanvasDraft.Draft.update(
-        {
-          picks: importedDraft.picks,
-          lanes: sanitizeLanes(importedDraft.lanes, importedDraft.picks),
-          lanesEdited: false,
-          picksVersion: sequelize.literal('"picksVersion" + 1'),
-          lastPickMutationId: null,
-          firstPick:
-            importedDraft.firstPick || existingCanvasDraft.Draft.firstPick,
-          blueSideTeam:
-            importedDraft.blueSideTeam ||
-            existingCanvasDraft.Draft.blueSideTeam,
-        },
-        { transaction },
-      );
-
-      summary.draftsUpdated += 1;
+      summary.draftsCreated += 1;
+    }
+    if (newDrafts.length) {
+      const options = { transaction, validate: true, returning: false };
+      await Draft.bulkCreate(newDrafts, options);
+      await CanvasDraft.bulkCreate(cards, options);
     }
 
     for (let i = 0; i < versusSeries.length; i += 1) {
@@ -1540,7 +1527,15 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
       warnings,
     });
   } catch (error) {
-    if (transaction && !transaction.finished) await transaction.rollback();
+    if (transaction && !transaction.finished) {
+      // A lost database connection can also reject ROLLBACK. Express 4
+      // still needs a response for the original failed import.
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Canvas JSON import rollback failed:", rollbackError.message);
+      }
+    }
     if (
       respondCanvasMutationError(res, error, {
         NOT_AUTHORIZED:
