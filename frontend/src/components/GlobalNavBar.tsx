@@ -3,12 +3,16 @@ import { useNavigate, useLocation } from "@solidjs/router";
 import { Pickaxe, LayoutDashboard, Swords, Compass } from "lucide-solid";
 import { useUser, getDisplayName } from "../userProvider";
 import { handleLogin, handleRevoke } from "../utils/actions";
+import { prefetchOnIntent } from "./lazyRoute";
+import { navigatorEntryRoutes, versusEntryRoutes } from "../routeComponents";
 
 const GlobalNavBar: Component = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const accessor = useUser();
     const [user, actions] = accessor();
+    const prefetchVersus = prefetchOnIntent(versusEntryRoutes);
+    const prefetchNavigator = prefetchOnIntent(navigatorEntryRoutes);
 
     const activeFlow = () => {
         const path = location.pathname;
@@ -80,6 +84,8 @@ const GlobalNavBar: Component = () => {
                     </button>
                     <button
                         onClick={() => navigate("/versus")}
+                        onPointerEnter={prefetchVersus}
+                        onFocus={prefetchVersus}
                         class={`flex items-center gap-2 rounded-md px-4 py-2 font-medium transition-colors ${
                             activeFlow() === "versus"
                                 ? "bg-darius-crimson text-white"
@@ -94,6 +100,8 @@ const GlobalNavBar: Component = () => {
                     </button>
                     <button
                         onClick={() => navigate("/navigator")}
+                        onPointerEnter={prefetchNavigator}
+                        onFocus={prefetchNavigator}
                         class={`flex items-center gap-2 rounded-md px-4 py-2 font-medium transition-colors ${
                             activeFlow() === "navigator"
                                 ? "bg-blue-500 text-white"
