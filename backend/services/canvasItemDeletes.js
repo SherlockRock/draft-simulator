@@ -1,4 +1,4 @@
-// Removing one item from a canvas: a Card, a Group (with or without its
+// Removing items from a canvas: a Card, a Group (with or without its
 // contents), a note or a pool. The single-item DELETE routes and the bulk
 // delete both call these. Access checks, the canvas timestamp, the snapshot and
 // the canvasUpdate broadcast stay with the caller, so a bulk delete sends one
@@ -133,6 +133,117 @@ async function removeDraftFromCanvas({ canvasId, draftId }) {
   } catch (error) {
     if (!draftTx.finished) await draftTx.rollback();
     throw error;
+  }
+}
+
+// unique_draft_canvas guarantees one placement per (draft, canvas). Lock
+// cards in the same order as group deletion before reading their membership.
+async function deleteCardBatch(canvasId, draftIds, transaction) {
+  const cards = await CanvasDraft.findAll({
+    where: { canvas_id: canvasId, draft_id: draftIds },
+    attributes: ["draft_id", "group_id"],
+    order: [["draft_id", "ASC"]],
+    lock: true,
+    transaction,
+    raw: true,
+  });
+  const groupIds = [...new Set(cards.map((card) => card.group_id).filter(Boolean))];
+  const series = groupIds.length
+    ? await CanvasGroup.findAll({
+        where: { id: groupIds, type: "series" },
+        attributes: ["id"],
+        transaction,
+        raw: true,
+      })
+    : [];
+  const protectedGroups = new Set(series.map((group) => group.id));
+  // Postgres accepts alternate casing, braces and optional UUID hyphens.
+  // Match those inputs to canonical database IDs but report the original ID.
+  const key = (id) => id.toLowerCase().replace(/[{}-]/g, "");
+  const byId = new Map(cards.map((card) => [key(card.draft_id), card]));
+  const removed = new Set();
+  const failed = [];
+  for (const id of draftIds) {
+    const card = byId.get(key(id));
+    if (!card || removed.has(card.draft_id)) {
+      failed.push({ kind: "draft", id, status: 404 });
+    } else if (protectedGroups.has(card.group_id)) {
+      failed.push({ kind: "draft", id, status: 403 });
+    } else {
+      removed.add(card.draft_id);
+    }
+  }
+  if (!removed.size) return failed;
+
+  const connections = await CanvasConnection.findAll({
+    where: { canvas_id: canvasId },
+    attributes: ["id", "canvas_id", "source_draft_ids", "target_draft_ids"],
+    order: [["id", "ASC"]],
+    transaction,
+    lock: true,
+    raw: true,
+  });
+  const drop = [];
+  const updates = [];
+  const keep = (endpoint) => !removed.has(endpoint.draft_id);
+  for (const conn of connections) {
+    const sources = conn.source_draft_ids.filter(keep);
+    const targets = conn.target_draft_ids.filter(keep);
+    if (!sources.length || !targets.length) {
+      drop.push(conn.id);
+    } else if (
+      sources.length !== conn.source_draft_ids.length ||
+      targets.length !== conn.target_draft_ids.length
+    ) {
+      updates.push({
+        ...conn,
+        source_draft_ids: sources,
+        target_draft_ids: targets,
+        updatedAt: new Date(),
+      });
+    }
+  }
+  if (drop.length) {
+    await CanvasConnection.destroy({
+      where: { canvas_id: canvasId, id: drop },
+      transaction,
+    });
+  }
+  if (updates.length) {
+    // These rows are locked above. Only write the endpoint arrays and timestamp.
+    await CanvasConnection.bulkCreate(updates, {
+      updateOnDuplicate: ["source_draft_ids", "target_draft_ids", "updatedAt"],
+      returning: false,
+      transaction,
+    });
+  }
+
+  const ids = [...removed];
+  await CanvasDraft.destroy({
+    where: { canvas_id: canvasId, draft_id: ids },
+    transaction,
+  });
+  await destroyUnreferencedDrafts(ids, transaction);
+  return failed;
+}
+
+async function removeDraftsFromCanvas(canvasId, draftIds) {
+  try {
+    return await Canvas.sequelize.transaction((transaction) =>
+      deleteCardBatch(canvasId, draftIds, transaction),
+    );
+  } catch (error) {
+    // Isolate item-specific SQL errors after rollback. Never replay a lost
+    // connection or an ambiguous commit, or fan out a database outage.
+    const code = error.original?.code;
+    if (draftIds.length > 1 && /^(22|23|P0001)/.test(code)) {
+      const mid = Math.floor(draftIds.length / 2);
+      const left = await removeDraftsFromCanvas(canvasId, draftIds.slice(0, mid));
+      const right = await removeDraftsFromCanvas(canvasId, draftIds.slice(mid));
+      return [...left, ...right];
+    }
+    console.error("Bulk delete: failed to remove cards", code || error.name);
+    return draftIds.map((id) => ({ kind: "draft", id, status: 500 }));
   }
 }
 
@@ -437,6 +548,7 @@ module.exports = {
   CanvasItemDeleteError,
   destroyUnreferencedDrafts,
   removeDraftFromCanvas,
+  removeDraftsFromCanvas,
   removeGroupFromCanvas,
   removeAnnotationFromCanvas,
   removePoolFromCanvas,
