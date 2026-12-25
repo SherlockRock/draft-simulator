@@ -68,21 +68,28 @@ function mockOwnedCanvasWith({
   drafts = [],
   pools = [],
 }) {
+  // The export reads each table with its own flat query (no nested
+  // has-many includes), so each child list is mocked on its own model.
+  const onCanvas = (rows) =>
+    rows.map((row) => ({ canvas_id: "source-canvas", ...row }));
   vi.spyOn(UserCanvas, "findAll").mockResolvedValue([
+    { canvas_id: "source-canvas" },
+  ]);
+  vi.spyOn(Canvas, "findAll").mockResolvedValue([
     {
-      Canvas: {
-        id: "source-canvas",
-        name: "Review board",
-        description: "",
-        icon: "",
-        createdAt: new Date("2026-08-12T00:00:00.000Z"),
-        CanvasDrafts: drafts,
-        CanvasGroups: groups,
-        CanvasAnnotations: annotations,
-        CanvasPoolPlacements: pools,
-      },
+      id: "source-canvas",
+      name: "Review board",
+      description: "",
+      icon: "",
+      createdAt: new Date("2026-08-12T00:00:00.000Z"),
     },
   ]);
+  vi.spyOn(CanvasDraft, "findAll").mockResolvedValue(onCanvas(drafts));
+  vi.spyOn(CanvasGroup, "findAll").mockResolvedValue(onCanvas(groups));
+  vi.spyOn(CanvasAnnotation, "findAll").mockResolvedValue(
+    onCanvas(annotations),
+  );
+  vi.spyOn(CanvasPoolPlacement, "findAll").mockResolvedValue(onCanvas(pools));
   vi.spyOn(VersusDraft, "findAll").mockResolvedValue([]);
 }
 
@@ -947,8 +954,11 @@ describe("draft lane export and import", () => {
     }] });
     VersusDraft.findAll.mockResolvedValue([{
       id: "s1", name: "Series", length: 1, blueTeamName: "One", redTeamName: "Two",
-      Drafts: [{ id: "d2", name: "Game 1", picks, lanes: { Ahri: "top" } }],
     }]);
+    // The export reads a series' games with their own query.
+    Draft.findAll.mockResolvedValueOnce([
+      { versus_draft_id: "s1", id: "d2", name: "Game 1", picks, lanes: { Ahri: "top" } },
+    ]);
     const exported = (await request(buildApp()).get("/api/users/me/export").expect(200)).body;
     expect(exported.canvases[0].drafts[0].lanes).toEqual({ Ahri: "mid" });
     expect(exported.versusSeries[0].drafts[0].lanes).toEqual({ Ahri: "top" });
