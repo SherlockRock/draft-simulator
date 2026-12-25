@@ -6,6 +6,7 @@ import {
     For,
     Accessor,
     JSX,
+    onCleanup,
     untrack
 } from "solid-js";
 import { Lock } from "lucide-solid";
@@ -31,8 +32,12 @@ import { winnerColumn } from "../utils/seriesResult";
 import { ZoomedOutNameHeader } from "./ZoomedOutCardName";
 import { nativeHeaderPx, type ZoomedOutCardMode } from "../utils/zoomedOutNames";
 import { scaledStrokePx, screenConstantPx } from "../utils/viewport";
+import type { RegisterCard } from "../utils/canvasCulling";
+import { cardRootA11y } from "../utils/canvasCardA11y";
 
 type CanvasCardProps = {
+    /** Off-screen culling (utils/canvasCulling.ts); without it the Card is never culled. */
+    registerForCulling?: RegisterCard;
     isSelected?: () => boolean;
     canvasId: string;
     canvasDraft: CanvasDraft;
@@ -200,6 +205,16 @@ const TeamNameInput = (props: TeamNameInputProps) => {
 };
 
 export const CanvasCard = (props: CanvasCardProps) => {
+    // True while off-screen culling skips this Card's contents
+    // (utils/canvasCulling.ts); drives the summary accessible name.
+    const [culled, setCulled] = createSignal(false);
+    const rootA11y = () =>
+        cardRootA11y(culled(), {
+            name: nameSignal() || DRAFT_NAME_PLACEHOLDER,
+            leftTeam: props.blueTeamName ?? "Team 1",
+            rightTeam: props.redTeamName ?? "Team 2",
+            picks: props.canvasDraft.Draft.picks
+        });
     const [nameSignal, setNameSignal] = createSignal(props.canvasDraft.Draft.name);
     const [isNameFocused, setIsNameFocused] = createSignal(false);
     let nameInputRef: HTMLInputElement | undefined;
@@ -689,8 +704,18 @@ export const CanvasCard = (props: CanvasCardProps) => {
 
     return (
         <div
+            ref={(el) => {
+                // Off-screen culling: index.css, utils/canvasCulling.ts.
+                if (props.registerForCulling)
+                    onCleanup(props.registerForCulling(el, setCulled));
+            }}
             data-canvas-drag-root="true"
             data-draft-id={props.canvasDraft.Draft.id}
+            // Only while culled: its contents are skipped then, so the root
+            // names what they say (utils/canvasCardA11y.ts). A rendered Card
+            // keeps its plain semantics, so nothing is announced twice.
+            role={rootA11y().role}
+            aria-label={rootA11y()["aria-label"]}
             class="canvas-card flex flex-col rounded-xl border border-darius-border/90 bg-darius-card-hover/95 shadow-[0_16px_40px_rgba(15,23,42,0.42)]"
             classList={{
                 "absolute z-30": !props.isGrouped || props.groupType === "custom",
