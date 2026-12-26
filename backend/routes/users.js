@@ -17,7 +17,6 @@ const Pool = require("../models/Pool");
 const Draft = require("../models/Draft");
 const { buildCanvasSnapshot } = require("./canvasProjections");
 const VersusDraft = require("../models/VersusDraft");
-const VersusParticipant = require("../models/VersusParticipant");
 const UserToken = require("../models/UserToken");
 const sequelize = require("../config/database");
 const socketService = require("../middleware/socketService");
@@ -36,6 +35,10 @@ const {
 const { planCanvasGroupImport } = require("../services/canvasGroupImport");
 const { seriesCardOrigin } = require("../utils/seriesCardLayout");
 const { touchCanvasTimestamp } = require("../services/canvasWriteGuards");
+const {
+  exportOwnedCanvases,
+  exportVersusSeries,
+} = require("../services/accountExport");
 const { withoutPlaceholderTeamNames } = require("../utils/teamPlaceholders");
 
 const VALID_CHAMPION_IDS = new Set(
@@ -393,106 +396,10 @@ router.get("/me/export", protect, async (req, res) => {
       createdAt: req.user.createdAt,
     };
 
-    // Get canvases where user has admin permissions (owner)
-    const userCanvases = await UserCanvas.findAll({
-      where: { user_id: userId, permissions: "admin" },
-      include: [
-        {
-          model: Canvas,
-          include: [
-            { model: CanvasDraft, include: [{ model: Draft }] },
-            { model: CanvasGroup },
-            { model: CanvasAnnotation },
-            { model: CanvasPoolPlacement, include: [{ model: Pool }] },
-          ],
-        },
-      ],
-    });
-
-    const canvases = userCanvases.map((uc) => ({
-      id: uc.Canvas.id,
-      name: uc.Canvas.name,
-      description: uc.Canvas.description,
-      icon: uc.Canvas.icon,
-      createdAt: uc.Canvas.createdAt,
-      drafts: uc.Canvas.CanvasDrafts.map((cd) => ({
-        id: cd.Draft.id,
-        name: cd.Draft.name,
-        picks: cd.Draft.picks,
-        lanes: cd.Draft.lanes ?? null,
-        positionX: cd.positionX,
-        positionY: cd.positionY,
-        // Card membership. A Card's stored position is relative to whatever
-        // this names (ADR-0006), so the two travel together or neither means
-        // anything on the way back in.
-        group_id: cd.group_id ?? null,
-      })),
-      groups: uc.Canvas.CanvasGroups.map((g) => ({
-        id: g.id,
-        name: g.name,
-        type: g.type,
-        positionX: g.positionX,
-        positionY: g.positionY,
-        // Nesting, size and layout. Group coordinates are absolute at every
-        // depth (ADR-0006), so `parent_group_id` is the whole of the tree —
-        // there is nothing to rebase.
-        parent_group_id: g.parent_group_id ?? null,
-        width: g.width ?? null,
-        height: g.height ?? null,
-        metadata: g.metadata ?? {},
-      })),
-      annotations: uc.Canvas.CanvasAnnotations.map((annotation) => ({
-        // The exported id is provenance for D15 dedupe. Import matches it via
-        // source_id and never reuses it as the destination primary key.
-        id: annotation.id,
-        positionX: annotation.positionX,
-        positionY: annotation.positionY,
-        width: annotation.width,
-        height: annotation.height,
-        text: annotation.text,
-        color: annotation.color,
-        fontSize: annotation.fontSize,
-        manualWidth: annotation.manualWidth ?? null,
-        manualHeight: annotation.manualHeight ?? null,
-        // Membership travels with the container-relative position.
-        group_id: annotation.group_id ?? null,
-      })),
-      pools: uc.Canvas.CanvasPoolPlacements.map((placement) => ({
-        // The exported id is the PLACEMENT id — the canvas-scoped identity
-        // that source_id dedupes on. The Pool row's own id never leaves the
-        // server (Task 13).
-        id: placement.id,
-        name: placement.Pool.name,
-        champions: placement.Pool.champions,
-        positionX: placement.positionX,
-        positionY: placement.positionY,
-      })),
-    }));
-
-    // Get versus series owned by user
-    const versusSeries = await VersusDraft.findAll({
-      where: { owner_id: userId },
-      include: [{ model: Draft, as: "Drafts" }, { model: VersusParticipant }],
-    });
-
-    const series = versusSeries.map((vs) => ({
-      id: vs.id,
-      name: vs.name,
-      seriesLength: vs.length,
-      draftType: vs.type,
-      blueTeamName: vs.blueTeamName,
-      redTeamName: vs.redTeamName,
-      status: vs.status,
-      createdAt: vs.createdAt,
-      drafts: vs.Drafts.map((d) => ({
-        id: d.id,
-        name: d.name,
-        picks: d.picks,
-        lanes: d.lanes ?? null,
-        gameNumber: (d.seriesIndex ?? 0) + 1,
-        winner: d.winner,
-      })),
-    }));
+    // Canvases the user owns (admin), then series they own. Each reads its
+    // tables with flat queries; see services/accountExport.js for why.
+    const canvases = await exportOwnedCanvases(userId);
+    const series = await exportVersusSeries(userId);
 
     res.json({
       exportedAt: new Date().toISOString(),
