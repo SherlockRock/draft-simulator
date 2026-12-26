@@ -7,6 +7,7 @@ const { authenticate, optionalAuth } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
 const sequelize = require("../config/database");
 const { Op } = require("sequelize");
+const { removeState } = require("../services/versusStateManager");
 
 // GET /api/versus-drafts - Get all versus drafts for current user
 router.get("/", authenticate, async (req, res) => {
@@ -310,7 +311,13 @@ router.delete("/:id", authenticate, async (req, res) => {
       return res.status(403).json({ error: "Not authorized" });
     }
 
+    const games = await Draft.findAll({
+      where: { versus_draft_id: versusDraft.id },
+      attributes: ["id"],
+    });
     await versusDraft.destroy();
+    // Games cascade with the series; free their in-memory draft state too.
+    for (const game of games) removeState(game.id);
 
     res.json({ message: "Versus draft deleted successfully" });
   } catch (error) {

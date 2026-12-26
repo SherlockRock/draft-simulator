@@ -546,6 +546,69 @@ describe("setupPresenceHandlers", () => {
     expect(store.snapshot("c-1")).toEqual([]);
   });
 
+  it("a disconnect during the pending access check leaves no ghost, and a reconnect joins cleanly", async () => {
+    let releaseAccessCheck;
+    vi.spyOn(UserCanvas, "findOne").mockReturnValueOnce(
+      new Promise((resolve) => {
+        releaseAccessCheck = () => resolve({ permissions: "view" });
+      }),
+    );
+    const store = createPresenceStore();
+    const dropped = installHandlers({ id: "sock-dropped" }, store);
+
+    const pendingJoin = dropped.handlers.get("joinCanvas")({ canvasId: "c-1" });
+    // The connection drops while the ACL lookup is in flight: the disconnect
+    // cleanup runs first and finds nothing to remove.
+    dropped.handlers.get("disconnecting")();
+    releaseAccessCheck();
+    await pendingJoin;
+
+    expect(dropped.socket.join).not.toHaveBeenCalled();
+    expect(dropped.roomEmit).not.toHaveBeenCalled();
+    expect(dropped.socket.emit).not.toHaveBeenCalledWith("presenceSnapshot", expect.anything());
+    expect(store.snapshot("c-1")).toEqual([]);
+
+    // The client reconnects on a new socket and joins again.
+    const reconnected = installHandlers({ id: "sock-reconnected" }, store);
+    await reconnected.handlers.get("joinCanvas")({ canvasId: "c-1" });
+    expect(reconnected.socket.join).toHaveBeenCalledWith("c-1");
+    expect(store.snapshot("c-1")).toEqual([ALICE_SNAPSHOT]);
+
+    reconnected.handlers.get("disconnecting")();
+    expect(store.snapshot("c-1")).toEqual([]);
+  });
+
+  it("a join that finishes on an already-closed socket is dropped", async () => {
+    const { socket, handlers, store } = installHandlers();
+    socket.connected = false;
+
+    await handlers.get("joinCanvas")({ canvasId: "c-1" });
+
+    expect(socket.join).not.toHaveBeenCalled();
+    expect(store.snapshot("c-1")).toEqual([]);
+  });
+
+  it("1000 joins dropped mid-check leave no ghosts", async () => {
+    const store = createPresenceStore();
+    const releases = [];
+    vi.spyOn(UserCanvas, "findOne").mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve({ permissions: "view" }))),
+    );
+    const pending = [];
+    for (let i = 0; i < 1000; i++) {
+      const { handlers } = installHandlers(
+        { id: `sock-${i}`, user: { dataValues: { ...ALICE_ROW, id: `u-${i}` } } },
+        store,
+      );
+      pending.push(handlers.get("joinCanvas")({ canvasId: "c-1" }));
+      handlers.get("disconnecting")();
+    }
+    releases.forEach((release) => release());
+    await Promise.all(pending);
+
+    expect(store.snapshot("c-1")).toEqual([]);
+  });
+
   it("a second socket of the same user joins the room without re-broadcasting presenceJoin", async () => {
     const store = createPresenceStore();
     const first = installHandlers({ id: "sock-1" }, store);

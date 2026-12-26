@@ -2,7 +2,11 @@ const log = require("../utils/logger");
 const Draft = require("../models/Draft");
 const VersusDraft = require("../models/VersusDraft");
 const VersusParticipant = require("../models/VersusParticipant");
-const { initializeState, getState } = require("../services/versusStateManager");
+const {
+  initializeState,
+  getState,
+  removeState,
+} = require("../services/versusStateManager");
 const {
   getEffectivePickOrder,
   getPicksArrayIndex,
@@ -1470,8 +1474,17 @@ async function processPickLock(io, draftId, team) {
   }
 
   const draft = await Draft.findByPk(draftId);
-  if (!draft || draft.completed) {
-    log.debug(`processPickLock: Draft not found or completed`);
+  if (!draft) {
+    // Deleted (series removed): drop the state so the timer stops asking.
+    log.debug(`processPickLock: Draft ${draftId} not found, freeing state`);
+    removeState(draftId);
+    return;
+  }
+  if (draft.completed) {
+    // Completed elsewhere: stop the timer so checkTimers stops re-querying
+    // it every second. The state stays for post-completion pick changes.
+    log.debug(`processPickLock: Draft ${draftId} already completed`);
+    state.timerStartedAt = null;
     return;
   }
 
