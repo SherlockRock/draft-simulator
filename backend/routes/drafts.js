@@ -6,6 +6,7 @@ const router = express.Router();
 // Usage: const result = DraftSchema.safeParse(req.body);
 const Draft = require("../models/Draft");
 const { buildCanvasSnapshot } = require("./canvasProjections");
+const canvasVersion = require("../services/canvasVersion");
 const { CanvasDraft, Canvas, UserCanvas } = require("../models/Canvas.js");
 const { protect, getUserFromRequest } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
@@ -248,8 +249,6 @@ router.put("/:id", protect, async (req, res) => {
     }
 
     const originalName = draft.name;
-    const willChangePublic =
-      publicStatus !== undefined && publicStatus !== draft.public;
     const willChangeDescription =
       description !== undefined && description !== draft.description;
     const willChangeIcon = icon !== undefined && icon !== draft.icon;
@@ -299,43 +298,42 @@ router.put("/:id", protect, async (req, res) => {
     }
 
     // Name, description and icon are content; the public flag is not.
-    if (draft.name !== originalName || willChangeDescription || willChangeIcon) {
+    const contentEdited =
+      draft.name !== originalName || willChangeDescription || willChangeIcon;
+    if (contentEdited) {
       Object.assign(draft, contentEditStamp(req.user.id));
     }
-    await draft.save();
-
-    // Resolve the canvas-room broadcast (if any) BEFORE sending the response:
-    // a DB failure in buildCanvasSnapshot must produce a clean 500, not throw
-    // ERR_HTTP_HEADERS_SENT out of an already-sent response (Express 4 does
-    // not catch that, and the process has no unhandledRejection handler — it
-    // would crash the backend).
-    let canvasBroadcast = null;
-    if (canvas_id) {
-      const canvas = await Canvas.findByPk(canvas_id);
-      if (canvas) {
-        const isRenameOnlyCanvasUpdate =
-          draft.type === "canvas" &&
-          draft.name !== originalName &&
-          !willChangePublic &&
-          !willChangeDescription &&
-          !willChangeIcon;
-
-        canvasBroadcast = isRenameOnlyCanvasUpdate
-          ? {
-              event: "draftNameUpdated",
-              payload: {
-                draftId: draft.id,
-                name: draft.name,
-                last_edited_at: draft.last_edited_at,
-                last_edited_by: draft.last_edited_by,
-              },
-            }
-          : {
-              event: "canvasUpdate",
-              payload: await buildCanvasSnapshot(canvas_id),
-            };
-      }
-    }
+    // Of the fields this route writes, the canvas payload carries only `name`
+    // and the content-edit stamp ("changed since your last visit"); `public`,
+    // `description` and `icon` are not in DRAFT_ATTRIBUTES. So the canvas room
+    // hears `draftNameUpdated` (name + stamp) for a content edit and nothing
+    // for a public-flag toggle. This used to rebuild and broadcast the whole
+    // canvas snapshot for any non-rename edit — ~450 KB per client on a
+    // 600-draft canvas. The canvas version is bumped in the same transaction
+    // as the write (services/canvasVersion), and all of it happens BEFORE the
+    // response: a DB failure must produce a clean 500, not throw
+    // ERR_HTTP_HEADERS_SENT out of an already-sent response.
+    const broadcastsToCanvas = Boolean(canvas_id) && contentEdited;
+    const version = await Draft.sequelize.transaction(async (transaction) => {
+      await draft.save({ transaction });
+      return broadcastsToCanvas
+        ? canvasVersion.bumpCanvasVersion(canvas_id, transaction)
+        : null;
+    });
+    const canvasBroadcast =
+      version === null
+        ? null
+        : {
+            event: "draftNameUpdated",
+            payload: {
+              version,
+              canvasId: canvas_id,
+              draftId: draft.id,
+              name: draft.name,
+              last_edited_at: draft.last_edited_at,
+              last_edited_by: draft.last_edited_by,
+            },
+          };
 
     res.json(draft);
     socketService.emitToRoom(draft.id, "draftUpdate", draft.toJSON());

@@ -32,6 +32,7 @@ import {
     VersusDraftSchema,
     VersusDraftListItemSchema,
     CanvasResponseSchema,
+    CanvasVersionResponseSchema,
     ShareLinkResponseSchema,
     UserDetailsSchema,
     CanvasListItemSchema,
@@ -150,6 +151,11 @@ export const fetchCanvas = async (canvasId: string) => {
     return apiGet(`/canvas/${canvasId}`, CanvasResponseSchema);
 };
 
+/** The canvas's broadcast version alone (gap check for a dropped last event). */
+export const fetchCanvasVersion = async (canvasId: string) => {
+    return apiGet(`/canvas/${canvasId}/version`, CanvasVersionResponseSchema);
+};
+
 /** "Changed since your last visit": these drafts were on screen at these edit times. */
 export const markCanvasChangesSeen = async (
     canvasId: string,
@@ -210,8 +216,9 @@ export const updateCanvasName = async (data: {
         },
         UpdateCanvasNameResponseSchema
     );
-    // Return shape expected by callers
-    return { name: result.canvas.name, id: result.canvas.id };
+    // The saved canvas row, so the caller can patch its cache in place
+    // instead of refetching the whole canvas.
+    return result.canvas;
 };
 
 export const updateCanvasCardLayout = async (data: {

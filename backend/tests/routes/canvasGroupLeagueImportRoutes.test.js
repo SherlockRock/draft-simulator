@@ -221,7 +221,7 @@ describe("POST /:canvasId/group/:groupId/convert-to-series", () => {
 });
 
 describe("PUT /:canvasId/group/:groupId", () => {
-  it("reloads with GROUP_INCLUDE; the response and broadcast carry LeagueImport", async () => {
+  it("reloads with GROUP_INCLUDE; the response carries LeagueImport and the delta no raw VersusDraft", async () => {
     const group = groupInstance();
     const findOne = vi.spyOn(CanvasGroup, "findOne").mockResolvedValue(group);
     vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([groupInstance()]);
@@ -236,9 +236,13 @@ describe("PUT /:canvasId/group/:groupId", () => {
     );
     expect(res.body.group.LeagueImport).toEqual(LEAGUE_IMPORT);
     expect(res.body.group).not.toHaveProperty("VersusDraft");
-    const groups = broadcastGroups();
-    expect(groups).toHaveLength(1);
-    expect(groups[0].LeagueImport).toEqual(LEAGUE_IMPORT);
-    expect(groups[0]).not.toHaveProperty("VersusDraft");
+    // A bare move is a single-row edit: `canvasGroupUpdated` with only the
+    // written columns (from the projected group), not the canvas snapshot.
+    expect(broadcastGroups()).toBeUndefined();
+    const delta = socketService.emitToRoom.mock.calls.find(
+      (c) => c[1] === "canvasGroupUpdated",
+    )?.[2];
+    expect(delta.group).toEqual({ id: "g-1", positionX: 250, positionY: 300 });
+    expect(delta.group).not.toHaveProperty("VersusDraft");
   });
 });

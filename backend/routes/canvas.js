@@ -71,6 +71,7 @@ const {
   generateUniqueCanvasGroupName,
 } = require("../helpers.js");
 const { Op } = require("sequelize");
+const canvasVersion = require("../services/canvasVersion");
 const {
   getManualSeriesGameDefaults,
 } = require("../utils/manualSeriesDefaults");
@@ -467,6 +468,9 @@ router.get("/:canvasId", async (req, res) => {
       description: canvas.description,
       icon: canvas.icon,
       cardLayout: canvas.cardLayout,
+      // Read with the Canvas row, before the content queries, so the content
+      // is at least as new as this version (services/canvasVersion).
+      version: canvas.version,
       drafts: canvasDrafts,
       connections: connections,
       groups: groupsWithProgress,
@@ -483,6 +487,35 @@ router.get("/:canvasId", async (req, res) => {
   } catch (error) {
     console.error("Error loading canvas:", error);
     res.status(500).json({ error: "Failed to load canvas" });
+  }
+});
+
+// The canvas's broadcast version alone, so an open tab can notice a missed
+// trailing event (nothing newer arrives to reveal the gap) without paying for
+// the whole canvas. Same access rule as GET /:canvasId.
+router.get("/:canvasId/version", async (req, res) => {
+  try {
+    const user = await getUserFromRequest(req);
+    if (!user) {
+      return res.status(401).json({ error: "Not authorized, no user found" });
+    }
+    const userCanvas = await UserCanvas.findOne({
+      where: { canvas_id: req.params.canvasId, user_id: user.id },
+      attributes: ["canvas_id"],
+    });
+    if (!userCanvas) {
+      return res
+        .status(403)
+        .json({ error: "Not authorized to access this canvas" });
+    }
+    const version = await canvasVersion.readCanvasVersion(req.params.canvasId);
+    if (version === null) {
+      return res.status(404).json({ error: "Canvas not found" });
+    }
+    res.json({ version });
+  } catch (error) {
+    console.error("Error loading canvas version:", error);
+    res.status(500).json({ error: "Failed to load canvas version" });
   }
 });
 
@@ -630,6 +663,36 @@ async function countImportedSeries(versusDraftIds, transaction) {
   });
 }
 
+/**
+ * One Card as the canvas payload projects it (same attributes, same Draft
+ * include, same `playedAt`), for the narrow `canvasDraftUpdated` delta. One
+ * row instead of the whole canvas.
+ */
+async function projectCanvasDraft(canvasId, draftId, transaction) {
+  const row = await CanvasDraft.findOne({
+    where: { canvas_id: canvasId, draft_id: draftId },
+    attributes: CANVAS_DRAFT_ATTRIBUTES,
+    include: [CANVAS_DRAFT_DRAFT_INCLUDE],
+    raw: true,
+    nest: true,
+    transaction,
+  });
+  if (!row) return null;
+  const [projected] = await withPlayedAt([row]);
+  return projected;
+}
+
+/** `{ [key]: source[key] }` for each listed key the source has. */
+function pickKeys(source, keys) {
+  const out = {};
+  for (const key of keys) {
+    if (source && Object.prototype.hasOwnProperty.call(source, key)) {
+      out[key] = source[key];
+    }
+  }
+  return out;
+}
+
 router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
   try {
     const {
@@ -689,13 +752,6 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
         .json({ error: `Group ${foreignGroup} not found on canvas` });
     }
 
-    const canvasDraft = await CanvasDraft.findOne({
-      where: {
-        canvas_id: canvasId,
-        draft_id: draftId,
-      },
-    });
-
     // A content edit (result, sides, first pick, card team names) records
     // its author; a pure move or regroup does not, so tidying the canvas never
     // reads as "changed" to whoever comes back to it.
@@ -704,53 +760,72 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
       canvasDraftUpdates.team1Name !== undefined ||
       canvasDraftUpdates.team2Name !== undefined;
 
-    if (canvasDraft) {
-      // Answer Q3 A: esclub owns these on an imported game. Looked up only when
-      // the request carries one of them, so a card move costs no query.
-      const touchesEsclubField = ESCLUB_OWNED_DRAFT_FIELDS.some(
-        (key) => req.body[key] !== undefined,
-      );
-      if (touchesEsclubField && (await isDraftImported(draftId))) {
-        return res.status(400).json({ error: "Set by esclub" });
-      }
+    const canvasDraft = await CanvasDraft.findOne({
+      where: {
+        canvas_id: canvasId,
+        draft_id: draftId,
+      },
+    });
+    if (!canvasDraft) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Canvas draft not found" });
+    }
 
+    // Answer Q3 A: esclub owns these on an imported game. Looked up only when
+    // the request carries one of them, so a card move costs no query.
+    const touchesEsclubField = ESCLUB_OWNED_DRAFT_FIELDS.some(
+      (key) => req.body[key] !== undefined,
+    );
+    if (touchesEsclubField && (await isDraftImported(draftId))) {
+      return res.status(400).json({ error: "Set by esclub" });
+    }
+
+    const broadcasts = group_id !== undefined || contentEdited;
+    // A delta, not a snapshot: this route writes one CanvasDraft row and one
+    // Draft row, and the full canvas payload it used to broadcast was ~450 KB
+    // per client on a 600-draft canvas. Only the fields this request wrote —
+    // read back through the canvas projection inside the write transaction,
+    // so they are exactly the state at `version` — plus, for a content edit,
+    // the "changed since your last visit" stamp and `playedAt` (a live game's
+    // finish moves with its result). Absolute values, so re-applying one is a
+    // no-op; `version` (bumped last, services/canvasVersion) orders them.
+    const delta = await Canvas.sequelize.transaction(async (transaction) => {
       if (Object.keys(canvasDraftUpdates).length > 0) {
-        await canvasDraft.update(canvasDraftUpdates);
+        await canvasDraft.update(canvasDraftUpdates, { transaction });
       }
       if (contentEdited) {
         await Draft.update(
           { ...draftUpdates, ...contentEditStamp(req.user.id) },
-          { where: { id: draftId } },
+          { where: { id: draftId }, transaction },
         );
       }
-      await touchCanvasTimestamp(canvasId);
-
-      const nameChanged =
-        canvasDraftUpdates.team1Name !== undefined ||
-        canvasDraftUpdates.team2Name !== undefined;
-
-      if (
-        group_id !== undefined ||
-        Object.keys(draftUpdates).length > 0 ||
-        nameChanged
-      ) {
-        // Use the shared builder: the old hand-built payload fetched groups
-        // without TEAM_INCLUDE, so every broadcast stripped Team1/Team2 and
-        // their rosters from the client store — which made the Scout button
-        // disappear until reload.
-        socketService.emitToRoom(
-          canvasId,
-          "canvasUpdate",
-          await buildCanvasSnapshot(canvasId),
-        );
+      if (!broadcasts) {
+        await touchCanvasTimestamp(canvasId, transaction);
+        return null;
       }
+      const version = await canvasVersion.bumpCanvasVersion(
+        canvasId,
+        transaction,
+      );
+      const projected = await projectCanvasDraft(canvasId, draftId, transaction);
+      if (!projected) return null;
+      const draftKeys = Object.keys(draftUpdates).filter(
+        (key) => key !== "completedAt",
+      );
+      if (contentEdited) draftKeys.push("last_edited_at", "last_edited_by");
+      if (draftUpdates.winner !== undefined) draftKeys.push("playedAt");
+      return {
+        version,
+        canvasId,
+        draftId,
+        placement: pickKeys(projected, Object.keys(canvasDraftUpdates)),
+        draft: pickKeys(projected.Draft, draftKeys),
+      };
+    });
 
-      res.status(200).json({ success: true, message: "Draft updated" });
-    } else {
-      res
-        .status(404)
-        .json({ success: false, message: "Canvas draft not found" });
-    }
+    res.status(200).json({ success: true, message: "Draft updated" });
+    if (delta) socketService.emitToRoom(canvasId, "canvasDraftUpdated", delta);
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -1490,28 +1565,43 @@ router.put("/:canvasId/draft/:draftId/lanes", protect, async (req, res) => {
     const { champion, lane } = parsed.data;
     if (!PICK_SLOTS.some((slot) => draft.picks[slot] === champion)) {
       await transaction.rollback();
-      return res.status(400).json({ error: "Champion must be picked in this draft" });
+      return res
+        .status(400)
+        .json({ error: "Champion must be picked in this draft" });
     }
     const next = setLane(draft.lanes, draft.picks, champion, lane);
+    const stamp = contentEditStamp(req.user.id);
     await draft.update(
-      { lanes: next, lanesEdited: true, ...contentEditStamp(req.user.id) },
+      { lanes: next, lanesEdited: true, ...stamp },
       { transaction },
     );
-    await transaction.commit();
-    await touchCanvasTimestamp(canvasId);
     // The same Draft row can sit on several canvases (draft/series imports
-    // link it); every room that shows it gets its own snapshot, as pick
-    // writes fan out in services/canvasMutations.js.
+    // link it); every room that shows it hears the change, each with its own
+    // canvas version (bumped last, in id order; services/canvasVersion).
     const placements = await CanvasDraft.findAll({
       where: { draft_id: draftId },
       attributes: ["canvas_id"],
       raw: true,
+      transaction,
     });
-    const roomIds = new Set([canvasId, ...placements.map((row) => row.canvas_id)]);
-    for (const roomId of roomIds) {
-      socketService.emitToRoom(roomId, "canvasUpdate", await buildCanvasSnapshot(roomId));
+    const versions = await canvasVersion.bumpCanvasVersions(
+      [canvasId, ...placements.map((row) => row.canvas_id)],
+      transaction,
+    );
+    await transaction.commit();
+    // A delta, not a snapshot per room: a lane edit changes this one Draft's
+    // lanes and its content-edit stamp, nothing else (was ~450 KB per client
+    // per room on a 600-draft canvas).
+    res.status(200).json({ lanes: next });
+    for (const [roomId, version] of versions) {
+      socketService.emitToRoom(roomId, "canvasDraftUpdated", {
+        version,
+        canvasId: roomId,
+        draftId,
+        placement: {},
+        draft: { lanes: next, ...stamp },
+      });
     }
-    return res.status(200).json({ lanes: next });
   } catch (error) {
     if (transaction && !transaction.finished) await transaction.rollback();
     if (respondCanvasMutationError(res, error, {
@@ -2476,7 +2566,8 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     // of those, and refuse before anything is written. The manual-series
     // branch below reuses this row instead of reading it again.
     const hasMetadata = metadata && typeof metadata === "object";
-    const hasTeamLinks = hasKey(req.body, "team1_id") || hasKey(req.body, "team2_id");
+    const hasTeamLinks =
+      hasKey(req.body, "team1_id") || hasKey(req.body, "team2_id");
     let versusDraft = null;
     let versusDraftLoaded = false;
     if (group.versus_draft_id && (hasMetadata || hasTeamLinks)) {
@@ -2509,7 +2600,8 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     if (typeof positionX === "number") updates.positionX = positionX;
     if (typeof positionY === "number") updates.positionY = positionY;
     if (typeof width === "number" || width === null) updates.width = width;
-    if (typeof height === "number" || height === null) updates.height = height;
+    if (typeof height === "number" || height === null)
+      updates.height = height;
     if (metadata && typeof metadata === "object") {
       updates.metadata = mergeGroupMetadata(group.metadata, metadata);
     }
@@ -2569,7 +2661,8 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
         if (seriesMetadata.redTeamName !== undefined) {
           seriesUpdates.redTeamName = seriesMetadata.redTeamName;
         }
-        const nextType = seriesMetadata.seriesType || seriesMetadata.draftMode;
+        const nextType =
+          seriesMetadata.seriesType || seriesMetadata.draftMode;
         if (nextType !== undefined && VALID_DRAFT_MODES.has(nextType)) {
           seriesUpdates.type = nextType;
         }
@@ -2610,7 +2703,10 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
           const baseMetadata = updates.metadata ?? group.metadata ?? {};
           updates.metadata = {
             ...baseMetadata,
-            ...getSeriesMetadata({ ...versusDraft.toJSON(), ...seriesUpdates }),
+            ...getSeriesMetadata({
+              ...versusDraft.toJSON(),
+              ...seriesUpdates,
+            }),
           };
         }
       }
@@ -2624,8 +2720,15 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     }
 
     await group.update(updates, { transaction: t });
+    // Every branch below broadcasts. A series length change sends a snapshot,
+    // which bumps its own version once the Cards are committed; the delta
+    // branches carry this one, bumped last in the write transaction
+    // (services/canvasVersion; it also moves updatedAt).
+    const version = lengthChanged
+      ? null
+      : await canvasVersion.bumpCanvasVersion(canvasId, t);
     await t.commit();
-    await touchCanvasTimestamp(canvasId);
+    if (lengthChanged) await touchCanvasTimestamp(canvasId);
 
     const groupWithTeams = await CanvasGroup.findOne({
       where: { id: groupId },
@@ -2656,9 +2759,9 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
         })),
       };
     }
-    // Which socket event this update gets depends only on `updates`, decided
-    // before the transaction ever ran — so the branch is knowable here, ahead
-    // of the response. Only the `canvasUpdate` branch needs a snapshot; the
+    // Which socket event this update gets depends only on `updates` and
+    // `lengthChanged`, both decided before the response. Only a series length
+    // change needs a snapshot (it creates/destroys Cards server-side); the
     // dimension guard below is on BOTH width and height being numbers, so the
     // hot resize-drag path (`groupResized`) never pays for one.
     //
@@ -2676,9 +2779,9 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     // an already-sent response (Express 4 does not catch that, and the
     // process has no unhandledRejection handler — it would crash the
     // backend).
-    const snapshot = isDimensionOnlyResize
-      ? null
-      : await buildCanvasSnapshot(canvasId);
+    const snapshot = lengthChanged
+      ? await buildCanvasSnapshot(canvasId)
+      : null;
 
     res.status(200).json({ success: true, group: responseGroup });
 
@@ -2693,17 +2796,24 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     // `expandLeft` with nothing to correct it, because a left-edge resize moves
     // the frame's edge and NOT world space (design 3.1c, plan A3).
     //
-    // Two branches, in this order:
+    // Three branches, in this order:
     //
-    //  - A metadata change takes the full payload, because `groupResized`
-    //    carries dimensions only. Since 5a-0 a resize also persists the manual
-    //    size floor, and a client left on a stale floor resolves this container
-    //    to the wrong size on its next drop.
-    //  - Otherwise a resize emits `groupResized`, whose handler rebases child
-    //    CARDS by the left-edge delta and correctly leaves child Groups alone
-    //    (they are absolute at every depth, ADR-0006).
-    if (isDimensionOnlyResize) {
+    //  - A series length change takes the full snapshot: it created or
+    //    destroyed game Cards, which no single-row delta can describe.
+    //  - A dimension-only resize emits `groupResized`, whose handler rebases
+    //    child CARDS by the left-edge delta and correctly leaves child Groups
+    //    alone (they are absolute at every depth, ADR-0006).
+    //  - Anything else (name, metadata — including the manual size floor a
+    //    resize persists since 5a-0 — team links, partial dimensions) changed
+    //    this one Group row, so `canvasGroupUpdated` carries the written
+    //    columns (with Team1/Team2 on a link change) instead of the whole
+    //    canvas.
+    if (lengthChanged) {
+      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    } else if (isDimensionOnlyResize) {
       socketService.emitToRoom(canvasId, "groupResized", {
+        version,
+        canvasId,
         groupId,
         width: group.width,
         height: group.height,
@@ -2712,8 +2822,22 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
           : {}),
       });
     } else {
-      // Name / metadata / partial-dimension changes: full canvas update.
-      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      // Only the fields this request wrote (plus the Team rows when a link
+      // changed), so a concurrent move/resize of the same Group committed
+      // through another route is not clobbered by a stale position.
+      const changed = {
+        id: responseGroup.id,
+        ...pickKeys(responseGroup, Object.keys(updates)),
+      };
+      if (hasKey(updates, "team1_id"))
+        changed.Team1 = responseGroup.Team1 ?? null;
+      if (hasKey(updates, "team2_id"))
+        changed.Team2 = responseGroup.Team2 ?? null;
+      socketService.emitToRoom(canvasId, "canvasGroupUpdated", {
+        version,
+        canvasId,
+        group: changed,
+      });
     }
   } catch (error) {
     if (t && !t.finished) await t.rollback();
@@ -2905,23 +3029,30 @@ router.patch("/:canvasId/name", protect, async (req, res) => {
 
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    const canvas = await Canvas.findByPk(canvasId);
+    // The row write and its version bump commit together
+    // (services/canvasVersion).
+    const written = await Canvas.sequelize.transaction(async (transaction) => {
+      const canvas = await Canvas.findByPk(canvasId, { transaction });
+      if (!canvas) return null;
+      canvas.name = name;
+      if (description !== undefined) {
+        canvas.description = description;
+      }
+      if (icon !== undefined) {
+        canvas.icon = icon;
+      }
+      await canvas.save({ transaction });
+      const version = await canvasVersion.bumpCanvasVersion(
+        canvasId,
+        transaction,
+      );
+      return { canvasJSON: canvas.toJSON(), version };
+    });
 
-    if (!canvas) {
+    if (!written) {
       return res.status(404).json({ error: "Canvas not found" });
     }
-
-    canvas.name = name;
-    if (description !== undefined) {
-      canvas.description = description;
-    }
-    if (icon !== undefined) {
-      canvas.icon = icon;
-    }
-    await canvas.save();
-
-    const snapshot = await buildCanvasSnapshot(canvasId);
-    const canvasJSON = canvas.toJSON();
+    const { canvasJSON, version } = written;
 
     res.status(200).json({
       success: true,
@@ -2929,7 +3060,14 @@ router.patch("/:canvasId/name", protect, async (req, res) => {
       canvas: canvasJSON,
     });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    // Only the canvas row changed: a delta, not the whole canvas snapshot.
+    socketService.emitToRoom(canvasId, "canvasMetaUpdated", {
+      version,
+      canvasId,
+      name: canvasJSON.name,
+      description: canvasJSON.description ?? null,
+      icon: canvasJSON.icon ?? null,
+    });
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -2963,24 +3101,34 @@ router.patch("/:canvasId/card-layout", protect, async (req, res) => {
 
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    const canvas = await Canvas.findByPk(canvasId);
+    const written = await Canvas.sequelize.transaction(async (transaction) => {
+      const canvas = await Canvas.findByPk(canvasId, { transaction });
+      if (!canvas) return null;
+      canvas.cardLayout = cardLayout;
+      await canvas.save({ transaction });
+      const version = await canvasVersion.bumpCanvasVersion(
+        canvasId,
+        transaction,
+      );
+      return { canvasJSON: canvas.toJSON(), version };
+    });
 
-    if (!canvas) {
+    if (!written) {
       return res.status(404).json({ error: "Canvas not found" });
     }
-
-    canvas.cardLayout = cardLayout;
-    await canvas.save();
-
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const { canvasJSON, version } = written;
 
     res.status(200).json({
       success: true,
       message: "Canvas card layout updated",
-      canvas: canvas.toJSON(),
+      canvas: canvasJSON,
     });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    socketService.emitToRoom(canvasId, "canvasMetaUpdated", {
+      version,
+      canvasId,
+      cardLayout: canvasJSON.cardLayout,
+    });
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
