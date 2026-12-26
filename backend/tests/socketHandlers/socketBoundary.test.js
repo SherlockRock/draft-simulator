@@ -13,7 +13,8 @@ const {
 } = require("../../socketHandlers/socketBoundary");
 
 // Vitest fails the run on any unhandled rejection, so every test below that
-// throws inside a handler also proves the error never escapes the boundary.
+// throws inside a handler also proves the error never escapes the boundary
+// (in production an escaped rejection would now exit the process).
 
 const DRAFT_ID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 
@@ -287,20 +288,23 @@ describe("guardLifecycleListeners", () => {
 });
 
 describe("installProcessErrorHandlers", () => {
-  it("logs an unhandled rejection instead of letting it end the process, and can be removed", () => {
+  it("logs an unhandled rejection with a label, then exits with code 1 so the platform restarts", () => {
     const proc = new EventEmitter();
     const logError = vi.fn();
-    const remove = installProcessErrorHandlers(proc, logError);
+    const exit = vi.fn();
+    const remove = installProcessErrorHandlers(proc, logError, exit);
     const reason = new Error("route forgot to catch");
     proc.emit("unhandledRejection", reason, Promise.resolve());
     expect(logError).toHaveBeenCalledWith(expect.stringContaining("unhandled promise rejection"), reason);
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(logError.mock.invocationCallOrder[0]).toBeLessThan(exit.mock.invocationCallOrder[0]);
     remove();
     expect(proc.listenerCount("unhandledRejection")).toBe(0);
   });
 
-  it("leaves uncaught exceptions alone (they stay fatal)", () => {
+  it("does not register for uncaught exceptions (Node's own fatal handling stays)", () => {
     const proc = new EventEmitter();
-    installProcessErrorHandlers(proc, vi.fn());
+    installProcessErrorHandlers(proc, vi.fn(), vi.fn());
     expect(proc.listenerCount("uncaughtException")).toBe(0);
   });
 });

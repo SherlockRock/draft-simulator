@@ -145,16 +145,23 @@ function guardLifecycleListeners(
 }
 
 /**
- * Log promise rejections nobody awaited instead of letting Node 22 exit on
- * them. Express 4 does not forward a rejected async route to its error
- * handler either, so before this one failing query in a route crashed the
- * server; now that request fails on its own (and still needs its own catch
- * to answer). Uncaught *exceptions* stay fatal: the process state after one
- * is unknown. Returns a function that removes the listener.
+ * A promise rejection nobody handled (outside the socket boundary: an
+ * Express 4 route that forgot to catch, a timer callback) is logged with a
+ * clear label, then the process exits so the platform restarts it. Node 22
+ * would exit anyway; this makes it a deliberate, labelled exit. Exiting is
+ * on purpose: the failure may have left in-memory state (versus timers and
+ * state maps, presence) disagreeing with the database, and a restart reloads
+ * it. Socket handlers never get here: the wrapper above catches them.
+ * Returns a function that removes the listener.
  */
-function installProcessErrorHandlers(proc = process, logError = console.error) {
+function installProcessErrorHandlers(
+  proc = process,
+  logError = console.error,
+  exit = (code) => proc.exit(code),
+) {
   const onRejection = (reason) => {
-    logError("[process] unhandled promise rejection (process kept running):", reason);
+    logError("[process] unhandled promise rejection; exiting so the server restarts clean:", reason);
+    exit(1);
   };
   proc.on("unhandledRejection", onRejection);
   return () => proc.off("unhandledRejection", onRejection);
