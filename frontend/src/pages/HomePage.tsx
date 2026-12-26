@@ -3,6 +3,8 @@ import { useNavigate } from "@solidjs/router";
 import { Title, Meta } from "@solidjs/meta";
 import { LayoutDashboard, Swords, Compass } from "lucide-solid";
 import FlowCard from "../components/FlowCard";
+import { prefetchOnIntent } from "../components/lazyRoute";
+import { navigatorEntryRoutes, versusEntryRoutes } from "../routeComponents";
 import ActivityList from "../components/ActivityList";
 import { CreateCanvasDialog } from "../components/CreateCanvasDialog";
 import { CreateVersusDraftDialog } from "../components/CreateVersusDraftDialog";
@@ -45,6 +47,7 @@ const HomePage: Component = () => {
                             description="Head-to-head competitive draft series"
                             icon={<Swords size={28} class="text-darius-crimson" />}
                             onClick={() => navigate("/versus")}
+                            onIntent={prefetchOnIntent(versusEntryRoutes)}
                             flowType="versus"
                             ctaLabel="Create Versus"
                             onCtaClick={() => setShowCreateVersusDialog(true)}
@@ -54,6 +57,7 @@ const HomePage: Component = () => {
                             description="Live draft analysis powered by minimax search"
                             icon={<Compass size={28} class="text-blue-400" />}
                             onClick={() => navigate("/navigator")}
+                            onIntent={prefetchOnIntent(navigatorEntryRoutes)}
                             flowType="navigator"
                             ctaLabel="New Session"
                             onCtaClick={() => navigate("/navigator")}

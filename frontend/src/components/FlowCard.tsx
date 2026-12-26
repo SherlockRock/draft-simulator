@@ -9,6 +9,8 @@ interface FlowCardProps {
     ctaLabel: string;
     disabled?: boolean;
     flowType?: "draft" | "canvas" | "versus" | "navigator";
+    // Called on hover / focus, e.g. to prefetch the flow's code.
+    onIntent?: () => void;
 }
 
 const FlowCard: Component<FlowCardProps> = (props) => {
@@ -46,6 +48,8 @@ const FlowCard: Component<FlowCardProps> = (props) => {
             role="button"
             tabIndex={props.disabled ? -1 : 0}
             aria-disabled={props.disabled}
+            onPointerEnter={() => props.onIntent?.()}
+            onFocus={() => props.onIntent?.()}
             onClick={() => {
                 if (!props.disabled) {
                     props.onClick();
