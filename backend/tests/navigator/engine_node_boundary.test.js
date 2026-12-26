@@ -265,12 +265,14 @@ describe("engine-node boundary", () => {
     10000,
   );
 
-  // Cancelling before depth 1 completes (~230 ms) is the only path that
-  // rejects (iterative_deepening.rs: `best` is still `None`, so
+  // Cancelling before depth 1 completes is the only path that rejects
+  // (iterative_deepening.rs: `best` is still `None`, so
   // `Err(EngineError::Cancelled)` propagates instead of degrading to a
-  // partial `Ok`) — 100 ms leaves comfortable margin under that boundary,
-  // and well under the ticker's fixed first tick at 250 ms, so zero
-  // heartbeats can have fired yet either.
+  // partial `Ok`). Depth 1 here now finishes in ~20 ms, so no wall-clock
+  // delay reliably lands before it: the token is cancelled up front instead.
+  // The ticker is spawned before the engine runs either way, so the error
+  // return still has to abort it, and zero heartbeats can have fired before
+  // the ticker's fixed first tick at 250 ms.
   it(
     "aborts the heartbeat ticker when a cancel before depth 1 rejects the compute",
     async () => {
@@ -282,12 +284,12 @@ describe("engine-node boundary", () => {
       const display = { TOP: [], JUNGLE: [], MIDDLE: [], ADC: [], SUPPORT: [] };
       req.pools.blue = { display, search: pool };
       req.pools.red = { display, search: pool };
-      // No budget cap here — only token.cancel() below ends the compute.
+      // No budget cap here — only token.cancel() ends the compute.
       req.config.search = { ...req.config.search, singlePairTopK: 30, maxDepth: 8, latencyBudgetMs: 10000 };
 
       const token = new CancelToken();
       const heartbeats = [];
-      setTimeout(() => token.cancel(), 100);
+      token.cancel();
 
       await expect(
         engine.compute(JSON.stringify(req), token, (raw) => {

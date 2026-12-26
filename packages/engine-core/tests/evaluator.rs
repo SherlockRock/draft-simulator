@@ -5,6 +5,7 @@ use engine_core::evaluator::{
 use engine_core::pools::{Penalties, Role, RolePoolMap, TeamPool};
 use engine_core::role_solver::ChampionMeta;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 fn default_blue_weights() -> PhaseWeightTable {
     PhaseWeightTable {
@@ -102,8 +103,8 @@ fn ctx() -> EvalContext {
         our_picks: Vec::new(),
         opp_picks: Vec::new(),
         penalties,
-        champion_meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: default_blue_weights(),
         phase_weights_red: default_red_weights(),
         synergy_multiplier: 1.0,
@@ -111,6 +112,7 @@ fn ctx() -> EvalContext {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
@@ -159,7 +161,7 @@ fn blue_red_phase_weights_independent() {
 #[test]
 fn comp_strength_uses_win_rate_baseline() {
     let mut c = ctx();
-    c.meta.win_rates.insert("Aatrox".into(), 0.55);
+    Arc::make_mut(&mut c.meta).win_rates.insert("Aatrox".into(), 0.55);
     let state = DraftState::default();
     let s = score_pick("Aatrox", Role::Top, &state, &c, ActionType::Pick);
     // Without synergy/counter contributions, compStrength ≈ win_rate
@@ -203,13 +205,13 @@ fn reveal_cost_complement_of_flex() {
 #[test]
 fn comp_strength_punishes_counter() {
     let mut c = ctx();
-    c.meta.win_rates.insert("Aatrox".into(), 0.50);
+    Arc::make_mut(&mut c.meta).win_rates.insert("Aatrox".into(), 0.50);
     c.opp_picks = vec!["Renekton".into()];
     let mut renekton_counter = HashMap::new();
     renekton_counter.insert("Renekton".into(), -0.10);
     let mut counters = HashMap::new();
     counters.insert("Aatrox".into(), renekton_counter);
-    c.meta.counters = counters;
+    Arc::make_mut(&mut c.meta).counters = counters;
 
     let state = DraftState::default();
     let s = score_pick("Aatrox", Role::Top, &state, &c, ActionType::Pick);
@@ -271,8 +273,8 @@ fn score_pick_role_coverage_breaks_redundant_mid_tie() {
         our_picks: state.blue_picks.clone(),
         opp_picks: vec![],
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -280,6 +282,7 @@ fn score_pick_role_coverage_breaks_redundant_mid_tie() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let s_annie = score_pick("Annie", Role::Middle, &state, &ctx, ActionType::Pick);
@@ -329,8 +332,8 @@ fn score_pick_role_coverage_silenced_when_weight_zero() {
         our_picks: state.blue_picks.clone(),
         opp_picks: vec![],
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -338,6 +341,7 @@ fn score_pick_role_coverage_silenced_when_weight_zero() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let s_annie = score_pick("Annie", Role::Middle, &state, &ctx, ActionType::Pick);
@@ -381,8 +385,8 @@ fn score_pick_ban_uses_opponent_picks_for_coverage() {
         our_picks: vec![],
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -390,6 +394,7 @@ fn score_pick_ban_uses_opponent_picks_for_coverage() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let s_top = score_pick("BanTop", Role::Top, &state, &ctx, ActionType::Ban);

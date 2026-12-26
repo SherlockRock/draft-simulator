@@ -65,8 +65,8 @@ fn ctx_with_pool(champs: &[&str]) -> EvalContext {
         our_picks: Vec::new(),
         opp_picks: Vec::new(),
         penalties: Penalties { out_of_role: 0.25, out_of_pool: 0.75 },
-        champion_meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: weights_blue(),
         phase_weights_red: weights_red(),
         synergy_multiplier: 1.0,
@@ -74,6 +74,7 @@ fn ctx_with_pool(champs: &[&str]) -> EvalContext {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
@@ -169,12 +170,12 @@ fn ranks_candidates_by_static_score() {
     fast_forward_to_slot(&mut state, 6);
 
     let mut ctx = ctx_with_pool(&["A", "B", "C", "D", "E"]);
-    ctx.meta.win_rates.insert("A".into(), 0.95);
-    ctx.meta.win_rates.insert("B".into(), 0.50);
-    ctx.meta.win_rates.insert("C".into(), 0.05);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("A".into(), 0.95);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("B".into(), 0.50);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("C".into(), 0.05);
     // D and E score lower than C to stay out of top-3.
-    ctx.meta.win_rates.insert("D".into(), 0.03);
-    ctx.meta.win_rates.insert("E".into(), 0.01);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("D".into(), 0.03);
+    Arc::make_mut(&mut ctx.meta).win_rates.insert("E".into(), 0.01);
 
     let params = SearchParams {
         branch_width: 3,
@@ -352,7 +353,7 @@ proptest! {
         ];
         let pat = patterns[pattern_idx];
         for (id, w) in ["A", "B", "C", "D", "E"].iter().zip(pat.iter()) {
-            ctx.meta.win_rates.insert((*id).into(), *w);
+            Arc::make_mut(&mut ctx.meta).win_rates.insert((*id).into(), *w);
         }
 
         let cancel = CancelHandle::new();
@@ -448,8 +449,8 @@ fn opp_turn_maximizes_opp_value() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData {
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData {
             // A is high WR (good for red); B is low WR (bad for red).
             // Under minimax (legacy), red would pick whichever HURTS blue more — but
             // since blue has no overlap with A/B and counter_multiplier=0, both candidates
@@ -460,7 +461,7 @@ fn opp_turn_maximizes_opp_value() {
             synergies: vec![],
             counters: HashMap::new(),
             fm: None,
-        },
+        }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -468,6 +469,7 @@ fn opp_turn_maximizes_opp_value() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let params = SearchParams {
@@ -646,13 +648,13 @@ fn pick2_pair_seeding_includes_missing_role_specialists_via_bucket_2() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData {
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData {
             win_rates,
             synergies: vec![],
             counters: HashMap::new(),
             fm: None,
-        },
+        }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -660,6 +662,7 @@ fn pick2_pair_seeding_includes_missing_role_specialists_via_bucket_2() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let params = SearchParams {
@@ -881,8 +884,8 @@ fn pick2_pair_seeding_surfaces_specialists_at_production_branch_width() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -890,6 +893,7 @@ fn pick2_pair_seeding_surfaces_specialists_at_production_branch_width() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let params = SearchParams {
@@ -1009,8 +1013,8 @@ fn leaf_eval_rewards_whole_comp_role_coverage() {
         our_picks: vec![],
         opp_picks: vec![],
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -1018,6 +1022,7 @@ fn leaf_eval_rewards_whole_comp_role_coverage() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let params = SearchParams::default();
@@ -1179,8 +1184,8 @@ fn pick2_pair_three_missing_roles_seeds_all_unordered_pair_shapes() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -1188,6 +1193,7 @@ fn pick2_pair_three_missing_roles_seeds_all_unordered_pair_shapes() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     // High branch_width to bypass per-pair value-sort truncation. The point
@@ -1340,8 +1346,8 @@ fn pick2_pair_role_balanced_outscores_high_winrate_mismatch() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -1349,6 +1355,7 @@ fn pick2_pair_role_balanced_outscores_high_winrate_mismatch() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     // Production widths: branch_width=5, pair_branch_width=500.
@@ -1510,8 +1517,8 @@ fn pick2_pair_three_missing_top_pair_must_fill_two_missing_roles() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -1519,6 +1526,7 @@ fn pick2_pair_three_missing_top_pair_must_fill_two_missing_roles() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     let params = SearchParams {
@@ -1718,8 +1726,8 @@ fn pick2_single_pick_includes_missing_role_specialist_in_branch_width() {
         our_picks: state.red_picks.clone(),
         opp_picks: state.blue_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 0.0,
@@ -1727,6 +1735,7 @@ fn pick2_single_pick_includes_missing_role_specialist_in_branch_width() {
         flex_retention_weight: 0.0,
         reveal_cost_weight: 0.0,
         fm: None,
+        flex: None,
     };
 
     // Production widths: branch_width=5.
@@ -1897,8 +1906,8 @@ fn pick2_pair_end_b5_after_lulu_must_pick_adc_or_top_not_milio() {
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.25, out_of_pool: 0.75 },
-        champion_meta: meta_map,
-        meta: MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None },
+        champion_meta: Arc::new(meta_map),
+        meta: Arc::new(MetaData { win_rates, synergies: vec![], counters: HashMap::new(), fm: None }),
         phase_weights_blue: pw_table,
         phase_weights_red: pw_table,
         synergy_multiplier: 1.0,
@@ -1906,6 +1915,7 @@ fn pick2_pair_end_b5_after_lulu_must_pick_adc_or_top_not_milio() {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     };
 
     let params = SearchParams {
@@ -1986,8 +1996,8 @@ fn ctx_with_typed_pool(
         our_picks: Vec::new(),
         opp_picks: Vec::new(),
         penalties: Penalties { out_of_role: 0.25, out_of_pool: 0.75 },
-        champion_meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: weights_blue(),
         phase_weights_red: weights_red(),
         synergy_multiplier: 1.0,
@@ -1995,6 +2005,7 @@ fn ctx_with_typed_pool(
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
@@ -2038,10 +2049,10 @@ fn search_prunes_infeasible_single_pick_branches() {
         "RedAdc".into(),
     ];
     // Also inject meta for the locked-pick champs so they have known roles.
-    ctx.champion_meta.insert("RedTop".into(), ChampionMeta { id: "RedTop".into(), positions: vec![Role::Top], ..Default::default() });
-    ctx.champion_meta.insert("RedJg".into(), ChampionMeta { id: "RedJg".into(), positions: vec![Role::Jungle], ..Default::default() });
-    ctx.champion_meta.insert("RedMid".into(), ChampionMeta { id: "RedMid".into(), positions: vec![Role::Middle], ..Default::default() });
-    ctx.champion_meta.insert("RedAdc".into(), ChampionMeta { id: "RedAdc".into(), positions: vec![Role::Adc], ..Default::default() });
+    Arc::make_mut(&mut ctx.champion_meta).insert("RedTop".into(), ChampionMeta { id: "RedTop".into(), positions: vec![Role::Top], ..Default::default() });
+    Arc::make_mut(&mut ctx.champion_meta).insert("RedJg".into(), ChampionMeta { id: "RedJg".into(), positions: vec![Role::Jungle], ..Default::default() });
+    Arc::make_mut(&mut ctx.champion_meta).insert("RedMid".into(), ChampionMeta { id: "RedMid".into(), positions: vec![Role::Middle], ..Default::default() });
+    Arc::make_mut(&mut ctx.champion_meta).insert("RedAdc".into(), ChampionMeta { id: "RedAdc".into(), positions: vec![Role::Adc], ..Default::default() });
 
     let params = SearchParams {
         branch_width: 10,
@@ -2124,7 +2135,7 @@ fn search_prunes_ban_that_makes_either_side_infeasible() {
         ("BlueTop", Role::Top), ("BlueJg", Role::Jungle), ("BlueMid", Role::Middle),
         ("RedTop", Role::Top), ("RedJg", Role::Jungle), ("RedMid", Role::Middle),
     ] {
-        ctx.champion_meta.insert(name.into(), ChampionMeta { id: name.into(), positions: vec![role], ..Default::default() });
+        Arc::make_mut(&mut ctx.champion_meta).insert(name.into(), ChampionMeta { id: name.into(), positions: vec![role], ..Default::default() });
     }
 
     let params = SearchParams {
@@ -2273,7 +2284,7 @@ fn search_prunes_infeasible_pair_pick_branches() {
         ("BlueTop", Role::Top), ("BlueJg", Role::Jungle), ("BlueMid", Role::Middle),
         ("RedTop", Role::Top), ("RedJg", Role::Jungle), ("RedMid", Role::Middle), ("RedAdc", Role::Adc),
     ] {
-        ctx.champion_meta.insert(name.into(), ChampionMeta { id: name.into(), positions: vec![role], ..Default::default() });
+        Arc::make_mut(&mut ctx.champion_meta).insert(name.into(), ChampionMeta { id: name.into(), positions: vec![role], ..Default::default() });
     }
 
     let params = SearchParams {
@@ -2372,7 +2383,7 @@ fn a_champion_listed_on_both_teams_is_rejected_as_invalid_input_in_both_arms() {
 
     for (arm, weights) in [("fm", Some(fm.clone())), ("legacy", None)] {
         let mut ctx = ctx_with_pool(&refs);
-        ctx.meta.fm = weights;
+        Arc::make_mut(&mut ctx.meta).fm = weights;
         // Must return, not panic: without the guard the FM arm trips the
         // `opposing team` assert in `fm_comp_strength`.
         match search_with_stats(&state, &dup_params(), &ctx, &cancel) {
@@ -2401,7 +2412,7 @@ fn a_champion_listed_twice_on_one_team_is_rejected_too() {
 
     for (arm, weights) in [("fm", Some(fm.clone())), ("legacy", None)] {
         let mut ctx = ctx_with_pool(&refs);
-        ctx.meta.fm = weights;
+        Arc::make_mut(&mut ctx.meta).fm = weights;
         match search_with_stats(&state, &dup_params(), &ctx, &cancel) {
             Err(EngineError::InvalidInput { path }) => assert_eq!(
                 path,
@@ -2432,7 +2443,7 @@ fn the_duplicate_guard_does_not_reject_a_valid_state() {
 
     for (arm, weights) in [("fm", Some(fm.clone())), ("legacy", None)] {
         let mut ctx = ctx_with_pool(&refs);
-        ctx.meta.fm = weights;
+        Arc::make_mut(&mut ctx.meta).fm = weights;
         let (tree, _stats) = search_with_stats(&state, &dup_params(), &ctx, &cancel)
             .unwrap_or_else(|e| panic!("{arm}: a valid state must search: {e:?}"));
         assert!(!tree.children.is_empty(), "{arm}");
