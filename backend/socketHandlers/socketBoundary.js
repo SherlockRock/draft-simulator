@@ -66,15 +66,26 @@ function createSocketHandlerWrapper({ metrics = {}, logError = console.error } =
  */
 function setupRoomHandlers(io, socket, wrapSocketHandler, deps) {
   const { Draft, getRoomSize } = deps;
+  // Joins whose draft lookup is still in flight. A leaveRoom in that window
+  // cancels the join, so fast navigation can't leave the socket subscribed to
+  // the draft it just left (the joinCanvas pattern).
+  const pendingJoins = new Set();
 
   wrapSocketHandler(socket, "joinRoom", async (room) => {
     // Draft rooms only. Canvas rooms (named by canvasId) are ACL-gated behind
     // joinCanvas and carry presence identities, so refuse anything that isn't
     // a known draft. Check the shape before the lookup: Postgres rejects a
     // non-UUID id with an error, which used to crash the process.
-    if (!isUuid(room) || !(await Draft.findByPk(room))) {
-      return;
+    if (!isUuid(room)) return;
+    pendingJoins.add(room);
+    let draft;
+    try {
+      draft = await Draft.findByPk(room);
+    } finally {
+      // Still wanted only if no leaveRoom arrived meanwhile.
+      if (!pendingJoins.delete(room)) draft = null;
     }
+    if (!draft) return;
     socket.join(room);
     log.debug(`${socket.id} joined room: ${room}`);
     const roomSize = await getRoomSize(room);
@@ -82,10 +93,10 @@ function setupRoomHandlers(io, socket, wrapSocketHandler, deps) {
   });
 
   wrapSocketHandler(socket, "leaveRoom", async (room) => {
+    if (typeof room !== "string" || room === socket.id) return;
+    pendingJoins.delete(room);
     // Only rooms this socket is in, and never its own id room.
-    if (typeof room !== "string" || room === socket.id || !socket.rooms.has(room)) {
-      return;
-    }
+    if (!socket.rooms.has(room)) return;
     socket.leave(room);
     log.debug(`${socket.id} left room: ${room}`);
     const roomSize = await getRoomSize(room);
@@ -101,6 +112,36 @@ function setupRoomHandlers(io, socket, wrapSocketHandler, deps) {
       io.to(room).emit("userCountUpdate", Math.max(0, size - 1));
     }
   });
+}
+
+/**
+ * Puts the socket's lifecycle listeners (`disconnecting`, `disconnect`)
+ * behind the same boundary. They are plain `socket.on` listeners, registered
+ * by several modules, and a throw in one used to be an uncaught exception
+ * (fatal) that also skipped every listener after it. Call this once, after
+ * all handlers are registered: each listener is re-registered, in order,
+ * with a guard that logs a synchronous throw or a returned rejection and lets
+ * the next listener run.
+ */
+function guardLifecycleListeners(
+  socket,
+  { events = ["disconnecting", "disconnect"], logError = console.error } = {},
+) {
+  for (const event of events) {
+    for (const listener of socket.listeners(event)) {
+      socket.off(event, listener);
+      socket.on(event, function guarded(...args) {
+        const fail = (error) =>
+          logError(`[socket] ${event} listener failed for ${socket.id}:`, error);
+        try {
+          const result = listener.apply(this, args);
+          if (result && typeof result.then === "function") result.then(undefined, fail);
+        } catch (error) {
+          fail(error);
+        }
+      });
+    }
+  }
 }
 
 /**
@@ -122,6 +163,7 @@ function installProcessErrorHandlers(proc = process, logError = console.error) {
 module.exports = {
   createSocketHandlerWrapper,
   setupRoomHandlers,
+  guardLifecycleListeners,
   installProcessErrorHandlers,
   isUuid,
   INTERNAL_ERROR_ACK,

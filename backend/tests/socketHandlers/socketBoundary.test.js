@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 const {
   createSocketHandlerWrapper,
   setupRoomHandlers,
+  guardLifecycleListeners,
   installProcessErrorHandlers,
   isUuid,
   INTERNAL_ERROR_ACK,
@@ -210,6 +211,78 @@ describe("setupRoomHandlers", () => {
     expect(() => socket.emit("disconnecting", "transport close")).not.toThrow();
     expect(roomEmit).toHaveBeenCalledWith("userCountUpdate", 1);
     expect(roomEmit).toHaveBeenCalledWith("userCountUpdate", 0);
+  });
+});
+
+describe("setupRoomHandlers: leaveRoom during a pending join", () => {
+  it("cancels the join, so fast navigation doesn't leave the socket subscribed", async () => {
+    let release;
+    const findByPk = vi.fn(
+      () => new Promise((resolve) => (release = () => resolve({ id: DRAFT_ID }))),
+    );
+    const wrap = createSocketHandlerWrapper({ logError: vi.fn() });
+    const socket = fakeSocket();
+    const io = { to: vi.fn(() => ({ emit: vi.fn() })), sockets: { adapter: { rooms: new Map() } } };
+    setupRoomHandlers(io, socket, wrap, { Draft: { findByPk }, getRoomSize: async () => 1 });
+
+    const joining = fire(socket, "joinRoom", DRAFT_ID);
+    await fire(socket, "leaveRoom", DRAFT_ID);
+    release();
+    await joining;
+    expect(socket.join).not.toHaveBeenCalled();
+    expect(socket.rooms.has(DRAFT_ID)).toBe(false);
+
+    // A later join (the user came back) works again.
+    const again = fire(socket, "joinRoom", DRAFT_ID);
+    release();
+    await again;
+    expect(socket.join).toHaveBeenCalledWith(DRAFT_ID);
+  });
+});
+
+describe("guardLifecycleListeners", () => {
+  it("keeps running later disconnect listeners after one throws, and logs it", () => {
+    const socket = fakeSocket();
+    const order = [];
+    socket.on("disconnecting", () => {
+      order.push("presence");
+      throw new Error("presence cleanup failed");
+    });
+    socket.on("disconnecting", function () {
+      order.push(this === socket ? "rooms(this ok)" : "rooms(this lost)");
+    });
+    socket.on("disconnect", (reason) => order.push(`metrics:${reason}`));
+    const logError = vi.fn();
+    guardLifecycleListeners(socket, { logError });
+
+    expect(() => socket.emit("disconnecting", "transport close")).not.toThrow();
+    socket.emit("disconnect", "transport close");
+    expect(order).toEqual(["presence", "rooms(this ok)", "metrics:transport close"]);
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError.mock.calls[0][0]).toContain("disconnecting listener failed for sock-1");
+  });
+
+  it("catches a rejection returned by an async lifecycle listener", async () => {
+    const socket = fakeSocket();
+    socket.on("disconnect", async () => {
+      throw new Error("versus cleanup failed");
+    });
+    const logError = vi.fn();
+    guardLifecycleListeners(socket, { logError });
+    socket.emit("disconnect", "ping timeout");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(logError).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the listener count and order", () => {
+    const socket = fakeSocket();
+    const a = () => {};
+    const b = () => {};
+    socket.on("disconnecting", a);
+    socket.on("disconnecting", b);
+    guardLifecycleListeners(socket, { logError: vi.fn() });
+    expect(socket.listenerCount("disconnecting")).toBe(2);
+    expect(socket.listeners("disconnecting")).not.toContain(a);
   });
 });
 

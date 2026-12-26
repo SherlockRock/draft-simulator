@@ -46,6 +46,7 @@ const otelMetrics = require("./tracing");
 const {
   createSocketHandlerWrapper,
   setupRoomHandlers,
+  guardLifecycleListeners,
   installProcessErrorHandlers,
 } = require("./socketHandlers/socketBoundary");
 
@@ -203,6 +204,10 @@ async function main() {
       }
       console.log(`Client disconnected: ${socket.id} (${reason})`);
     });
+
+    // Last: every disconnecting/disconnect listener registered above, by any
+    // module, now runs behind the error boundary.
+    guardLifecycleListeners(socket);
   });
 
   const PORT = process.env.PORT || 5000;
