@@ -30,6 +30,7 @@ const { router: scoutingRouter } = require("./routes/scouting");
 const User = require("./models/User");
 const Draft = require("./models/Draft");
 const setupAssociations = require("./models/associations");
+const { ensureIndexesInBackground } = require("./utils/foreignKeyIndexes");
 const socketService = require("./middleware/socketService");
 const { setupVersusHandlers } = require("./socketHandlers/versusHandlers");
 const { setupNavigatorHandlers } = require("./socketHandlers/navigatorHandlers");
@@ -241,6 +242,9 @@ async function main() {
   const PORT = process.env.PORT || 5000;
   server.listen(PORT, () => {
     console.log(`server running on PORT ${PORT}`);
+    // Builds any index the deploy-time migration skipped (it gives up rather
+    // than wait behind open transactions). Never throws; no-op once built.
+    ensureIndexesInBackground(sequelize);
   });
 }
 
