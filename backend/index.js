@@ -1,5 +1,6 @@
 const express = require("express");
 const cookieParser = require("cookie-parser");
+const compression = require("compression");
 const sequelize = require("./config/database");
 const { metrics } = require("@opentelemetry/api");
 const { registerDbPoolMetrics } = require("./observability/dbPoolMetrics");
@@ -104,6 +105,10 @@ async function main() {
 
   app.set("trust proxy", 1);
 
+  // gzip/brotli for JSON responses >= 1 KB (canvas snapshots compress ~6-8x).
+  // No route streams (no res.write/flush/SSE), and socket.io handles its own
+  // requests before Express, so buffering here is safe.
+  app.use(compression({ threshold: 1024 }));
   app.use(cookieParser());
   app.use(express.json());
 
