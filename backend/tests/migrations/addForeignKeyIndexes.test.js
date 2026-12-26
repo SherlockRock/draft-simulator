@@ -225,7 +225,15 @@ describe("add-foreign-key-indexes migration", () => {
     };
     await expect(migration.up(queryInterface)).resolves.toBeUndefined();
     expect(connection.statements).toContain("SET lock_timeout = 3000");
-    expect(connection.statements).toContain("SET statement_timeout = 120000");
+    // The statement timeout is what is left of the 2 min budget, so a loaded
+    // machine can spend a millisecond or two before the first SET: allow it
+    // (an exact 120000 flaked under load).
+    const timeouts = connection.statements
+      .filter((sql) => sql.startsWith("SET statement_timeout = "))
+      .map((sql) => Number(sql.slice("SET statement_timeout = ".length)));
+    expect(timeouts.length).toBeGreaterThan(0);
+    expect(timeouts[0]).toBeLessThanOrEqual(120000);
+    expect(timeouts[0]).toBeGreaterThan(110000);
     expect(released).toBe(connection);
   });
 
