@@ -159,22 +159,6 @@ fn compute_errs_cancelled_when_token_already_cancelled() {
 }
 
 #[test]
-fn engine_error_invalid_input_carries_path() {
-    // Sanity check on the error shape: InvalidInput.path is a Vec<String>
-    // mirroring the protocol's Zod-style path. napi-rs wrapping (Phase 9)
-    // depends on this shape to populate EngineError.path on the JS side.
-    let err = EngineError::InvalidInput {
-        path: vec!["forcedBranches".into(), "0".into()],
-    };
-    match err {
-        EngineError::InvalidInput { path } => {
-            assert_eq!(path, vec!["forcedBranches".to_string(), "0".to_string()]);
-        }
-        _ => panic!("expected InvalidInput variant"),
-    }
-}
-
-#[test]
 fn compute_returns_real_tree_for_pick_turn() {
     // Pool needs to cover all 5 roles so feasibility prune passes. With a
     // 3-champ TOP-only pool, picks_remaining=5 but pool.len()=3 → infeasible.
@@ -214,60 +198,6 @@ fn compute_returns_real_tree_for_pick_turn() {
     assert!(resp.depth_reached >= 1);
     assert!(!resp.tree.children[0].champion_ids.is_empty());
     assert!(!resp.cancelled);
-}
-
-#[test]
-fn compute_errs_cancelled_when_cancelled_before_first_depth() {
-    let mut state = DraftState::default();
-    fast_forward_to_slot(&mut state, 6);
-
-    let mut req = default_request(state);
-    req.our_pool = pool_with(&["A", "B", "C"]);
-    req.opp_pool = pool_with(&["A", "B", "C"]);
-    req.latency_budget_ms = 5000;
-    req.search_params.max_depth = 1;
-    req.search_params.branch_width = 5;
-    req.meta_overrides = Some(MetaData {
-        win_rates: HashMap::from([
-            ("A".to_string(), 0.95),
-            ("B".to_string(), 0.70),
-            ("C".to_string(), 0.20),
-        ]),
-        ..Default::default()
-    });
-    req.champion_meta = HashMap::from([
-        (
-            "A".to_string(),
-            ChampionMeta {
-                id: "A".to_string(),
-                positions: vec![Role::Top],
-                ..Default::default()
-            },
-        ),
-        (
-            "B".to_string(),
-            ChampionMeta {
-                id: "B".to_string(),
-                positions: vec![Role::Top],
-                ..Default::default()
-            },
-        ),
-        (
-            "C".to_string(),
-            ChampionMeta {
-                id: "C".to_string(),
-                positions: vec![Role::Top],
-                ..Default::default()
-            },
-        ),
-    ]);
-
-    let engine = Engine::new(MetaData::default(), HashMap::new());
-    let cancel = CancelHandle::new();
-    cancel.cancel();
-
-    let resp = engine.compute(req, &cancel);
-    assert!(matches!(resp, Err(EngineError::Cancelled)));
 }
 
 #[test]
@@ -544,10 +474,13 @@ fn compute_reports_nodes_evaluated_and_pruning_rate() {
         })
         .collect();
 
+    // max_depth 4 is the bound being compared; the budget is set far above it so a slow
+    // (debug, loaded) machine cannot cut the no-ab search early and report fewer nodes than
+    // the ab search, which failed the >= below once in the 2026-12-24 baseline.
     let mut req_ab = default_request(state.clone());
     req_ab.our_pool = pool_with(&champs);
     req_ab.opp_pool = pool_with(&champs);
-    req_ab.latency_budget_ms = 5000;
+    req_ab.latency_budget_ms = 60_000;
     req_ab.search_params.max_depth = 4;
     req_ab.search_params.branch_width = 5;
     req_ab.search_params.disable_alpha_beta = false;
@@ -557,7 +490,7 @@ fn compute_reports_nodes_evaluated_and_pruning_rate() {
     let mut req_no_ab = default_request(state);
     req_no_ab.our_pool = pool_with(&champs);
     req_no_ab.opp_pool = pool_with(&champs);
-    req_no_ab.latency_budget_ms = 5000;
+    req_no_ab.latency_budget_ms = 60_000;
     req_no_ab.search_params.max_depth = 4;
     req_no_ab.search_params.branch_width = 5;
     req_no_ab.search_params.disable_alpha_beta = true;

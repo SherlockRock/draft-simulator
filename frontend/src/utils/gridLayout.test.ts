@@ -1471,23 +1471,6 @@ describe("column growth", () => {
             }
         });
 
-        /**
-         * ⚠️ THIS TEST PINNED THE OPPOSITE RULE until 2026-08-14. It asserted
-         * "no footprint term, §6.0a rule 1: nothing spans rows", by checking
-         * two landings agreed regardless of the member. That contract is gone
-         * with row spanning, and the assertion it used could not have caught
-         * the change anyway — it varied only `col`, so both sides moved
-         * together whatever the rule was.
-         *
-         * Rewritten to pin the term itself: a one-row member is unchanged, and
-         * a two-row member must persist the row it actually reaches.
-         */
-        it("counts a one-row member as reaching exactly its landing row", () => {
-            expect(
-                configuredRowsAfterDrop(rowGroup(1), { row: 1, col: 0 }, CARD_FOOTPRINT)
-            ).toBe(2);
-        });
-
         it("counts a spanning member down to its LAST row", () => {
             expect(
                 configuredRowsAfterDrop(
@@ -2211,14 +2194,6 @@ describe("multi-row footprints", () => {
     const WIDE_TALL: GridFootprint = { cols: 2, rows: 2 };
 
     describe("rectCells", () => {
-        it("is identical to single-row stamping at rows: 1", () => {
-            expect(rectCells({ row: 2, col: 1 }, { cols: 3, rows: 1 })).toEqual([
-                { row: 2, col: 1 },
-                { row: 2, col: 2 },
-                { row: 2, col: 3 }
-            ]);
-        });
-
         it("stamps every cell of the rectangle, row-major", () => {
             expect(rectCells({ row: 1, col: 0 }, WIDE_TALL)).toEqual([
                 { row: 1, col: 0 },

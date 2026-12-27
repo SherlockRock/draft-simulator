@@ -2,7 +2,7 @@ import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { upsertSummoners, insertPendingMatches, markMatchFetched, markMatchSkipped } from "./db.mjs";
 import { makeTestDb } from "./test-support.mjs";
-import { collectStatus } from "./status.mjs";
+import { collectStatus, createSlowCache } from "./status.mjs";
 
 let db;
 
@@ -79,4 +79,36 @@ test("likelyKeyExpired: pending backlog with no recent fetches", async () => {
   await db.query("UPDATE matches SET updated_at = now() - interval '2 hours'");
   const idle = await collectStatus(db, { regions: ["na1"] });
   assert.equal(idle.regions.na1.likelyKeyExpired, false);
+});
+
+test("collectStatus with a cache: slow counts refresh only after the TTL, recent counts always", async () => {
+  let clock = 1_000_000;
+  const cache = createSlowCache({ ttlMs: 60_000, now: () => clock });
+  await insertPendingMatches(db, { region: "na1", seedTier: "MASTER", seedDivision: "I", matchIds: ["NA1_1", "NA1_2"] });
+  const first = await collectStatus(db, { regions: ["na1"], cache });
+  assert.deepEqual(first.regions.na1.matches, { pending: 2, fetched: 0, skipped: 0, failed: 0 });
+  assert.equal(first.countsAt, new Date(1_000_000).toISOString());
+
+  await markMatchFetched(db, "NA1_1", fetchedFields(16));
+  clock += 59_000;
+  const cached = await collectStatus(db, { regions: ["na1"], cache });
+  assert.deepEqual(cached.regions.na1.matches, first.regions.na1.matches, "status counts still cached");
+  assert.deepEqual(cached.regions.na1.patchMix, [], "patch mix still cached");
+  assert.equal(cached.regions.na1.fetchedLast24h, 1, "recent count is live");
+  assert.equal(cached.countsAt, first.countsAt);
+
+  clock += 1_000;
+  const fresh = await collectStatus(db, { regions: ["na1"], cache });
+  assert.deepEqual(fresh.regions.na1.matches, { pending: 1, fetched: 1, skipped: 0, failed: 0 });
+  assert.deepEqual(fresh.regions.na1.patchMix, [{ patch: "15.16", count: 1 }]);
+  assert.equal(fresh.countsAt, new Date(1_060_000).toISOString());
+});
+
+test("collectStatus counts fetches inside a staleMinutes window longer than 24h", async () => {
+  await insertPendingMatches(db, { region: "na1", seedTier: "MASTER", seedDivision: "I", matchIds: ["NA1_1"] });
+  await markMatchFetched(db, "NA1_1", fetchedFields());
+  await db.query("UPDATE matches SET updated_at = now() - interval '30 hours'");
+  const s = await collectStatus(db, { regions: ["na1"], staleMinutes: 48 * 60 });
+  assert.equal(s.regions.na1.fetchedLast24h, 0);
+  assert.equal(s.regions.na1.likelyKeyExpired, false, "a 30h-old fetch is inside a 48h window");
 });

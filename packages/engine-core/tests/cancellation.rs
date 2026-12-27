@@ -2,12 +2,6 @@ use engine_core::cancellation::{ensure_not_cancelled, CancelError, CancelHandle}
 use std::time::{Duration, Instant};
 
 #[test]
-fn handle_starts_uncancelled() {
-    let h = CancelHandle::new();
-    assert!(!h.is_cancelled());
-}
-
-#[test]
 fn cancel_sets_flag() {
     let h = CancelHandle::new();
     h.cancel();

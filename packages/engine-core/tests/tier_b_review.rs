@@ -409,8 +409,15 @@ const OPT_A: &str = "Galio+MonkeyKing|top=Rumble,jungle=MonkeyKing,mid=Galio";
 const OPT_B: &str = "MonkeyKing+Syndra|top=Rumble,jungle=MonkeyKing,mid=Syndra";
 const OPT_C: &str = "Ahri+LeeSin|top=Rumble,jungle=LeeSin,mid=Ahri";
 
-/// The LIVE universe, as `tests/tier_b.rs` builds it.
+/// The LIVE universe, as `tests/tier_b.rs` builds it. Built once per test binary and cloned per
+/// caller: about 60 tests ask for it, and rebuilding it from the shipped files each time was a
+/// large share of this file's runtime. Every caller gets its own copy, so none can see another's.
 fn live() -> LiveUniverse {
+    static LIVE: std::sync::OnceLock<LiveUniverse> = std::sync::OnceLock::new();
+    LIVE.get_or_init(build_live).clone()
+}
+
+fn build_live() -> LiveUniverse {
     #[derive(Deserialize)]
     struct MetaVersion {
         version: String,
