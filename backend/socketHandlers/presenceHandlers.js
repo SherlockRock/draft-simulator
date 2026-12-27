@@ -34,6 +34,10 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
   // set after its async ACL lookup: a leaveCanvas processed while the check
   // was in flight cancels the join instead of leaving ghost membership.
   const wantedCanvases = new Set();
+  // Set on "disconnecting". A join whose ACL lookup was still in flight must
+  // not register presence after the disconnect cleanup below has already run:
+  // nothing would ever remove that ghost.
+  let disconnected = false;
 
   wrapSocketHandler(socket, "joinCanvas", async (data) => {
     const canvasId = data?.canvasId;
@@ -54,6 +58,7 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
         canvasId,
         level: "view",
       });
+      if (disconnected || socket.connected === false) return;
       if (!wantedCanvases.has(canvasId)) return;
       if (user && store.revocationCount(canvasId, user.userId) !== revocationsSeen) {
         throw new NotAuthorizedError();
@@ -352,6 +357,8 @@ function setupPresenceHandlers(socket, store, wrapSocketHandler) {
   });
 
   socket.on("disconnecting", () => {
+    disconnected = true;
+    wantedCanvases.clear();
     for (const { canvasId, userId } of store.clearInputFocusesOf(socket.id)) {
       socket.to(canvasId).emit("inputFocusPresence", { canvasId, userId, target: null });
     }
