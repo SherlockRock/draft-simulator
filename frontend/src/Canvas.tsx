@@ -280,6 +280,7 @@ import {
 import {
     cardModeFor,
     zoomedOutCssZoom,
+    zoomedOutCzRule,
     DEFAULT_ZOOMED_OUT_TUNING as zoomedOutTuning
 } from "./utils/zoomedOutNames";
 import { ANNOTATION_FONT_PX } from "./utils/annotationStyle";
@@ -8791,6 +8792,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         }}
                     />
                 </div>
+                {/* `--cz` lives on its readers' class, not on the world layer
+                    below: there it would restyle every descendant on each
+                    step. Quantised, so a zoom gesture rewrites this rule a few
+                    times rather than every frame, and a pan never does. */}
+                <style>{zoomedOutCzRule(zoomedOutCz())}</style>
                 {/*
                   The world layer. Everything positioned in world coordinates
                   lives in this ONE element and NOTHING else does — a transformed
@@ -8826,9 +8832,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     style={{
                         transform: worldTransform(props.viewport()),
                         "transform-origin": "0 0",
-                        // Quantised, so a zoom gesture rewrites it a few times
-                        // rather than every frame, and a pan never does.
-                        "--cz": String(zoomedOutCz()),
                         "--zo-name": `${zoomedOutTuning.nameMinPx}px`,
                         "--zo-scale": String(zoomedOutTuning.maxHeaderScale),
                         "--zo-group": `${zoomedOutTuning.groupNameMinPx}px`

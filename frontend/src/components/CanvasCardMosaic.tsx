@@ -4,6 +4,7 @@ import { resolveChampion } from "../utils/constants";
 import type { SlotPhase } from "../utils/canvasSearch";
 import type { RemoteFocus } from "../hooks/useInputFocusPresence";
 import { FIRST_PICK_GOLD } from "./CanvasSlot";
+import { ZOOMED_OUT_CZ_CLASS } from "../utils/zoomedOutNames";
 import BlankSquare from "/src/assets/BlankSquare.webp";
 
 /**
@@ -123,7 +124,7 @@ const MosaicTile: Component<{
                     <div
                         data-winner-mark="tile"
                         aria-label="Won"
-                        class="pointer-events-none absolute top-[6%] z-[5] flex items-center justify-center rounded-full bg-darius-bg/85 text-darius-ember"
+                        class={`${ZOOMED_OUT_CZ_CLASS} pointer-events-none absolute top-[6%] z-[5] flex items-center justify-center rounded-full bg-darius-bg/85 text-darius-ember`}
                         classList={{
                             "left-[5%]": side() === "left",
                             "right-[5%]": side() === "right"

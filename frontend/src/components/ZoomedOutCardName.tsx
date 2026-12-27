@@ -1,4 +1,4 @@
-import { HEADER_HEIGHT_EM } from "../utils/zoomedOutNames";
+import { HEADER_HEIGHT_EM, ZOOMED_OUT_CZ_CLASS } from "../utils/zoomedOutNames";
 
 /**
  * The zoomed-out header (see utils/zoomedOutNames.ts): the draft name only,
@@ -10,8 +10,9 @@ import { HEADER_HEIGHT_EM } from "../utils/zoomedOutNames";
  * root, so it selects and drags exactly like the card.
  *
  * The font is the smallest of three, all CSS so a zoom step runs no Solid code:
- * - `--zo-name` on screen (`--cz` is the quantised zoom; both live on the world
- *   layer, set from the tuning in Canvas.tsx);
+ * - `--zo-name` on screen (`--cz` is the quantised zoom, set on
+ *   ZOOMED_OUT_CZ_CLASS; `--zo-name` lives on the world layer, from the tuning
+ *   in Canvas.tsx);
  * - what the card's width holds (~9 glyphs at 0.11 of it);
  * - what keeps the header within `--zo-scale` × the card's own header height.
  * Padding is in `em`, so it scales with the text.
@@ -24,7 +25,7 @@ export const ZoomedOutNameHeader = (props: {
 }) => (
     <div
         data-zoomed-out-name="header"
-        class="absolute inset-x-0 top-0 z-20 overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-card-hover px-[0.7em] pb-[0.4em] pt-[0.45em]"
+        class={`${ZOOMED_OUT_CZ_CLASS} absolute inset-x-0 top-0 z-20 overflow-hidden rounded-t-xl border-b border-darius-border/80 bg-darius-card-hover px-[0.7em] pb-[0.4em] pt-[0.45em]`}
         style={{
             "font-size": `min(calc(var(--zo-name, 12px) / var(--cz, 1)), ${props.cardWidthPx * 0.11}px, calc(${props.nativeHeaderPx / HEADER_HEIGHT_EM}px * var(--zo-scale, 1)))`,
             "max-height": `calc(${props.nativeHeaderPx}px * var(--zo-scale, 1))`
