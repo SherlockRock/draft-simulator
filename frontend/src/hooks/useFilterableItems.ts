@@ -37,6 +37,13 @@ interface UseMultiFilterableItemsReturn<T> {
     clearFilters: () => void;
 }
 
+// Wrappers are built once per hook. <For> keys rows by reference, so building
+// fresh wrappers inside the memo would recreate every row's DOM on each
+// keystroke or category toggle instead of only adding and removing rows.
+function wrapItems<T>(items: T[]): FilteredItemWithIndex<T>[] {
+    return items.map((item, index) => ({ item, originalIndex: index }));
+}
+
 export function useMultiFilterableItems<T extends FilterableItem>(
     options: UseFilterableItemsOptions<T>
 ): UseMultiFilterableItemsReturn<T> {
@@ -59,14 +66,13 @@ export function useMultiFilterableItems<T extends FilterableItem>(
         });
     };
 
+    const wrappedItems = wrapItems(options.items);
+
     const filteredItems = createMemo(() => {
         const search = searchText().toLowerCase();
         const selected = selectedCategories();
 
-        let result: FilteredItemWithIndex<T>[] = options.items.map((item, index) => ({
-            item,
-            originalIndex: index
-        }));
+        let result = wrappedItems;
 
         // Filter by categories (union — match ANY selected category)
         if (selected.size > 0 && options.categoryMap) {
@@ -125,15 +131,14 @@ export function useFilterableItems<T extends FilterableItem>(
 
     const categories = options.categoryMap ? Object.keys(options.categoryMap) : [];
 
+    const wrappedItems = wrapItems(options.items);
+
     const filteredItems = createMemo(() => {
         const search = searchText().toLowerCase();
         const category = selectedCategory();
 
         // Start with all items, preserving original indices
-        let result: FilteredItemWithIndex<T>[] = options.items.map((item, index) => ({
-            item,
-            originalIndex: index
-        }));
+        let result = wrappedItems;
 
         // Filter by category first (if selected)
         if (category && options.categoryMap && options.categoryMap[category]) {
