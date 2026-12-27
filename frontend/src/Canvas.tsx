@@ -284,6 +284,7 @@ import {
     DEFAULT_ZOOMED_OUT_TUNING as zoomedOutTuning
 } from "./utils/zoomedOutNames";
 import { ANNOTATION_FONT_PX } from "./utils/annotationStyle";
+import { createCardCulling } from "./utils/canvasCulling";
 import { createRemoteCursorTracker } from "./utils/remoteCursors";
 import { createLaserTrailTracker } from "./utils/laserTrails";
 import { createLaserKeyTracker } from "./utils/laserKey";
@@ -1426,6 +1427,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     let canvasContainerRef: HTMLDivElement | undefined;
     const [canvasContainerEl, setCanvasContainerEl] = createSignal<HTMLDivElement>();
+    // Cards far outside the container skip rendering (utils/canvasCulling.ts).
+    const registerCardForCulling = createCardCulling(canvasContainerEl);
 
     // getBoundingClientRect forces synchronous layout; the drag loop writes the
     // store (invalidating layout) between reads, so per-event reads thrash.
@@ -8919,6 +8922,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                             {(cd) => (
                                                 <CanvasCard
                                                     canvasId={canvasId()}
+                                                    registerForCulling={
+                                                        registerCardForCulling
+                                                    }
                                                     canvasDraft={cd}
                                                     addBox={addBox}
                                                     deleteBox={deleteBox}
@@ -9097,6 +9103,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                         return (
                                             <CanvasCard
                                                 canvasId={canvasId()}
+                                                registerForCulling={
+                                                    registerCardForCulling
+                                                }
                                                 canvasDraft={cd}
                                                 addBox={addBox}
                                                 deleteBox={deleteBox}
@@ -9262,6 +9271,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         {(cd) => (
                             <CanvasCard
                                 canvasId={canvasId()}
+                                registerForCulling={registerCardForCulling}
                                 canvasDraft={cd}
                                 addBox={addBox}
                                 deleteBox={deleteBox}
