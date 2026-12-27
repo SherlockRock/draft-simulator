@@ -16,7 +16,9 @@ export async function makeTestDb(name) {
   await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
   await admin.query(`CREATE DATABASE ${name}`);
   await admin.end();
-  const db = createDb(`postgresql://rsmith@/${name}?host=${SOCKET}`);
+  // Same server and role as the admin URL, so TEST_ADMIN_DATABASE_URL alone
+  // points the whole suite at another cluster.
+  const db = createDb(ADMIN_URL.replace(/\/postgres(\?|$)/, `/${name}$1`));
   await migrate(db);
   return db;
 }
