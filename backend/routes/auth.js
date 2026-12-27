@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { google } = require("googleapis");
+const { OAuth2Client } = require("google-auth-library");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const helpers = require("../helpers");
@@ -35,7 +35,7 @@ const refreshTokenCookieOptions = {
   maxAge: REFRESH_TOKEN_MAX_AGE_MS,
 };
 
-const oauth2Client = new google.auth.OAuth2(
+const oauth2Client = new OAuth2Client(
   process.env.GOOGLE_CLIENT_ID,
   process.env.GOOGLE_CLIENT_SECRET,
   `${process.env.FRONTEND_ORIGIN}/oauth2callback`,
