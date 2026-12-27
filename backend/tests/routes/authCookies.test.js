@@ -50,11 +50,11 @@ beforeEach(() => {
 
 describe("auth cookies persist across browser restarts", () => {
   it("Google sign-in sets a 1-day access cookie and a 30-day refresh cookie", async () => {
-    const { google } = require("googleapis");
-    vi.spyOn(google.auth.OAuth2.prototype, "getToken").mockResolvedValue({
+    const { OAuth2Client } = require("google-auth-library");
+    vi.spyOn(OAuth2Client.prototype, "getToken").mockResolvedValue({
       tokens: { id_token: "id-token" },
     });
-    vi.spyOn(google.auth.OAuth2.prototype, "verifyIdToken").mockResolvedValue({
+    vi.spyOn(OAuth2Client.prototype, "verifyIdToken").mockResolvedValue({
       getPayload: () => ({ email: "test@example.com", name: "Test", picture: null }),
     });
     vi.spyOn(User, "findOne").mockResolvedValue({
