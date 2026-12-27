@@ -1,9 +1,15 @@
-const { getActiveDraftIds, getState } = require("./versusStateManager");
+const {
+  getActiveDraftIds,
+  getState,
+  sweepIdleStates,
+} = require("./versusStateManager");
 const { processPickLock } = require("../socketHandlers/versusHandlers");
 const { VERSUS_PICK_ORDER } = require("../utils/versusPickOrder");
 const log = require("../utils/logger");
 
 const PICK_TIMER_DURATION = 30000; // 30 seconds in milliseconds
+// Free idle draft state every 30 ticks (30 s).
+const SWEEP_EVERY_TICKS = 30;
 
 let timerInterval = null;
 let io = null;
@@ -26,8 +32,19 @@ function initializeTimerService(socketIo) {
 /**
  * Check all active drafts for timer expiry
  */
+function draftRoomSize(draftId) {
+  return io.sockets.adapter.rooms.get(`draft:${draftId}`)?.size ?? 0;
+}
+
 async function checkTimers() {
   if (!io) return;
+
+  cleanupCounter++;
+  if (cleanupCounter >= SWEEP_EVERY_TICKS) {
+    cleanupCounter = 0;
+    const freed = sweepIdleStates(draftRoomSize);
+    if (freed > 0) log.debug(`Freed state for ${freed} idle versus drafts`);
+  }
 
   const activeDraftIds = getActiveDraftIds();
 
@@ -69,4 +86,5 @@ function stopTimerService() {
 module.exports = {
   initializeTimerService,
   stopTimerService,
+  checkTimers,
 };
