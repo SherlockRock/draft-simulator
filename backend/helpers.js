@@ -55,14 +55,6 @@ async function generateUniqueCanvasDraftName(
   const { CanvasDraft } = require("./models/Canvas");
   const Draft = require("./models/Draft");
 
-  const MAX_NAME_LENGTH = 250; // Leave room for number suffix
-  let trimmedBaseName = baseName;
-
-  // Trim base name if too long
-  if (baseName.length > MAX_NAME_LENGTH) {
-    trimmedBaseName = baseName.substring(0, MAX_NAME_LENGTH);
-  }
-
   const canvasDrafts = await CanvasDraft.findAll({
     where: { canvas_id: canvasId },
     include: [
@@ -82,34 +74,57 @@ async function generateUniqueCanvasDraftName(
       .map((cd) => cd.Draft.name)
   );
 
+  return uniqueDraftNameInSet(baseName, existingNames);
+}
+
+// Draft.name and CanvasGroup.name are STRING (VARCHAR(255)).
+const MAX_NAME_COLUMN_LENGTH = 255;
+
+/**
+ * "Name" -> "Name 1", "Name 3" -> "Name 4", ... the first candidate not in
+ * `existingNames`. Shared by the draft and group name generators.
+ *
+ * BigInt, not parseInt: a suffix past 2^53 ("Game 99999999999999999999")
+ * parses to a float that `+ 1` no longer changes, and then a collision kept
+ * this synchronous loop spinning forever (one request froze the server). With
+ * BigInt every candidate is distinct, so the loop ends after at most
+ * existingNames.size + 1 tries. The base is shortened, never the number, so
+ * the result fits the column.
+ */
+function nextNumberedName(name, existingNames) {
+  const numberMatch = name.match(/^(.+?)\s+(\d+)$/);
+  const base = numberMatch ? numberMatch[1] : name;
+  let counter = numberMatch ? BigInt(numberMatch[2]) + 1n : 1n;
+
+  const candidate = () => {
+    const suffix = ` ${counter}`;
+    const room = Math.max(1, MAX_NAME_COLUMN_LENGTH - suffix.length);
+    return `${base.substring(0, room)}${suffix}`;
+  };
+
+  let candidateName = candidate();
+  while (existingNames.has(candidateName)) {
+    counter += 1n;
+    candidateName = candidate();
+  }
+  return candidateName;
+}
+
+function uniqueDraftNameInSet(baseName, existingNames) {
+  const MAX_NAME_LENGTH = 250; // Leave room for number suffix
+  let trimmedBaseName = baseName;
+
+  // Trim base name if too long
+  if (baseName.length > MAX_NAME_LENGTH) {
+    trimmedBaseName = baseName.substring(0, MAX_NAME_LENGTH);
+  }
+
   // If base name is unique, return it
   if (!existingNames.has(trimmedBaseName)) {
     return trimmedBaseName;
   }
 
-  // Name collision detected - parse existing number from name if present
-  const numberMatch = trimmedBaseName.match(/^(.+?)\s+(\d+)$/);
-  let baseNameWithoutNumber;
-  let startingCounter;
-
-  if (numberMatch) {
-    baseNameWithoutNumber = numberMatch[1];
-    startingCounter = parseInt(numberMatch[2], 10) + 1;
-  } else {
-    baseNameWithoutNumber = trimmedBaseName;
-    startingCounter = 1;
-  }
-
-  // Find the next available number
-  let counter = startingCounter;
-  let candidateName = `${baseNameWithoutNumber} ${counter}`;
-
-  while (existingNames.has(candidateName)) {
-    counter++;
-    candidateName = `${baseNameWithoutNumber} ${counter}`;
-  }
-
-  return candidateName;
+  return nextNumberedName(trimmedBaseName, existingNames);
 }
 
 /**
@@ -135,27 +150,7 @@ async function generateUniqueCanvasGroupName(baseName, canvasId, transaction = n
     return baseName;
   }
 
-  const numberMatch = baseName.match(/^(.+?)\s+(\d+)$/);
-  let baseNameWithoutNumber;
-  let startingCounter;
-
-  if (numberMatch) {
-    baseNameWithoutNumber = numberMatch[1];
-    startingCounter = parseInt(numberMatch[2], 10) + 1;
-  } else {
-    baseNameWithoutNumber = baseName;
-    startingCounter = 1;
-  }
-
-  let counter = startingCounter;
-  let candidateName = `${baseNameWithoutNumber} ${counter}`;
-
-  while (existingNames.has(candidateName)) {
-    counter++;
-    candidateName = `${baseNameWithoutNumber} ${counter}`;
-  }
-
-  return candidateName;
+  return nextNumberedName(baseName, existingNames);
 }
 
 module.exports = {
@@ -163,5 +158,7 @@ module.exports = {
   decrypt,
   draftHasSharedWithUser,
   generateUniqueCanvasDraftName,
+  uniqueDraftNameInSet,
+  nextNumberedName,
   generateUniqueCanvasGroupName,
 };
