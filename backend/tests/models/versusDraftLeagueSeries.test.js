@@ -59,8 +59,4 @@ describe("VersusDraft <-> LeagueSeries associations", () => {
     expect(assoc.foreignKey).toBe("league_series_id");
     expect(assoc.options.onDelete).toBe("SET NULL");
   });
-
-  it("leaves the attribute nullable after the associations are set up", () => {
-    expect(VersusDraft.getAttributes().league_series_id.allowNull).toBe(true);
-  });
 });

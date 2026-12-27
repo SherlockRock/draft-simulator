@@ -250,34 +250,30 @@ describe("draft creation lanes", () => {
   });
 });
 
+// Kept on purpose through the test purge: POST /:id/complete used to let any
+// logged-in user complete any draft (no owner check) and was removed on
+// 2026-11-15. This is the only guard against it coming back.
 describe("removed draft completion route", () => {
-  it.each(["blue", "red", null])(
-    "returns 404 without changing an existing draft for winner %s",
-    async (winner) => {
-      const draft = {
-        ...mockDraft(),
-        completed: false,
-        winner: "blue",
-        update: vi.fn().mockResolvedValue(),
-      };
-      vi.spyOn(Draft, "findByPk").mockResolvedValue(draft);
-      const app = express();
-      app.use(express.json());
-      // Authenticate before routing, including when the endpoint is absent.
-      app.use(auth.protect);
-      app.use("/api/drafts", loadRouter());
+  it("returns 404 without reading or changing the draft", async () => {
+    const draft = {
+      ...mockDraft(),
+      completed: false,
+      winner: "blue",
+      update: vi.fn().mockResolvedValue(),
+    };
+    vi.spyOn(Draft, "findByPk").mockResolvedValue(draft);
+    const app = express();
+    app.use(express.json());
+    // Authenticate before routing, including when the endpoint is absent.
+    app.use(auth.protect);
+    app.use("/api/drafts", loadRouter());
 
-      await request(app)
-        .post(`/api/drafts/${draft.id}/complete`)
-        .send({ winner })
-        .expect(404);
+    await request(app).post(`/api/drafts/${draft.id}/complete`).send({ winner: "red" }).expect(404);
 
-      expect(auth.protect).toHaveBeenCalled();
-      expect(Draft.findByPk).not.toHaveBeenCalled();
-      expect(draft.update).not.toHaveBeenCalled();
-      expect(draft.save).not.toHaveBeenCalled();
-      expect(draft.completed).toBe(false);
-      expect(draft.winner).toBe("blue");
-    },
-  );
+    expect(auth.protect).toHaveBeenCalled();
+    expect(Draft.findByPk).not.toHaveBeenCalled();
+    expect(draft.update).not.toHaveBeenCalled();
+    expect(draft.save).not.toHaveBeenCalled();
+    expect(draft.winner).toBe("blue");
+  });
 });

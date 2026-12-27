@@ -19,3 +19,11 @@ thiserror = "1"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# `cargo test` builds at opt-level 1. The engine tests run real searches, and at
+# opt-level 0 tests/tier_b_review.rs alone took ~500 s of CPU (~70 s at 1) and
+# its sealed-run pin flaked when a debug-speed depth check hit the search's 300 s
+# wall budget. Compile time is about the same as opt-level 0. The test profile
+# inherits dev, so debug assertions and overflow checks stay on.
+[profile.test]
+opt-level = 1

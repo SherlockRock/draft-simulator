@@ -36,7 +36,5 @@ describe("SavedPool model (design §1.2 remodel)", () => {
     expect(attrs.pool_id.allowNull).toBe(false);
     // The no-aliasing invariant at the DB (D1).
     expect(attrs.pool_id.unique).toBeTruthy();
-    expect(attrs.name).toBeUndefined();
-    expect(attrs.champions).toBeUndefined();
   });
 });

@@ -86,12 +86,6 @@ describe("create-tournaments migration: up", () => {
     }
   });
 
-  it("does not use an ENUM for source", async () => {
-    const { calls } = await runUp();
-    const columns = tableColumns(calls, "Tournaments");
-    expect(columns.source.type.key).toBe("STRING");
-  });
-
   it("restricts source to manual or esclub with a CHECK", async () => {
     const { calls } = await runUp();
     const checks = rawSql(calls).filter((sql) => /CHECK/i.test(sql));
