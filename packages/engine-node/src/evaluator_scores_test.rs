@@ -20,6 +20,7 @@
 //!   cargo test -p engine-node --release evaluator_scores -- --ignored --nocapture
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::fs;
 use std::time::Instant;
 
@@ -79,8 +80,8 @@ fn production_context(
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta,
-        meta,
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(meta),
         phase_weights_blue: phase_weights_blue(),
         phase_weights_red: phase_weights_red(),
         synergy_multiplier: 1.0,
@@ -88,6 +89,7 @@ fn production_context(
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 

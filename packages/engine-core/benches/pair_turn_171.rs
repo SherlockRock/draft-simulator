@@ -7,6 +7,7 @@ use engine_core::rayon_pool::ensure_rayon_pool;
 use engine_core::role_solver::ChampionMeta;
 use engine_core::search::{search_with_stats, SearchParams};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 fn pool_with(champs: &[String]) -> TeamPool {
     TeamPool {
@@ -119,8 +120,8 @@ fn synthetic_fixture() -> (DraftState, SearchParams, EvalContext) {
             out_of_role: 0.25,
             out_of_pool: 0.75,
         },
-        champion_meta,
-        meta: MetaData::default(),
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(MetaData::default()),
         phase_weights_blue: weights_blue(),
         phase_weights_red: weights_red(),
         synergy_multiplier: 1.0,
@@ -128,6 +129,7 @@ fn synthetic_fixture() -> (DraftState, SearchParams, EvalContext) {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     };
 
     (state, params, ctx)

@@ -78,8 +78,10 @@ pub struct EvalContext {
     pub our_picks: Vec<String>,
     pub opp_picks: Vec<String>,
     pub penalties: Penalties,
-    pub champion_meta: HashMap<String, ChampionMeta>,
-    pub meta: MetaData,
+    /// Shared, read-only: `for_perspective` clones the context once per scored
+    /// position, so these tables are behind an `Arc` rather than deep-copied.
+    pub champion_meta: Arc<HashMap<String, ChampionMeta>>,
+    pub meta: Arc<MetaData>,
     pub phase_weights_blue: PhaseWeightTable,
     pub phase_weights_red: PhaseWeightTable,
     pub synergy_multiplier: f64,
@@ -90,6 +92,11 @@ pub struct EvalContext {
     /// `for_perspective` when `meta.fm` is set — the hot path. `None` means
     /// "compute on demand" (direct `score_pick` callers, tests).
     pub fm: Option<FmPerspective>,
+    /// `flex_retention_for_picks(our_picks)` for THIS perspective. Filled by
+    /// `for_perspective` (the hot path: `score_pick` reads it three times per
+    /// candidate and it depends only on `our_picks`). `None` means "compute on
+    /// demand" (direct `score_pick` callers, tests).
+    pub flex: Option<f64>,
 }
 
 impl EvalContext {
@@ -114,6 +121,7 @@ impl EvalContext {
                 next.opp_picks = state.blue_picks.clone();
             }
         }
+        next.flex = Some(flex_retention_for_picks(&next.our_picks, &next.champion_meta));
         next.fm = self
             .meta
             .fm
@@ -300,6 +308,9 @@ fn information_value_for(_champion_id: &str, _role: Role, ctx: &EvalContext) -> 
 }
 
 fn flex_retention_for(_champion_id: &str, ctx: &EvalContext) -> f64 {
+    if let Some(flex) = ctx.flex {
+        return flex;
+    }
     flex_retention_for_picks(&ctx.our_picks, &ctx.champion_meta)
 }
 
