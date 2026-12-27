@@ -235,6 +235,8 @@ const ChampionPicker: Component<ChampionPickerProps> = (props) => {
                                             >
                                                 <img
                                                     src={champion.img}
+                                                    loading="lazy"
+                                                    decoding="async"
                                                     alt={champion.name}
                                                     draggable={false}
                                                     class="h-full w-full object-cover"

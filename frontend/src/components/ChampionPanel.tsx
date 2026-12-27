@@ -254,6 +254,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                 >
                                     <img
                                         src={champ.img}
+                                        loading="lazy"
+                                        decoding="async"
                                         alt={champ.name}
                                         class="h-full w-full object-cover opacity-50"
                                         title={`${champ.name} - ${groupProps.group.label} ${getDraftPositionText(pickIndex)}`}
@@ -354,6 +356,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                                             >
                                                                 <img
                                                                     src={champ.img}
+                                                                    loading="lazy"
+                                                                    decoding="async"
                                                                     alt={champ.name}
                                                                     class="h-full w-full object-cover opacity-50"
                                                                     onError={
@@ -434,6 +438,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                                         >
                                                             <img
                                                                 src={champ.img}
+                                                                loading="lazy"
+                                                                decoding="async"
                                                                 alt={champ.name}
                                                                 class={`h-full w-full object-cover ${
                                                                     isPicked() &&
@@ -579,6 +585,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                                     >
                                                         <img
                                                             src={champ.img}
+                                                            loading="lazy"
+                                                            decoding="async"
                                                             alt={champ.name}
                                                             class={`h-full w-full object-cover ${
                                                                 (isPicked() ||
