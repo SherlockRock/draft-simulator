@@ -4,7 +4,7 @@ const fs = require("fs");
 const NavigatorSnapshot = require("../models/NavigatorSnapshot");
 const { getCrossGameExclusions } = require("../utils/navigatorSeriesRestrictions");
 const { Engine, CancelToken } = require("@draft-sim/engine-node");
-const { currentTurn } = require("../utils/navigatorTurns");
+const { currentTurn, getTurn, TOTAL_TURNS } = require("../utils/navigatorTurns");
 
 const CHAMPION_META_PATH = path.resolve(
   __dirname,
@@ -21,8 +21,56 @@ const FM_WEIGHTS_PATH = path.resolve(
 
 const EXPECTED_PROTOCOL_MAJOR = 1;
 
-// αβ's 5000ms is the compute deadline (it's a one-shot algorithm).
+// αβ's 5000ms is the compute deadline (it's a one-shot algorithm). With the
+// structural depth below the engine normally finishes far inside it, so it is
+// a ceiling for a slow or contended box, not the typical wait.
 const AB_COMPUTE_BUDGET_MS = 5000;
+
+const SEARCH_BRANCH_WIDTH = 5;
+const SEARCH_SINGLE_PAIR_TOP_K = 32;
+const MAX_SEARCH_DEPTH = 8;
+
+// Slots that open a two-pick turn. Mirrors `pair_start` in
+// packages/engine-core/src/draft_state.rs TURN_SEQUENCE: the engine expands
+// slots 7-8, 9-10 and 17-18 as one ply.
+const PAIR_START_SLOTS = new Set([7, 9, 17]);
+const PAIR_END_SLOTS = new Set([8, 10, 18]);
+
+// Search depth from draft structure alone (never machine speed). A ply
+// multiplies the tree by about branchWidth (singlePairTopK for a pair ply:
+// inner pair nodes keep the K they recursed); response bytes and compute grow
+// with that product. A single pick ply is weighted one more than a ban ply
+// (branchWidth + 1): a pick changes both comps' evaluation, and with that
+// weight the rule lands on the deepest depth origin/main reached under its
+// 5 s budget on every slot except 7, 9, 15 and 16, where it goes one ply
+// deeper. Deepen while the product stays at or below branchWidth^5 (five ban
+// plies: slots 0-1) and floor at the engine's depth 2 at a pair start.
+function targetDepthForSlot(
+  slot,
+  branchWidth = SEARCH_BRANCH_WIDTH,
+  singlePairTopK = SEARCH_SINGLE_PAIR_TOP_K,
+) {
+  const maxLeaves = branchWidth ** 5;
+  let leaves = 1;
+  let depth = 0;
+  for (let idx = slot; idx < TOTAL_TURNS; idx++) {
+    // A pair's second slot is consumed with its first, unless it is the
+    // current turn (the engine then expands it as a single).
+    if (idx !== slot && PAIR_END_SLOTS.has(idx)) continue;
+    let factor = branchWidth;
+    if (PAIR_START_SLOTS.has(idx)) factor = singlePairTopK;
+    else if (getTurn(idx).type === "pick") factor = branchWidth + 1;
+    if (depth >= 1 && leaves * factor > maxLeaves) {
+      return PAIR_START_SLOTS.has(slot) ? Math.max(depth, 2) : depth;
+    }
+    leaves *= factor;
+    depth += 1;
+  }
+  // The whole rest of the draft fits: ask for the old cap. The engine stops at
+  // the plies left and reports the depth asked for, so the response is the
+  // one origin/main returned once its loop had run to depth 8.
+  return MAX_SEARCH_DEPTH;
+}
 
 // Response byte cap: the largest response origin/main sent under the 5 s
 // budget (slot 1, depth 5: 1119 KiB of JSON with 6 champions per role). A
@@ -276,10 +324,10 @@ async function buildEngineRequest(session, events, exclusions, forcedBranches = 
     },
     config: {
       search: {
-        branchWidth: 5,
+        branchWidth: SEARCH_BRANCH_WIDTH,
         pairBranchWidth: 500,
-        singlePairTopK: 32,
-        maxDepth: 8,
+        singlePairTopK: SEARCH_SINGLE_PAIR_TOP_K,
+        maxDepth: targetDepthForSlot(turnIndex),
         broadDepth: 8,
         extensionTurnThreshold: 8,
         latencyBudgetMs: AB_COMPUTE_BUDGET_MS,
@@ -508,6 +556,8 @@ async function shutdownEngine() {
 
 module.exports = {
   computeForDraft,
+  buildEngineRequest,
+  targetDepthForSlot,
   makePartialRecorder,
   isOversizedPartial,
   capResponse,
