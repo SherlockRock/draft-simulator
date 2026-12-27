@@ -1,5 +1,5 @@
 import { Component, Show } from "solid-js";
-import { useNavigate, useLocation } from "@solidjs/router";
+import { A, useNavigate, useLocation } from "@solidjs/router";
 import { Pickaxe, LayoutDashboard, Swords, Compass } from "lucide-solid";
 import { useUser, getDisplayName } from "../userProvider";
 import { handleLogin, handleRevoke } from "../utils/actions";
@@ -11,6 +11,8 @@ const GlobalNavBar: Component = () => {
     const location = useLocation();
     const accessor = useUser();
     const [user, actions] = accessor();
+    // The router preloads a link's route on hover, but not on keyboard focus
+    // (see prefetchOnIntent), so the heavier workflows also warm on focus.
     const prefetchVersus = prefetchOnIntent(versusEntryRoutes);
     const prefetchNavigator = prefetchOnIntent(navigatorEntryRoutes);
 
@@ -43,15 +45,12 @@ const GlobalNavBar: Component = () => {
         <div class="global-navbar flex items-center justify-between border-b border-darius-border bg-darius-card px-6 py-3">
             {/* Brand + Flow Navigation */}
             <div class="flex items-center gap-6">
-                <span
-                    onClick={() => navigate("/")}
-                    class="cursor-pointer text-xl font-bold text-darius-text-primary"
-                >
+                <A href="/" class="text-xl font-bold text-darius-text-primary">
                     First Pick
-                </span>
+                </A>
                 <div class="flex gap-2">
-                    <button
-                        onClick={() => navigate("/")}
+                    <A
+                        href="/"
                         class={`flex items-center gap-2 rounded-md px-4 py-2 font-medium transition-colors ${
                             activeFlow() === null
                                 ? "bg-darius-ember text-white"
@@ -63,9 +62,9 @@ const GlobalNavBar: Component = () => {
                             class={activeFlow() === null ? "" : "text-darius-ember"}
                         />
                         <span>Home</span>
-                    </button>
-                    <button
-                        onClick={() => navigate("/canvas")}
+                    </A>
+                    <A
+                        href="/canvas"
                         class={`flex items-center gap-2 rounded-md px-4 py-2 font-medium transition-colors ${
                             activeFlow() === "canvas"
                                 ? "bg-darius-purple text-white"
@@ -81,10 +80,9 @@ const GlobalNavBar: Component = () => {
                             }
                         />
                         <span>Canvas</span>
-                    </button>
-                    <button
-                        onClick={() => navigate("/versus")}
-                        onPointerEnter={prefetchVersus}
+                    </A>
+                    <A
+                        href="/versus"
                         onFocus={prefetchVersus}
                         class={`flex items-center gap-2 rounded-md px-4 py-2 font-medium transition-colors ${
                             activeFlow() === "versus"
@@ -97,10 +95,9 @@ const GlobalNavBar: Component = () => {
                             class={activeFlow() === "versus" ? "" : "text-darius-crimson"}
                         />
                         <span>Versus</span>
-                    </button>
-                    <button
-                        onClick={() => navigate("/navigator")}
-                        onPointerEnter={prefetchNavigator}
+                    </A>
+                    <A
+                        href="/navigator"
                         onFocus={prefetchNavigator}
                         class={`flex items-center gap-2 rounded-md px-4 py-2 font-medium transition-colors ${
                             activeFlow() === "navigator"
@@ -113,7 +110,7 @@ const GlobalNavBar: Component = () => {
                             class={activeFlow() === "navigator" ? "" : "text-blue-400"}
                         />
                         <span>Navigator</span>
-                    </button>
+                    </A>
                 </div>
             </div>
 
@@ -131,18 +128,18 @@ const GlobalNavBar: Component = () => {
                         <span class="font-medium text-darius-text-primary">
                             {getDisplayName(user())}
                         </span>
-                        <button
-                            onClick={() => navigate("/teams")}
+                        <A
+                            href="/teams"
                             class="rounded-md border border-darius-border bg-darius-card-hover px-3 py-2 text-sm text-darius-text-secondary transition-colors hover:bg-darius-border"
                         >
                             Teams
-                        </button>
-                        <button
-                            onClick={() => navigate("/settings")}
+                        </A>
+                        <A
+                            href="/settings"
                             class="rounded-md border border-darius-border bg-darius-card-hover px-3 py-2 text-sm text-darius-text-secondary transition-colors hover:bg-darius-border"
                         >
                             Settings
-                        </button>
+                        </A>
                         <button
                             onClick={handleLogOut}
                             class="rounded-md border border-darius-border bg-darius-card-hover px-3 py-2 text-sm text-darius-text-secondary transition-colors hover:bg-darius-border"

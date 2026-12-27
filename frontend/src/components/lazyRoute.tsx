@@ -13,7 +13,8 @@ import { LoaderCircle, RefreshCw } from "lucide-solid";
 type RouteComponent = Component<RouteSectionProps>;
 
 export type LazyRouteComponent = RouteComponent & {
-    // Called by @solidjs/router when a link to the route is hovered.
+    // Called by @solidjs/router when the route matches (so parent and child chunks
+    // start together) and when a link to it is hovered.
     preload: () => Promise<RouteComponent>;
 };
 
@@ -40,24 +41,25 @@ const RouteLoadError = (props: { onRetry: () => void }) => (
     >
         <p class="text-lg font-semibold text-slate-50">This page couldn't load</p>
         <p class="max-w-md text-sm text-slate-200">
-            You may be offline, or First Pick was just updated. Try again, or reload to
-            get the latest version.
+            First Pick was probably just updated: reload to get the latest version.
+            Reloading drops changes that haven't finished saving. If you're offline, try
+            again once you're back online.
         </p>
         <div class="flex gap-3">
             <button
                 type="button"
-                class="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-slate-50 hover:bg-teal-600"
-                onClick={() => props.onRetry()}
-            >
-                Try again
-            </button>
-            <button
-                type="button"
-                class="flex items-center gap-2 rounded-md border border-slate-500 px-4 py-2 text-sm font-medium text-slate-50 hover:bg-slate-700"
+                class="flex items-center gap-2 rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-slate-50 hover:bg-teal-600"
                 onClick={() => window.location.reload()}
             >
                 <RefreshCw size={14} />
                 Reload
+            </button>
+            <button
+                type="button"
+                class="rounded-md border border-slate-500 px-4 py-2 text-sm font-medium text-slate-50 hover:bg-slate-700"
+                onClick={() => props.onRetry()}
+            >
+                Try again
             </button>
         </div>
     </div>
@@ -66,12 +68,18 @@ const RouteLoadError = (props: { onRetry: () => void }) => (
 /**
  * Code-split a route component, like solid-js `lazy`, but without Suspense.
  *
- * A Suspense boundary around routes would also catch every solid-query / resource
- * read inside the page (they suspend), replacing the page's own loading states and
- * making navigations hold the previous page until the next one's data arrives.
+ * A Suspense boundary around routes would also catch the page's own data reads: a
+ * solid-query read suspends until its first data arrives, and a createResource
+ * read suspends again on every refetch. That would replace the page's own loading
+ * states, and since the router navigates inside a transition, navigations would
+ * hold the previous page until the next one's data arrives.
  * This wrapper only waits for the code: it shows a spinner while the chunk
- * downloads and, if the download fails (offline, or a chunk removed by a deploy
- * while the tab was open), a retry / reload prompt instead of a blank screen.
+ * downloads and, if the download fails (a chunk removed by a deploy while the tab
+ * was open, or offline), a reload / retry prompt instead of a blank screen.
+ *
+ * There is deliberately no automatic reload: unsent draft picks live in memory
+ * (utils/draftPickSync.ts) and survive navigation between child routes, so a
+ * silent reload could drop them. The user decides.
  */
 export function lazyRoute(
     load: () => Promise<{ default: RouteComponent }>
@@ -133,9 +141,9 @@ export function lazyRoute(
     });
 }
 
-// Only lazyRoute components are prefetched. A solid-js lazy() component keeps a
-// failed load forever, so a prefetch that fails (e.g. hovering a link while
-// offline) would break that page until a reload; lazyRoute forgets failures.
+// Only lazyRoute components are prefetched (every code-split route is one). A
+// solid-js 1.9.11 lazy() component keeps a failed load until a reload, so a
+// prefetch that failed while offline would break that page; lazyRoute forgets it.
 export type Preloadable = LazyRouteComponent;
 
 // Network Information API hints (Chromium only; absent elsewhere, which counts as
@@ -190,14 +198,21 @@ export function prefetchRoutesWhenIdle(
 ): void {
     if (routes.length === 0 || !shouldPrefetch(nav)) return;
     start(() => {
+        // The connection may have changed while waiting (up to the load event plus 2 s).
+        if (!shouldPrefetch(nav)) return;
         for (const route of routes) void preloadQuietly(route);
     });
 }
 
 /**
- * Handler for a nav control's pointerenter / focus: starts the target route's
- * chunks so they are usually ready by the time the click lands. Only the chunks
- * the user is about to open, so it runs regardless of Save-Data.
+ * Handler for a control's hover / focus: starts the target route's chunks so they
+ * are usually ready by the time the click lands. Only the chunks the user is about
+ * to open, so it runs regardless of Save-Data.
+ *
+ * For router <A> links, hover is covered by the router itself (after 20 ms), but
+ * @solidjs/router 0.15.4's focusin / touchstart preload never fires: it rejects
+ * events whose `button !== 0`, and focus / touch events have no `button`. So links
+ * still need this on focus; FlowCards (not links) need it on hover too.
  */
 export function prefetchOnIntent(routes: Preloadable[]): () => void {
     return () => {

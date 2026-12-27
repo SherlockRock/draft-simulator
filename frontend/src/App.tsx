@@ -1,14 +1,12 @@
 import { Component, createEffect } from "solid-js";
-import { RouteSectionProps, useLocation, usePreloadRoute } from "@solidjs/router";
+import { RouteSectionProps, useLocation } from "@solidjs/router";
 import { Toaster } from "solid-toast";
 import { prefetchRoutesWhenIdle } from "./components/lazyRoute";
 import { nextLikelyRoutes } from "./routeComponents";
 
 const App: Component<RouteSectionProps<unknown>> = (props) => {
-    // Routes are code-split and nested (e.g. canvas -> draft workflow -> draft
-    // view). Start every chunk the first URL needs at once, instead of each one
-    // only after its parent has loaded and rendered.
-    usePreloadRoute()(window.location.pathname + window.location.search);
+    // No startup preload needed: on a match the router already calls preload() on
+    // every matched route component at once, parents and children alike.
 
     // After each navigation, once idle, warm the route the visitor is most likely
     // to open next (e.g. a draft when on a canvas).

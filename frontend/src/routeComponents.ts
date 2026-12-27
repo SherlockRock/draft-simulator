@@ -1,48 +1,64 @@
-import { lazy } from "solid-js";
 import { lazyRoute, Preloadable } from "./components/lazyRoute";
 
-// Pages that were already code-split before; unchanged (solid-js lazy).
-export const ShareCanvasPage = lazy(() => import("./ShareCanvasPage"));
-export const HomePage = lazy(() => import("./pages/HomePage"));
-export const SettingsPage = lazy(() => import("./pages/SettingsPage"));
-export const TeamsPage = lazy(() => import("./pages/TeamsPage"));
-export const CanvasFlowDashboard = lazy(() => import("./pages/CanvasFlowDashboard"));
-export const VersusFlowDashboard = lazy(() => import("./pages/VersusFlowDashboard"));
-export const DraftDetailView = lazy(() => import("./pages/DraftDetailView"));
-export const CanvasDetailView = lazy(() => import("./pages/CanvasDetailView"));
-export const VersusSeriesOverview = lazy(() => import("./pages/VersusSeriesOverview"));
-export const VersusRoleSelection = lazy(() => import("./pages/VersusRoleSelection"));
-export const VersusDraftView = lazy(() => import("./pages/VersusDraftView"));
-export const NavigatorDashboard = lazy(() => import("./pages/NavigatorDashboard"));
-export const NavigatorSessionView = lazy(() => import("./pages/NavigatorSessionView"));
-
-// Workflows split out of the entry chunk. CanvasWorkflow stays eager: "/" and the
-// post-login redirect land on home and the canvas flow, so that path is unchanged.
-// These go through lazyRoute: a spinner while the chunk downloads, and a
-// Try again / Reload prompt if it fails.
-export const workflowLoaders = {
+// Every code-split route goes through lazyRoute: a spinner while the chunk
+// downloads, a Reload / Try again prompt if it fails, and a failed load is
+// forgotten so the next attempt fetches again (solid-js 1.9.11 lazy() keeps a
+// failed load until a reload, and renders nothing while loading without Suspense).
+//
+// CanvasWorkflow stays eager: "/" and the post-login redirect land on home and the
+// canvas flow, so that path is unchanged.
+export const routeLoaders = {
+    ShareCanvasPage: () => import("./ShareCanvasPage"),
+    HomePage: () => import("./pages/HomePage"),
+    SettingsPage: () => import("./pages/SettingsPage"),
+    TeamsPage: () => import("./pages/TeamsPage"),
+    CanvasFlowDashboard: () => import("./pages/CanvasFlowDashboard"),
+    VersusFlowDashboard: () => import("./pages/VersusFlowDashboard"),
+    DraftDetailView: () => import("./pages/DraftDetailView"),
+    CanvasDetailView: () => import("./pages/CanvasDetailView"),
+    VersusSeriesOverview: () => import("./pages/VersusSeriesOverview"),
+    VersusRoleSelection: () => import("./pages/VersusRoleSelection"),
+    VersusDraftView: () => import("./pages/VersusDraftView"),
+    NavigatorDashboard: () => import("./pages/NavigatorDashboard"),
+    NavigatorSessionView: () => import("./pages/NavigatorSessionView"),
     DraftWorkflow: () => import("./workflows/DraftWorkflow"),
     VersusWorkflow: () => import("./workflows/VersusWorkflow"),
     NavigatorWorkflow: () => import("./workflows/NavigatorWorkflow"),
     ScoutView: () => import("./components/scouting/ScoutView")
 };
 
-export const DraftWorkflow = lazyRoute(workflowLoaders.DraftWorkflow);
-export const VersusWorkflow = lazyRoute(workflowLoaders.VersusWorkflow);
-export const NavigatorWorkflow = lazyRoute(workflowLoaders.NavigatorWorkflow);
-export const ScoutView = lazyRoute(workflowLoaders.ScoutView);
+export const ShareCanvasPage = lazyRoute(routeLoaders.ShareCanvasPage);
+export const HomePage = lazyRoute(routeLoaders.HomePage);
+export const SettingsPage = lazyRoute(routeLoaders.SettingsPage);
+export const TeamsPage = lazyRoute(routeLoaders.TeamsPage);
+export const CanvasFlowDashboard = lazyRoute(routeLoaders.CanvasFlowDashboard);
+export const VersusFlowDashboard = lazyRoute(routeLoaders.VersusFlowDashboard);
+export const DraftDetailView = lazyRoute(routeLoaders.DraftDetailView);
+export const CanvasDetailView = lazyRoute(routeLoaders.CanvasDetailView);
+export const VersusSeriesOverview = lazyRoute(routeLoaders.VersusSeriesOverview);
+export const VersusRoleSelection = lazyRoute(routeLoaders.VersusRoleSelection);
+export const VersusDraftView = lazyRoute(routeLoaders.VersusDraftView);
+export const NavigatorDashboard = lazyRoute(routeLoaders.NavigatorDashboard);
+export const NavigatorSessionView = lazyRoute(routeLoaders.NavigatorSessionView);
+export const DraftWorkflow = lazyRoute(routeLoaders.DraftWorkflow);
+export const VersusWorkflow = lazyRoute(routeLoaders.VersusWorkflow);
+export const NavigatorWorkflow = lazyRoute(routeLoaders.NavigatorWorkflow);
+export const ScoutView = lazyRoute(routeLoaders.ScoutView);
 
-// Prefetched on hover / focus of the nav entries. Only the workflows (lazyRoute):
-// the dashboards inside them are solid-js lazy() pages, loaded on open as before.
-export const versusEntryRoutes: Preloadable[] = [VersusWorkflow];
-export const navigatorEntryRoutes: Preloadable[] = [NavigatorWorkflow];
+// Prefetched on focus of the nav links and on hover / focus of the home page flow
+// cards: the workflow and the dashboard it opens on.
+export const versusEntryRoutes: Preloadable[] = [VersusWorkflow, VersusFlowDashboard];
+export const navigatorEntryRoutes: Preloadable[] = [
+    NavigatorWorkflow,
+    NavigatorDashboard
+];
 
-// The one route a visitor is most likely to open next, prefetched when idle: on
-// a canvas, that is a draft in it.
+// The route a visitor is most likely to open next, prefetched when idle: on a
+// canvas, that is a draft in it.
 export function nextLikelyRoutes(pathname: string): Preloadable[] {
     const onCanvas =
         /^\/canvas\/[^/]+\/?$/.test(pathname) &&
         !/^\/canvas\/dashboard\/?$/.test(pathname);
-    if (onCanvas) return [DraftWorkflow];
+    if (onCanvas) return [DraftWorkflow, DraftDetailView];
     return [];
 }

@@ -57,6 +57,9 @@ const FlowCard: Component<FlowCardProps> = (props) => {
             }}
             onKeyDown={(event) => {
                 if (props.disabled) return;
+                // Keys on the nested CTA button bubble up here; let the button
+                // handle its own activation instead of opening the flow.
+                if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
                     props.onClick();

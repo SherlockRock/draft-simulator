@@ -197,3 +197,29 @@ it("does not prefetch offline, with Save-Data, or on 2G", () => {
         shouldPrefetch({ onLine: true, connection: { effectiveType: "slow-2g" } })
     ).toBe(false);
 });
+
+it("the failure prompt offers Reload first and warns about unsaved changes", async () => {
+    const Route = lazyRoute(() => Promise.reject(chunkError()));
+    render(() => <Route {...routeProps} />);
+    const alert = await screen.findByRole("alert");
+    const buttons = Array.from(alert.querySelectorAll("button")).map((b) =>
+        b.textContent?.trim()
+    );
+    expect(buttons).toEqual(["Reload", "Try again"]);
+    expect(alert.textContent).toContain("haven't finished saving");
+});
+
+it("re-checks the connection when the idle prefetch runs", () => {
+    const load = vi.fn<Load>(() => Promise.resolve({ default: Page }));
+    const nav = { onLine: true };
+    let trigger: () => void = () => undefined;
+    prefetchRoutesWhenIdle([lazyRoute(load)], {
+        nav,
+        start: (run) => {
+            trigger = run;
+        }
+    });
+    nav.onLine = false;
+    trigger();
+    expect(load).not.toHaveBeenCalled();
+});

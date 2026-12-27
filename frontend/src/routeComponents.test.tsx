@@ -2,12 +2,39 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { RouteSectionProps } from "@solidjs/router";
-import { lazyRoute } from "./components/lazyRoute";
+import { lazyRoute, LazyRouteComponent } from "./components/lazyRoute";
 import * as routes from "./routeComponents";
 
 vi.mock("lucide-solid", () => ({
     LoaderCircle: () => null,
     RefreshCw: () => null
+}));
+vi.mock("./ShareCanvasPage", () => ({ default: () => "ShareCanvasPage loaded" }));
+vi.mock("./pages/HomePage", () => ({ default: () => "HomePage loaded" }));
+vi.mock("./pages/SettingsPage", () => ({ default: () => "SettingsPage loaded" }));
+vi.mock("./pages/TeamsPage", () => ({ default: () => "TeamsPage loaded" }));
+vi.mock("./pages/CanvasFlowDashboard", () => ({
+    default: () => "CanvasFlowDashboard loaded"
+}));
+vi.mock("./pages/VersusFlowDashboard", () => ({
+    default: () => "VersusFlowDashboard loaded"
+}));
+vi.mock("./pages/DraftDetailView", () => ({ default: () => "DraftDetailView loaded" }));
+vi.mock("./pages/CanvasDetailView", () => ({
+    default: () => "CanvasDetailView loaded"
+}));
+vi.mock("./pages/VersusSeriesOverview", () => ({
+    default: () => "VersusSeriesOverview loaded"
+}));
+vi.mock("./pages/VersusRoleSelection", () => ({
+    default: () => "VersusRoleSelection loaded"
+}));
+vi.mock("./pages/VersusDraftView", () => ({ default: () => "VersusDraftView loaded" }));
+vi.mock("./pages/NavigatorDashboard", () => ({
+    default: () => "NavigatorDashboard loaded"
+}));
+vi.mock("./pages/NavigatorSessionView", () => ({
+    default: () => "NavigatorSessionView loaded"
 }));
 vi.mock("./workflows/DraftWorkflow", () => ({ default: () => "DraftWorkflow loaded" }));
 vi.mock("./workflows/VersusWorkflow", () => ({ default: () => "VersusWorkflow loaded" }));
@@ -26,20 +53,18 @@ const routeProps: RouteSectionProps = {
     data: undefined
 };
 
-const lazyWorkflows = {
-    DraftWorkflow: routes.DraftWorkflow,
-    VersusWorkflow: routes.VersusWorkflow,
-    NavigatorWorkflow: routes.NavigatorWorkflow,
-    ScoutView: routes.ScoutView
-};
+const exported = routes as unknown as Record<string, LazyRouteComponent | undefined>;
+const names = Object.keys(routes.routeLoaders) as (keyof typeof routes.routeLoaders)[];
 
-describe.each(Object.keys(routes.workflowLoaders))("lazy route %s", (name) => {
-    const loader = Object.entries(routes.workflowLoaders).find(
-        ([key]) => key === name
-    )?.[1];
-    const Route = Object.entries(lazyWorkflows).find(([key]) => key === name)?.[1];
+it("covers all 17 code-split routes", () => {
+    expect(names).toHaveLength(17);
+});
 
-    it("renders through the loader", async () => {
+describe.each(names)("route %s", (name) => {
+    const loader = routes.routeLoaders[name];
+    const Route = exported[name];
+
+    it("is a lazyRoute that renders through its loader", async () => {
         expect(Route?.preload).toBeTypeOf("function");
         if (!Route) return;
         render(() => <Route {...routeProps} />);
@@ -47,7 +72,6 @@ describe.each(Object.keys(routes.workflowLoaders))("lazy route %s", (name) => {
     });
 
     it("recovers through the error path when its chunk fails once", async () => {
-        if (!loader) throw new Error(`no loader for ${name}`);
         let attempts = 0;
         const Flaky = lazyRoute(() => {
             attempts += 1;
@@ -64,24 +88,32 @@ describe.each(Object.keys(routes.workflowLoaders))("lazy route %s", (name) => {
     });
 });
 
-it("only lazyRoute workflows are prefetched, never solid-js lazy() pages", () => {
+it("prefetch lists only name exported lazy routes", () => {
     const prefetched = [
         ...routes.versusEntryRoutes,
         ...routes.navigatorEntryRoutes,
         ...routes.nextLikelyRoutes("/canvas/c1")
     ];
-    const workflows: object[] = Object.values(lazyWorkflows);
-    for (const route of prefetched) expect(workflows).toContain(route);
+    const all: object[] = names.map((name) => exported[name] as object);
+    for (const route of prefetched) expect(all).toContain(route);
 });
 
-it("every workflow loader has an exported lazy route", () => {
-    expect(Object.keys(lazyWorkflows).sort()).toEqual(
-        Object.keys(routes.workflowLoaders).sort()
-    );
+it("nav entries warm the workflow and the dashboard it opens on", () => {
+    expect(routes.versusEntryRoutes).toEqual([
+        routes.VersusWorkflow,
+        routes.VersusFlowDashboard
+    ]);
+    expect(routes.navigatorEntryRoutes).toEqual([
+        routes.NavigatorWorkflow,
+        routes.NavigatorDashboard
+    ]);
 });
 
 it("prefetches a draft when on a canvas, nothing elsewhere", () => {
-    expect(routes.nextLikelyRoutes("/canvas/c1")).toEqual([routes.DraftWorkflow]);
+    expect(routes.nextLikelyRoutes("/canvas/c1")).toEqual([
+        routes.DraftWorkflow,
+        routes.DraftDetailView
+    ]);
     expect(routes.nextLikelyRoutes("/canvas/c1/draft/d1")).toEqual([]);
     expect(routes.nextLikelyRoutes("/canvas/dashboard")).toEqual([]);
     expect(routes.nextLikelyRoutes("/")).toEqual([]);
