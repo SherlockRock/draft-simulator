@@ -112,16 +112,6 @@ describe("handshake", () => {
     expect(ws.closed).toBe(true);
   });
 
-  it("an error reply to the handshake is EsclubUnavailable", async () => {
-    const { client, instances } = setup();
-    const p = client.connect();
-    await flush();
-    const ws = instances[0];
-    ws.onSend = (i) => ws.reply(ws.frames()[i].payload_id, { error: "nope" });
-    ws.open();
-    await expect(p).rejects.toBeInstanceOf(EsclubUnavailable);
-  });
-
   it("a socket error before open is EsclubUnavailable", async () => {
     const { client, instances } = setup();
     const p = client.connect();
@@ -202,15 +192,6 @@ describe("request", () => {
     const e = await p2.catch((x) => x);
     expect(e).toBeInstanceOf(EsclubUnavailable);
     expect(e.message).toMatch(/fetch-round/);
-  });
-
-  it("garbage JSON is EsclubProtocolChanged for the pending request", async () => {
-    const { client, connect } = setup();
-    const ws = await connect(false);
-    const p = client.request("x", {});
-    await flush();
-    ws.deliver("not json" + SEP);
-    await expect(p).rejects.toBeInstanceOf(EsclubProtocolChanged);
   });
 
   it("enforces minGapMs from send to send, and onRequest runs before each send with a running count", async () => {

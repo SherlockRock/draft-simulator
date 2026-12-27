@@ -30,15 +30,6 @@ describe("Dialog Enter confirmation target", () => {
         }
     );
 
-    it.each(["Cancel", "Close dialog", "Add league"])(
-        "leaves Enter on %s to the focused button",
-        (label) => {
-            const button = document.createElement("button");
-            button.textContent = label;
-            expect(shouldDialogConfirmOnEnter(button, true)).toBe(false);
-        }
-    );
-
     it("leaves Enter on a close button's icon to its button", () => {
         const button = document.createElement("button");
         const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");

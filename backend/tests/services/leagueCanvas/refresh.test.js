@@ -219,7 +219,6 @@ describe("refreshLeagueGroup: refusals", () => {
     ["a plain group", () => { groupRow = { ...groupRow, type: "custom", versus_draft_id: null }; }],
     ["a series without a VersusDraft", () => { groupRow = { ...groupRow, versus_draft_id: null }; }],
     ["a manual series", () => { versusDraftRow = { ...versusDraftRow, league_series_id: null }; }],
-    ["a purged series (league_series_id set NULL)", () => { versusDraftRow = { ...versusDraftRow, league_series_id: null }; }],
     ["a VersusDraft row that is gone", () => { versusDraftRow = null; }],
     ["a mirror series row that is gone", () => { seriesState = null; }],
   ])("%s: NotImportedSeriesError, rolled back, nothing written", async (_label, arrange) => {

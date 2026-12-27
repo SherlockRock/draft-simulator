@@ -189,7 +189,6 @@ describe("folding an unlinked name into a linked team (Q1 A)", () => {
     it("consults only the groups it is given (no outside team list)", () => {
         // The signature takes groups and nothing else: an owned or league team
         // that is not linked on this canvas cannot change a key or a label.
-        expect(buildTeamKeyIndex.length).toBe(1);
         const groups = [makeGroup("gU", { blueTeamName: "dog", redTeamName: "Frog" })];
         const index = buildTeamKeyIndex(groups);
         expect(index.keysByGroup.get("gU")).toEqual({

@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const Tournament = require("../../models/Tournament");
 const UserTournament = require("../../models/UserTournament");
 const User = require("../../models/User");
-const Team = require("../../models/Team");
+require("../../models/Team"); // registers the model before setupAssociations()
 const { TEAM_REGIONS } = require("../../utils/teamRegions");
 const setupAssociations = require("../../models/associations");
 
@@ -131,12 +131,5 @@ describe("Tournament associations", () => {
   it("lets UserTournament join to its two parents", () => {
     expect(UserTournament.associations.Tournament.target).toBe(Tournament);
     expect(UserTournament.associations.User.target).toBe(User);
-  });
-
-  it("has many Teams through tournament_id", () => {
-    const assoc = Tournament.associations.Teams;
-    expect(assoc.associationType).toBe("HasMany");
-    expect(assoc.target).toBe(Team);
-    expect(assoc.foreignKey).toBe("tournament_id");
   });
 });

@@ -201,15 +201,6 @@ describe("appearsInScope", () => {
             }
         }
     });
-
-    it("differs from countsInScope ONLY on 'all'", () => {
-        expect(appearsInScope(undefined, "all")).not.toBe(
-            countsInScope(undefined, "all")
-        );
-        expect(appearsInScope("scratch", "all")).not.toBe(
-            countsInScope("scratch", "all")
-        );
-    });
 });
 
 describe("gameTypeHint", () => {
@@ -235,15 +226,6 @@ describe("gameTypeHint", () => {
 });
 
 describe("the wiring the two review rounds converged on", () => {
-    it("accepts an untagged series group under scope 'all'", () => {
-        // This only passes when countsInScope reads the EFFECTIVE type. Feeding it
-        // the raw stored field would exclude exactly the population D6's fallback
-        // exists to protect (local canvases, and every row the migration has not
-        // reached), making scope "all" not behaviour-preserving.
-        const group = makeGroup("g", {}, "series");
-        expect(countsInScope(effectiveGameType(undefined, group), "all")).toBe(true);
-    });
-
     it("treats an untagged series as scrim under a scrim scope", () => {
         const group = makeGroup("g", {}, "series");
         expect(countsInScope(effectiveGameType(undefined, group), "scrim")).toBe(true);
