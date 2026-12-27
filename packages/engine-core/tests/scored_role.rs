@@ -17,6 +17,7 @@ use engine_core::pools::{bucket_role, scored_role, Penalties, Role, RolePoolMap,
 use engine_core::role_solver::ChampionMeta;
 use engine_core::search::{search, SearchParams, TreeNode};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 fn champ(id: &str, positions: Vec<Role>) -> ChampionMeta {
     ChampionMeta {
@@ -110,13 +111,13 @@ fn ctx(
             out_of_role: 0.25,
             out_of_pool: 0.75,
         },
-        champion_meta: meta,
-        meta: MetaData {
+        champion_meta: Arc::new(meta),
+        meta: Arc::new(MetaData {
             win_rates,
             synergies: vec![],
             counters: HashMap::new(),
             fm: None,
-        },
+        }),
         phase_weights_blue: weights(),
         phase_weights_red: weights(),
         synergy_multiplier: 1.0,
@@ -124,6 +125,7 @@ fn ctx(
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 

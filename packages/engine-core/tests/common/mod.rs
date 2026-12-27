@@ -19,6 +19,7 @@ use engine_core::role_solver::{
 };
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -313,8 +314,8 @@ pub fn eval_context(
         opp_picks,
         // backend/services/navigatorEngine.js:167
         penalties: Penalties { out_of_role: 0.25, out_of_pool: 0.75 },
-        champion_meta: champion_meta.clone(),
-        meta: meta.clone(),
+        champion_meta: Arc::new(champion_meta.clone()),
+        meta: Arc::new(meta.clone()),
         phase_weights_blue: phase_weights_blue(),
         phase_weights_red: phase_weights_red(),
         // backend/services/navigatorEngine.js:168-171
@@ -323,5 +324,6 @@ pub fn eval_context(
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }

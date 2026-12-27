@@ -1,4 +1,6 @@
-use engine_core::draft_state::{ActionType, DraftState, Phase, Side, TURN_SEQUENCE};
+use engine_core::draft_state::{
+    plies_remaining, ActionType, DraftState, Phase, Side, TURN_SEQUENCE,
+};
 
 #[test]
 fn turn_sequence_matches_spec() {
@@ -58,4 +60,31 @@ fn mid_pair_state_is_valid() {
     s.red_picks.push("R1".into());
     assert_eq!(s.turn_index(), 8);
     assert!(TURN_SEQUENCE[s.turn_index()].pair_end);
+}
+
+fn state_at(slot: usize) -> DraftState {
+    let mut state = DraftState::default();
+    for (i, turn) in TURN_SEQUENCE.iter().enumerate().take(slot) {
+        let id = format!("c{i}");
+        match (turn.action_type, turn.side) {
+            (ActionType::Ban, Side::Blue) => state.blue_bans.push(id),
+            (ActionType::Ban, Side::Red) => state.red_bans.push(id),
+            (ActionType::Pick, Side::Blue) => state.blue_picks.push(id),
+            (ActionType::Pick, Side::Red) => state.red_picks.push(id),
+        }
+    }
+    state
+}
+
+#[test]
+fn plies_remaining_counts_a_pair_as_one_ply() {
+    // 20 slots, three pairs (7-8, 9-10, 17-18).
+    assert_eq!(plies_remaining(&state_at(0)), 17);
+    assert_eq!(plies_remaining(&state_at(6)), 11);
+    assert_eq!(plies_remaining(&state_at(16)), 3);
+    assert_eq!(plies_remaining(&state_at(17)), 2);
+    // A pair's second slot as the current turn is expanded as a single.
+    assert_eq!(plies_remaining(&state_at(18)), 2);
+    assert_eq!(plies_remaining(&state_at(19)), 1);
+    assert_eq!(plies_remaining(&state_at(20)), 0);
 }

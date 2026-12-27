@@ -53,8 +53,8 @@ fn ctx(fm: Arc<FmWeights>) -> EvalContext {
         our_picks: vec![],
         opp_picks: vec![],
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: HashMap::new(),
-        meta: MetaData { fm: Some(fm), ..Default::default() },
+        champion_meta: Arc::new(HashMap::new()),
+        meta: Arc::new(MetaData { fm: Some(fm), ..Default::default() }),
         phase_weights_blue: flat(),
         phase_weights_red: flat(),
         synergy_multiplier: 1.0,
@@ -62,6 +62,7 @@ fn ctx(fm: Arc<FmWeights>) -> EvalContext {
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
