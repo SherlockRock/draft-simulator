@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
     ApiError,
+    apiErrorFromResponse,
     apiGet,
     apiPost,
     apiPut,
@@ -1126,7 +1127,7 @@ async function postCanvasLeague<T>(path: string, body: object, schema: z.ZodType
         await refreshSessionAfter401();
         throw new ApiError(401);
     }
-    if (!response.ok) throw new ApiError(response.status);
+    if (!response.ok) throw await apiErrorFromResponse(response);
     return schema.parse(await response.json());
 }
 

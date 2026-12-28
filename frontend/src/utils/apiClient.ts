@@ -18,11 +18,36 @@ export class ValidationError extends Error {
 export class ApiError extends Error {
     public status: number;
 
-    constructor(status: number) {
-        super(`API error: ${status}`);
+    constructor(status: number, message?: string) {
+        super(message ?? `API error: ${status}`);
         this.name = "ApiError";
         this.status = status;
     }
+}
+
+/**
+ * The ApiError for a non-2xx response. A 413 (body over the server's limit,
+ * e.g. a large import) carries the server's JSON `error`, such as
+ * "Import too large (max 10 MB)", so callers that show error.message tell the
+ * user why; other statuses keep "API error: <status>".
+ */
+export async function apiErrorFromResponse(res: Response): Promise<ApiError> {
+    if (res.status !== 413) return new ApiError(res.status);
+    try {
+        const body: unknown = await res.json();
+        if (
+            body &&
+            typeof body === "object" &&
+            "error" in body &&
+            typeof body.error === "string" &&
+            body.error
+        ) {
+            return new ApiError(413, body.error);
+        }
+    } catch {
+        // Not JSON (e.g. a proxy's HTML page): fall through.
+    }
+    return new ApiError(413, "Request too large");
 }
 
 const BASE_URL =
@@ -115,7 +140,7 @@ export async function apiGet<T>(path: string, schema: z.ZodType<T>): Promise<T> 
         credentials: "include"
     });
     if (!res.ok) {
-        throw new ApiError(res.status);
+        throw await apiErrorFromResponse(res);
     }
     const data = await res.json();
     return validateResponse(data, schema);
@@ -136,7 +161,7 @@ export async function apiPost<T>(
         body: JSON.stringify(body)
     });
     if (!res.ok) {
-        throw new ApiError(res.status);
+        throw await apiErrorFromResponse(res);
     }
     const data = await res.json();
     return validateResponse(data, schema);
@@ -157,7 +182,7 @@ export async function apiPut<T>(
         body: JSON.stringify(body)
     });
     if (!res.ok) {
-        throw new ApiError(res.status);
+        throw await apiErrorFromResponse(res);
     }
     const data = await res.json();
     return validateResponse(data, schema);
@@ -181,7 +206,7 @@ export async function apiDelete<T>(
     }
     const res = await fetchWithRefresh(`${BASE_URL}${path}`, options);
     if (!res.ok) {
-        throw new ApiError(res.status);
+        throw await apiErrorFromResponse(res);
     }
     const data = await res.json();
     return validateResponse(data, schema);
@@ -202,7 +227,7 @@ export async function apiPatch<T>(
         body: JSON.stringify(body)
     });
     if (!res.ok) {
-        throw new ApiError(res.status);
+        throw await apiErrorFromResponse(res);
     }
     const data = await res.json();
     return validateResponse(data, schema);
