@@ -7,7 +7,14 @@ import { createRequire } from "node:module";
 // simpler and more reliable than ESM-style vi.mock for CJS interop here.
 const require = createRequire(import.meta.url);
 const NavigatorSnapshot = require("../../models/NavigatorSnapshot");
-const { shapeSnapshot, persistSnapshot } = require("../../services/navigatorEngine");
+const {
+  shapeSnapshot,
+  persistSnapshot,
+  makePartialRecorder,
+  isOversizedPartial,
+  capResponse,
+  MAX_RESPONSE_BYTES,
+} = require("../../services/navigatorEngine");
 
 let createSpy;
 beforeEach(() => {
@@ -196,11 +203,82 @@ describe("computeForDraft streams progress from the real engine", () => {
 
     const partials = seen.filter((m) => m.kind === "partial");
     const heartbeats = seen.filter((m) => m.kind === "heartbeat");
-    expect(partials.length).toBeGreaterThanOrEqual(1);
-    expect(partials[0].response.meta.depthReached).toBe(1);
+    // A partial goes out once per completed depth that a deeper one followed: always 1..D-1 for a
+    // final at depth D, plus D itself when depth D+1 started and was cut. How deep the 5 s budget
+    // gets is the machine's business (a loaded box reached only depth 1 and sent none, failing a
+    // pinned ">= 1"), so the expected depths are derived from the final instead of assumed.
+    const finalDepth = result.snapshot.meta.depthReached;
+    const below = Array.from({ length: finalDepth - 1 }, (_, i) => i + 1);
+    expect([below, [...below, finalDepth]]).toContainEqual(
+      partials.map((m) => m.response.meta.depthReached),
+    );
+    expect(partials.every((m) => m.response.meta.inProgress)).toBe(true);
     expect(heartbeats.length).toBeGreaterThanOrEqual(1);
     expect(result.snapshot.source).toBe("persisted");
     expect(result.snapshot.meta.inProgress).toBe(false);
     expect(createSpy).toHaveBeenCalledTimes(1);
   }, 30000);
+});
+
+describe("response byte cap", () => {
+  const partial = (depth, bytes) => {
+    const response = {
+      protocolVersion: "1.2.0",
+      tree: { pad: "x".repeat(bytes) },
+      scenarios: [],
+      meta: { depthReached: depth, inProgress: true, depthInProgress: depth + 1, computeTimeMs: 10 },
+    };
+    return `{"kind":"partial","response":${JSON.stringify(response)}}`;
+  };
+  const final = (depth, bytes, extra = {}) =>
+    JSON.stringify({
+      protocolVersion: "1.2.0",
+      tree: { pad: "x".repeat(bytes) },
+      scenarios: [],
+      meta: { depthReached: depth, computeTimeMs: 99, ...extra },
+    });
+
+  it("is origin/main's largest response, rounded up", () => {
+    expect(MAX_RESPONSE_BYTES).toBe(1_150_000);
+  });
+
+  it("returns the final when it fits", () => {
+    const recorder = makePartialRecorder(1000);
+    recorder.onRaw(partial(1, 10));
+    expect(capResponse(final(2, 10), recorder, 1000, false).meta.depthReached).toBe(2);
+  });
+
+  it("falls back to the deepest partial that fits, marked complete", () => {
+    const recorder = makePartialRecorder(1000);
+    recorder.onRaw(partial(1, 10));
+    recorder.onRaw(partial(2, 100));
+    recorder.onRaw(partial(3, 5000)); // over the cap: skipped
+    recorder.onRaw('{"kind":"heartbeat","depthInProgress":4,"nodes":1,"elapsedMs":1}');
+    const capped = capResponse(final(4, 9000), recorder, 1000, false);
+    expect(capped.meta.depthReached).toBe(2);
+    expect(capped.meta.inProgress).toBe(false);
+    expect(capped.meta.depthInProgress).toBe(0);
+    expect(capped.meta.computeTimeMs).toBe(99);
+    expect(capped.tree.pad).toHaveLength(100);
+  });
+
+  it("keeps an oversized final when no partial fits", () => {
+    const recorder = makePartialRecorder(10);
+    recorder.onRaw(partial(1, 100));
+    expect(capResponse(final(1, 100), recorder, 10, false).meta.depthReached).toBe(1);
+  });
+
+  it("flags only partials over the cap (those are not streamed)", () => {
+    expect(isOversizedPartial(partial(1, 10), 1000)).toBe(false);
+    expect(isOversizedPartial(partial(1, 5000), 1000)).toBe(true);
+    expect(isOversizedPartial('{"kind":"heartbeat","nodes":1}', 0)).toBe(false);
+  });
+
+  it("keeps a cancelled final so the caller still swallows it", () => {
+    const recorder = makePartialRecorder(1000);
+    recorder.onRaw(partial(1, 10));
+    const r = capResponse(final(3, 9000, { cancelled: true }), recorder, 1000, true);
+    expect(r.meta.cancelled).toBe(true);
+    expect(r.meta.depthReached).toBe(3);
+  });
 });

@@ -38,6 +38,7 @@ const {
   CanvasItemDeleteError,
   destroyUnreferencedDrafts,
   removeDraftFromCanvas,
+  removeDraftsFromCanvas,
   removeGroupFromCanvas,
   removeAnnotationFromCanvas,
   removePoolFromCanvas,
@@ -929,6 +930,52 @@ function resolveParentage({ lockedById, pending }) {
   return { nextTree, rejection: null };
 }
 
+// All cards are already locked and validated. Use their placement PKs (a
+// draft can appear on multiple canvases). No later step reads these instances.
+async function writeCardPositions(positions, lockedCards, transaction) {
+  // Keep single moves and two-card swaps on the instance path.
+  if (positions.length <= 2) {
+    for (const p of positions) {
+      const updates = { positionX: p.positionX, positionY: p.positionY };
+      if (p.group_id !== undefined) updates.group_id = p.group_id;
+      await lockedCards.get(p.draft_id).update(updates, { transaction });
+    }
+    return;
+  }
+
+  const ids = [];
+  const xs = [];
+  const ys = [];
+  const groups = [];
+  for (const p of positions) {
+    const row = lockedCards.get(p.draft_id);
+    const group = p.group_id === undefined ? row.group_id : p.group_id;
+    // Match instance.update: unchanged cards retain their updatedAt.
+    if (
+      row.positionX === p.positionX &&
+      row.positionY === p.positionY &&
+      row.group_id === group
+    ) {
+      continue;
+    }
+    ids.push(row.id);
+    xs.push(p.positionX);
+    ys.push(p.positionY);
+    groups.push(group);
+  }
+  if (!ids.length) return;
+
+  await CanvasDraft.sequelize.query(
+    `UPDATE "CanvasDrafts" AS card
+        SET "positionX" = move.x, "positionY" = move.y,
+            group_id = move.gid, "updatedAt" = statement_timestamp()
+       FROM unnest($1::int[], $2::float8[], $3::float8[], $4::uuid[])
+         AS move(id, x, y, gid)
+      WHERE card.id = move.id`,
+    { bind: [ids, xs, ys, groups], transaction },
+  );
+}
+
 /**
  * The transactional half of PUT /:canvasId/draft-positions.
  *
@@ -1186,8 +1233,8 @@ async function commitDraftPositions({
 
     // ---- The writes run in the SAME order as the locks ----
     //
-    // Groups, then Cards, then annotations, every one of them against an
-    // instance this transaction already holds FOR UPDATE. Reordering the writes
+    // Groups, Cards, annotations, then pools. Every target is a row this
+    // transaction already holds FOR UPDATE. Reordering the writes
     // is safe precisely because every lock is already taken and every row's
     // presence was validated above, which is also what makes the old
     // `updated === 0` 404 branch dead rather than merely unreachable.
@@ -1195,13 +1242,7 @@ async function commitDraftPositions({
       await lockedById.get(groupId).update(updates, { transaction: t });
     }
 
-    for (const p of positions) {
-      const updates = { positionX: p.positionX, positionY: p.positionY };
-      if (p.group_id !== undefined) updates.group_id = p.group_id;
-      await lockedCardByDraftId
-        .get(p.draft_id)
-        .update(updates, { transaction: t });
-    }
+    await writeCardPositions(positions, lockedCardByDraftId, t);
 
     for (const a of annotations) {
       const updates = { positionX: a.positionX, positionY: a.positionY };
@@ -2395,12 +2436,8 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
   }
 });
 
-// Update group (name, position, size)
-// Delete a toolbar selection in one request: the single-item deletes in order
-// (groups as given, deepest first from the client, then cards, notes and
-// pools), each with its own transaction as on its single route, then ONE
-// snapshot and canvasUpdate. Per-item canvasUpdates used to briefly restore
-// items the client had already removed. Partial success is reported per item.
+// Delete groups in client order, then cards, notes and pools. Report failures
+// per item, with one snapshot and broadcast for the whole selection.
 const BULK_DELETE_MAX_ITEMS = 500;
 const BULK_DELETE_KINDS = ["groups", "drafts", "annotations", "pools"];
 
@@ -2435,47 +2472,47 @@ router.post("/:canvasId/bulk-delete", protect, async (req, res) => {
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
     const keepDrafts = body.keepContents === true;
-    const steps = [
-      ...lists.groups.map((groupId) => ({
-        kind: "group",
-        id: groupId,
-        run: () => removeGroupFromCanvas({ canvasId, groupId, keepDrafts }),
-      })),
-      ...lists.drafts.map((draftId) => ({
-        kind: "draft",
-        id: draftId,
-        run: () => removeDraftFromCanvas({ canvasId, draftId }),
-      })),
-      ...lists.annotations.map((annotationId) => ({
-        kind: "annotation",
-        id: annotationId,
-        run: () => removeAnnotationFromCanvas({ canvasId, annotationId }),
-      })),
-      ...lists.pools.map((placementId) => ({
-        kind: "pool",
-        id: placementId,
-        run: () => removePoolFromCanvas({ canvasId, placementId }),
-      })),
-    ];
-
-    let deleted = 0;
     const failed = [];
-    for (const step of steps) {
+    async function attempt(kind, id, run) {
       try {
-        await step.run();
-        deleted += 1;
+        await run();
       } catch (error) {
         if (!(error instanceof CanvasItemDeleteError)) {
-          console.error(`Bulk delete: failed to remove ${step.kind}:`, error);
+          console.error(`Bulk delete: failed to remove ${kind}:`, error);
         }
         failed.push({
-          kind: step.kind,
-          id: step.id,
+          kind,
+          id,
           status: error instanceof CanvasItemDeleteError ? error.status : 500,
         });
       }
     }
 
+    for (const groupId of lists.groups) {
+      await attempt("group", groupId, () =>
+        removeGroupFromCanvas({ canvasId, groupId, keepDrafts }),
+      );
+    }
+    if (lists.drafts.length > 1) {
+      failed.push(...(await removeDraftsFromCanvas(canvasId, lists.drafts)));
+    } else if (lists.drafts.length) {
+      const [draftId] = lists.drafts;
+      await attempt("draft", draftId, () =>
+        removeDraftFromCanvas({ canvasId, draftId }),
+      );
+    }
+    for (const annotationId of lists.annotations) {
+      await attempt("annotation", annotationId, () =>
+        removeAnnotationFromCanvas({ canvasId, annotationId }),
+      );
+    }
+    for (const placementId of lists.pools) {
+      await attempt("pool", placementId, () =>
+        removePoolFromCanvas({ canvasId, placementId }),
+      );
+    }
+
+    const deleted = total - failed.length;
     if (deleted > 0) await touchCanvasTimestamp(canvasId);
     const snapshot = deleted > 0 ? await buildCanvasSnapshot(canvasId) : null;
 
@@ -3376,14 +3413,17 @@ router.post("/:canvasId/connections", protect, async (req, res) => {
 
     await touchCanvasTimestamp(canvasId);
 
-    res.status(201).json({
-      success: true,
-      connection: connection.toJSON(),
-    });
-
+    // Read before responding: a failure after res.json would reach the
+    // catch's res.status(500) on a sent response and throw
+    // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
     const connections = await CanvasConnection.findAll({
       where: { canvas_id: canvasId },
       raw: true,
+    });
+
+    res.status(201).json({
+      success: true,
+      connection: connection.toJSON(),
     });
 
     socketService.emitToRoom(canvasId, "connectionCreated", {
@@ -3551,14 +3591,17 @@ router.patch(
       await connection.save();
       await touchCanvasTimestamp(canvasId);
 
-      res.status(200).json({
-        success: true,
-        connection: connection.toJSON(),
-      });
-
+      // Read before responding: a failure after res.json would reach the
+      // catch's res.status(500) on a sent response and throw
+      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
       const connections = await CanvasConnection.findAll({
         where: { canvas_id: canvasId },
         raw: true,
+      });
+
+      res.status(200).json({
+        success: true,
+        connection: connection.toJSON(),
       });
 
       socketService.emitToRoom(canvasId, "connectionUpdated", {
@@ -3602,14 +3645,17 @@ router.delete(
       if (affectedRows > 0) {
         await touchCanvasTimestamp(canvasId);
 
-        res.status(200).json({
-          success: true,
-          message: "Connection deleted",
-        });
-
+        // Read before responding: a failure after res.json would reach the
+        // catch's res.status(500) on a sent response and throw
+        // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
         const connections = await CanvasConnection.findAll({
           where: { canvas_id: canvasId },
           raw: true,
+        });
+
+        res.status(200).json({
+          success: true,
+          message: "Connection deleted",
         });
 
         socketService.emitToRoom(canvasId, "connectionDeleted", {
@@ -3689,15 +3735,18 @@ router.post(
       await connection.save();
       await touchCanvasTimestamp(canvasId);
 
+      // Read before responding: a failure after res.json would reach the
+      // catch's res.status(500) on a sent response and throw
+      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
+      const connections = await CanvasConnection.findAll({
+        where: { canvas_id: canvasId },
+        raw: true,
+      });
+
       res.status(201).json({
         success: true,
         vertex: newVertex,
         connection: connection.toJSON(),
-      });
-
-      const connections = await CanvasConnection.findAll({
-        where: { canvas_id: canvasId },
-        raw: true,
       });
 
       socketService.emitToRoom(canvasId, "vertexCreated", {

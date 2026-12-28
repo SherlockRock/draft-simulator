@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { renderDashboard } from "./dashboard.mjs";
+import { renderDashboard, runLoop } from "./dashboard.mjs";
 
 const region = (over = {}) => ({
   summoners: 27000,
@@ -48,4 +48,96 @@ test("renderDashboard flags a stalled region loudly", () => {
     renderDashboard(status({ kr: { likelyKeyExpired: true } }), { now: Date.now() }),
   );
   assert.match(out, /KEY EXPIRED|STALLED/);
+});
+
+test("renderDashboard labels how old the cached counts are", () => {
+  const now = Date.parse("2026-08-22T22:30:42Z");
+  const out = plain(renderDashboard({ ...status(), countsAt: "2026-08-22T22:30:00.000Z" }, { now }));
+  assert.match(out, /counts 42s old/);
+  assert.doesNotMatch(plain(renderDashboard(status(), { now })), /counts .*old/);
+});
+
+// Manual scheduler: records pending timers so a test decides when they fire.
+const fakeTimers = () => {
+  const pending = [];
+  return {
+    pending,
+    schedule: (fn, ms) => {
+      const t = { fn, ms };
+      pending.push(t);
+      return t;
+    },
+    cancel: (t) => {
+      const i = pending.indexOf(t);
+      if (i >= 0) pending.splice(i, 1);
+    },
+    fire: () => pending.shift().fn(),
+  };
+};
+const settle = () => new Promise((r) => setImmediate(r));
+
+test("runLoop schedules the next run only after the current one settles", async () => {
+  const timers = fakeTimers();
+  let running = 0;
+  let maxRunning = 0;
+  let runs = 0;
+  let finish;
+  const task = () => {
+    runs++;
+    running++;
+    maxRunning = Math.max(maxRunning, running);
+    return new Promise((r) => {
+      finish = () => {
+        running--;
+        r();
+      };
+    });
+  };
+  const stop = runLoop(task, 5000, timers);
+  assert.equal(runs, 1);
+  // A slow run: no timer exists while it is in flight, so nothing can stack.
+  await settle();
+  assert.equal(timers.pending.length, 0);
+  finish();
+  await settle();
+  assert.equal(timers.pending.length, 1);
+  assert.equal(timers.pending[0].ms, 5000);
+  timers.fire();
+  assert.equal(runs, 2);
+  assert.equal(timers.pending.length, 0);
+  finish();
+  await settle();
+  assert.equal(timers.pending.length, 1);
+  assert.equal(maxRunning, 1);
+  stop();
+  assert.equal(timers.pending.length, 0);
+});
+
+test("runLoop keeps one timer going when runs reject (DB gone)", async () => {
+  const timers = fakeTimers();
+  let runs = 0;
+  runLoop(
+    async () => {
+      runs++;
+      throw new Error("connect ECONNREFUSED");
+    },
+    5000,
+    timers,
+  );
+  for (let i = 0; i < 5; i++) {
+    await settle();
+    assert.equal(timers.pending.length, 1, "exactly one timer after each failed run");
+    timers.fire();
+  }
+  assert.equal(runs, 6);
+});
+
+test("runLoop stopped mid-run schedules nothing more", async () => {
+  const timers = fakeTimers();
+  let finish;
+  const stop = runLoop(() => new Promise((r) => (finish = r)), 5000, timers);
+  stop();
+  finish();
+  await settle();
+  assert.equal(timers.pending.length, 0);
 });

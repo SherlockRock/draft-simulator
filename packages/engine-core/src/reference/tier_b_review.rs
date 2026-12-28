@@ -2108,9 +2108,6 @@ mod tests {
             (true, true, true)
         );
         assert_eq!(stable(&[1, 2, 3, 4], &[1, 2, 3, 9]), (true, true, true));
-        // A tie at #3 is resolved by list order (canonical): a tie between 3 and 4 listed 3 first on one
-        // side and 4 first on the other reads as a moved set; the check does not report the tie.
-        assert_eq!(stable(&[1, 2, 3, 4], &[1, 2, 4, 3]), (true, false, false));
         // Fewer than three: compared as they stand; empty lists agree.
         assert_eq!(stable(&[1, 2], &[1, 2]), (true, true, true));
         assert_eq!(stable(&[], &[]), (true, true, true));

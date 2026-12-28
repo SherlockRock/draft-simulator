@@ -655,7 +655,8 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
         socket.emit("lockInPick", {
             draftId: params.draftId,
-            role: myRole()
+            role: myRole(),
+            pickIndex: versusState().currentPickIndex
         });
     };
 

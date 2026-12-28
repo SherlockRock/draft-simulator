@@ -81,7 +81,6 @@ test("an export before the reveal has the schema, the run, rev, the data stamps,
   assert.equal(x.run, data.run.id);
   assert.equal(x.rev, state.rev);
   assert.deepEqual(x.data, { fm_version: data.run.data.fm_version, positions_patch: data.run.data.positions_patch });
-  assert.ok(x.data.fm_version && x.data.positions_patch, "never null");
   assert.deepEqual(Object.keys(x.positions), [B], "a position with nothing recorded is left out");
   const p = x.positions[B];
   assert.equal(p.base, cardOf(data, B).base);

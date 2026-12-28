@@ -66,6 +66,8 @@ export const ChampionToggleGrid: Component<ChampionToggleGridProps> = (props) =>
                                 >
                                     <img
                                         src={champ.img}
+                                        loading="lazy"
+                                        decoding="async"
                                         alt={champ.name}
                                         class="h-full w-full object-cover"
                                     />

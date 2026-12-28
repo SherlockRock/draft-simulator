@@ -156,8 +156,8 @@ fn fm_ctx(fm: Option<Arc<FmWeights>>, our: &[&str], opp: &[&str]) -> EvalContext
         our_picks: s(our),
         opp_picks: s(opp),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta: HashMap::new(),
-        meta: MetaData { win_rates, fm, ..Default::default() },
+        champion_meta: Arc::new(HashMap::new()),
+        meta: Arc::new(MetaData { win_rates, fm, ..Default::default() }),
         phase_weights_blue: flat_weights(),
         phase_weights_red: flat_weights(),
         synergy_multiplier: 1.0,
@@ -165,6 +165,7 @@ fn fm_ctx(fm: Option<Arc<FmWeights>>, our: &[&str], opp: &[&str]) -> EvalContext
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 

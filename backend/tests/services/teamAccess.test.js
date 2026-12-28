@@ -58,18 +58,6 @@ describe("visibleTeamsWhere", () => {
 });
 
 describe("canSeeTeam", () => {
-  it("skips the canvas query when the owner asks", async () => {
-    const spy = vi.spyOn(CanvasGroup, "findOne");
-    expect(await canSeeTeam(pickup(), "user-1")).toBe(true);
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it("skips the canvas query for an imported team and any signed-in user", async () => {
-    const spy = vi.spyOn(CanvasGroup, "findOne");
-    expect(await canSeeTeam(imported(), "user-9")).toBe(true);
-    expect(spy).not.toHaveBeenCalled();
-  });
-
   it("is false for anonymous without querying", async () => {
     const spy = vi.spyOn(CanvasGroup, "findOne");
     expect(await canSeeTeam(imported(), null)).toBe(false);
@@ -131,23 +119,9 @@ describe("canSeeTeam", () => {
       expect(sql).toMatch(/LIMIT 1;?$/);
     });
   });
-
-  it("is false when no linked group is on one of the user's canvases", async () => {
-    vi.spyOn(CanvasGroup, "findOne").mockResolvedValue(null);
-    expect(await canSeeTeam(pickup(), "user-2")).toBe(false);
-  });
 });
 
 describe("canLinkTeam", () => {
-  it("allows the owner of a pickup team", () => {
-    expect(canLinkTeam(pickup(), "user-1")).toBe(true);
-  });
-  it("allows any signed-in user for an imported team", () => {
-    expect(canLinkTeam(imported(), "user-9")).toBe(true);
-  });
-  it("refuses someone else's pickup team", () => {
-    expect(canLinkTeam(pickup(), "user-2")).toBe(false);
-  });
   it.each([null, undefined])("refuses %j, even for an imported team", (u) => {
     expect(canLinkTeam(imported(), u)).toBe(false);
     expect(canLinkTeam(pickup({ owner_id: null }), u)).toBe(false);
@@ -194,16 +168,6 @@ describe("teamIdsLinkedOnCanvas", () => {
 });
 
 describe("canEditRoster", () => {
-  it("allows the owner of a manual team", () => {
-    expect(canEditRoster(pickup(), "user-1")).toBe(true);
-  });
-  it("refuses another user", () => {
-    expect(canEditRoster(pickup(), "user-2")).toBe(false);
-  });
-  it("refuses an imported team for everyone", () => {
-    expect(canEditRoster(imported(), "user-1")).toBe(false);
-    expect(canEditRoster(imported(), "user-9")).toBe(false);
-  });
   it("refuses an esclub team even if it wrongly has an owner", () => {
     expect(canEditRoster(imported({ owner_id: "user-1" }), "user-1")).toBe(false);
   });

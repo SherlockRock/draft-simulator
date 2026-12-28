@@ -1,5 +1,6 @@
 const express = require("express");
 const cookieParser = require("cookie-parser");
+const compression = require("compression");
 const sequelize = require("./config/database");
 const { metrics } = require("@opentelemetry/api");
 const { registerDbPoolMetrics } = require("./observability/dbPoolMetrics");
@@ -43,25 +44,17 @@ const VersusSessionManager = require("./services/versusSessionManager");
 const log = require("./utils/logger");
 require("dotenv").config();
 const otelMetrics = require("./tracing");
+const {
+  createSocketHandlerWrapper,
+  setupRoomHandlers,
+  guardLifecycleListeners,
+  installProcessErrorHandlers,
+} = require("./socketHandlers/socketBoundary");
 
-function wrapSocketHandler(socket, eventName, handler, flow = "canvas") {
-  socket.on(eventName, async (...args) => {
-    if (otelMetrics.socketEvents) {
-      otelMetrics.socketEvents.add(1, { event: eventName, flow });
-    }
-    const start = Date.now();
-    try {
-      await handler(...args);
-    } finally {
-      if (otelMetrics.socketEventDuration) {
-        otelMetrics.socketEventDuration.record(Date.now() - start, {
-          event: eventName,
-          flow,
-        });
-      }
-    }
-  });
-}
+// Every socket handler goes through this boundary, so a handler that throws
+// is logged and answered instead of crashing the process (socketBoundary.js).
+const wrapSocketHandler = createSocketHandlerWrapper({ metrics: otelMetrics });
+installProcessErrorHandlers();
 
 function findCertPath() {
   const localPath = ".";
@@ -103,6 +96,10 @@ async function main() {
 
   app.set("trust proxy", 1);
 
+  // gzip/brotli for JSON responses >= 1 KB (canvas snapshots compress ~6-8x).
+  // No route streams (no res.write/flush/SSE), and socket.io handles its own
+  // requests before Express, so buffering here is safe.
+  app.use(compression({ threshold: 1024 }));
   app.use(cookieParser());
   app.use(express.json());
 
@@ -198,33 +195,9 @@ async function main() {
     setupCanvasHandlers(socket, canvasMutationGate, wrapSocketHandler);
     setupPresenceHandlers(socket, presenceStore, wrapSocketHandler);
 
-    wrapSocketHandler(socket, "joinRoom", async (room) => {
-      // Legacy unauthenticated join is for draft rooms only. Canvas rooms
-      // (named by canvasId) are ACL-gated behind joinCanvas and carry
-      // presence identities, so refuse anything that isn't a known draft.
-      if (typeof room !== "string" || !(await Draft.findByPk(room))) {
-        return;
-      }
-      socket.join(room);
-      log.debug(`${socket.id} joined room: ${room}`);
-      const roomSize = await socketService.getRoomSize(room);
-      io.to(room).emit("userCountUpdate", roomSize);
-    });
-
-    wrapSocketHandler(socket, "leaveRoom", async (room) => {
-      socket.leave(room);
-      log.debug(`${socket.id} left room: ${room}`);
-      const roomSize = await socketService.getRoomSize(room);
-      io.to(room).emit("userCountUpdate", roomSize);
-    });
-
-    socket.on("disconnecting", () => {
-      for (const room of socket.rooms) {
-        if (room !== socket.id) {
-          const roomSize = io.sockets.adapter.rooms.get(room).size;
-          io.to(room).emit("userCountUpdate", roomSize - 1);
-        }
-      }
+    setupRoomHandlers(io, socket, wrapSocketHandler, {
+      Draft,
+      getRoomSize: (room) => socketService.getRoomSize(room),
     });
 
     // `reason` distinguishes a client that navigated away ("transport close")
@@ -236,6 +209,10 @@ async function main() {
       }
       console.log(`Client disconnected: ${socket.id} (${reason})`);
     });
+
+    // Last: every disconnecting/disconnect listener registered above, by any
+    // module, now runs behind the error boundary.
+    guardLifecycleListeners(socket);
   });
 
   const PORT = process.env.PORT || 5000;

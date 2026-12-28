@@ -74,7 +74,6 @@ describe("positionFactor — role_solver.rs position_factor (champion-role-share
         );
         // ... and a never-played role weighs ε / max — never 0.
         expect(positionFactor("adc", "Pantheon")).toBe(SHARE_EPSILON / 0.392);
-        expect(positionFactor("adc", "Pantheon")).toBeGreaterThan(0);
     });
     test("the denominator is the largest share, not the first listed position's", () => {
         // SUPPORT is listed first; the factor still peaks at 1.0 — at TOP — and never exceeds it.

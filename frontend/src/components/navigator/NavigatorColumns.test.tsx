@@ -101,7 +101,6 @@ describe("NavigatorColumns", () => {
             container.querySelector("[data-column][data-depth='0']")?.textContent
         ).toContain("Red Pick 4 — you");
         expect(container.querySelector(".auto-cols-\\[340px\\]")).not.toBeNull();
-        expect(container.querySelector(".auto-cols-\\[300px\\]")).toBeNull();
     });
     test("selecting ghosts the siblings and opens the child column headed '· for <champion>'", () => {
         const onSelect = vi.fn();

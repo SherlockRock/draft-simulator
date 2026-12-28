@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
  * Console dashboard for forge's physical monitor. Runs on tty1 via
- * firstpick-dashboard.service (no X server) and redraws every 5s:
- * per-region counts, hourly rate with a per-day projection, backlog bars,
- * patch mix, and a loud key-state banner.
+ * firstpick-dashboard.service (no X server) and redraws 5s after each draw
+ * finishes: per-region counts, hourly rate with a per-day projection, backlog
+ * bars, patch mix, and a loud key-state banner. Status counts and patch mix
+ * scan a region's whole history, so they refresh every SLOW_TTL_MS (60s).
  *
- * renderDashboard is pure; the tty loop lives at the bottom.
+ * renderDashboard and runLoop are pure; the tty wiring lives at the bottom.
  */
 
 import { createDb } from "./db.mjs";
-import { collectStatus } from "./status.mjs";
+import { collectStatus, createSlowCache } from "./status.mjs";
 
 const ESC = "\x1b[";
 const bold = (s) => `${ESC}1m${s}${ESC}0m`;
@@ -34,7 +35,11 @@ export function renderDashboard(status, { now, width = 80 }) {
 
   const clock = new Date(now).toLocaleString("en-US", { hour12: false });
   lines.push("");
-  lines.push(`  ${bold(cyan("FIRST PICK"))} ${bold("· match collector")}  ${dim(clock)}`);
+  const countsAge =
+    status.countsAt === undefined
+      ? ""
+      : `  ${dim(`· counts ${Math.max(0, Math.round((now - Date.parse(status.countsAt)) / 1000))}s old`)}`;
+  lines.push(`  ${bold(cyan("FIRST PICK"))} ${bold("· match collector")}  ${dim(clock)}${countsAge}`);
   lines.push(`  ${rule}`);
 
   const totals = { pending: 0, fetched: 0, skipped: 0, failed: 0, hour: 0, day: 0 };
@@ -83,6 +88,29 @@ export function renderDashboard(status, { now, width = 80 }) {
   return lines.join("\n");
 }
 
+/**
+ * Run `task` now, then again `intervalMs` after each run settles. Unlike
+ * setInterval, a run slower than the interval never overlaps the next one,
+ * and a rejected run doesn't stop the loop. Returns a stop function.
+ */
+export function runLoop(task, intervalMs, { schedule = setTimeout, cancel = clearTimeout } = {}) {
+  let stopped = false;
+  let timer;
+  const tick = async () => {
+    try {
+      await task();
+    } catch {
+      // The task reports its own errors; the loop just keeps going.
+    }
+    if (!stopped) timer = schedule(tick, intervalMs);
+  };
+  tick();
+  return () => {
+    stopped = true;
+    cancel(timer);
+  };
+}
+
 if (process.argv[1]?.endsWith("dashboard.mjs")) {
   const url = process.env.DATABASE_URL;
   if (!url) {
@@ -90,18 +118,23 @@ if (process.argv[1]?.endsWith("dashboard.mjs")) {
     process.exit(1);
   }
   const regions = (process.env.COLLECTOR_REGIONS ?? "na1,euw1,kr").split(",").map((r) => r.trim());
-  const db = createDb(url);
+  // Bounded waits so a dead or wedged DB shows an error instead of freezing
+  // the screen; the server cancels anything that runs away.
+  const db = createDb(url, { max: 4, connectionTimeoutMillis: 10_000, statement_timeout: 30_000 });
+  // An idle client dropped by a DB restart emits 'error' on the pool; unhandled,
+  // that kills the process. The next draw reconnects instead.
+  db.pool.on("error", () => {});
+  const cache = createSlowCache();
   const HIDE_CURSOR = `${ESC}?25l`;
   const CLEAR = `${ESC}2J${ESC}H`;
 
   const draw = async () => {
     try {
-      const status = await collectStatus(db, { regions });
+      const status = await collectStatus(db, { regions, cache });
       process.stdout.write(CLEAR + HIDE_CURSOR + renderDashboard(status, { now: Date.now() }));
     } catch (err) {
       process.stdout.write(CLEAR + `dashboard: ${err.message}\n`);
     }
   };
-  draw();
-  setInterval(draw, 5000);
+  runLoop(draw, 5000);
 }

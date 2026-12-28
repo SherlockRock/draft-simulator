@@ -1,8 +1,13 @@
 import type { CanvasDraft, CanvasGroup, Viewport } from "./schemas";
 import type { CardLayout } from "./canvasCardLayout";
-import { cardHeight, cardWidth } from "./helpers";
-import { ancestorsOf, childCardsOf, nodeSize, type CanvasTree } from "./canvasTree";
-import { getDraftWorldPosition } from "./canvasWorldPosition";
+import {
+    cardHeight,
+    cardWidth,
+    getSeriesDraftWorldPosition,
+    getSeriesGroupDimensions
+} from "./helpers";
+import { ancestorsOf, nodeSize, type CanvasTree } from "./canvasTree";
+import { getDraftWorldPosition, sortedSeriesDrafts } from "./canvasWorldPosition";
 import { resolveTeamNames } from "./teamNames";
 import { clampZoom } from "./viewport";
 
@@ -49,13 +54,102 @@ const draftTeams = (card: CanvasDraft, group: CanvasGroup | undefined): string |
     return teamsLabel(names.left, names.right);
 };
 
+/**
+ * Per-rebuild lookups, so the index is O(nodes × depth) rather than O(N²).
+ *
+ * `buildNavIndex` reruns on every tree change, including every mousemove of a
+ * drag, and `childCardsOf` / `ancestorsOf` each scan the whole store. These
+ * reproduce their results exactly; any id the fast path cannot vouch for
+ * (a duplicate, or a Card `draft_id` that is also a Group id) falls back to
+ * the canonical walk in canvasTree.ts.
+ */
+const navLookups = (tree: CanvasTree) => {
+    // First-wins, like `groupById` (Array.find).
+    const firstGroupById = new Map<string, CanvasGroup>();
+    for (const group of tree.groups) {
+        if (!firstGroupById.has(group.id)) firstGroupById.set(group.id, group);
+    }
+    const draftIdCount = new Map<string, number>();
+    const cardsByGroup = new Map<string, CanvasDraft[]>();
+    for (const card of tree.drafts) {
+        draftIdCount.set(card.draft_id, (draftIdCount.get(card.draft_id) ?? 0) + 1);
+        const groupId = card.group_id ?? null;
+        if (groupId === null) continue;
+        const list = cardsByGroup.get(groupId);
+        if (list) list.push(card);
+        else cardsByGroup.set(groupId, [card]);
+    }
+
+    /** `ancestorsOf(tree, group.id)` for a Group, nearest first. */
+    const groupAncestors = (group: CanvasGroup): CanvasGroup[] => {
+        if (firstGroupById.get(group.id) !== group) return ancestorsOf(tree, group.id);
+        const out: CanvasGroup[] = [];
+        const seen = new Set<string>([group.id]);
+        let parentId = group.parent_group_id ?? null;
+        while (parentId !== null && !seen.has(parentId)) {
+            const parent = firstGroupById.get(parentId);
+            if (!parent) break;
+            out.push(parent);
+            seen.add(parentId);
+            parentId = parent.parent_group_id ?? null;
+        }
+        return out;
+    };
+
+    /** A Card's ancestors are its Group plus that Group's: cached per Group. */
+    const chainCache = new Map<string, CanvasGroup[]>();
+    const cardAncestors = (card: CanvasDraft): CanvasGroup[] => {
+        if (
+            firstGroupById.has(card.draft_id) ||
+            (draftIdCount.get(card.draft_id) ?? 0) > 1
+        ) {
+            return ancestorsOf(tree, card.draft_id);
+        }
+        const groupId = card.group_id ?? null;
+        if (groupId === null) return [];
+        const cached = chainCache.get(groupId);
+        if (cached) return cached;
+        const parent = firstGroupById.get(groupId);
+        const chain = parent ? [parent, ...groupAncestors(parent)] : [];
+        chainCache.set(groupId, chain);
+        return chain;
+    };
+
+    /** A series game's index in play order, as `getDraftWorldPosition` finds it. */
+    const seriesIndexCache = new Map<string, Map<string, number>>();
+    const seriesIndexOf = (groupId: string, card: CanvasDraft): number => {
+        let indexByDraftId = seriesIndexCache.get(groupId);
+        if (!indexByDraftId) {
+            indexByDraftId = new Map();
+            const sorted = sortedSeriesDrafts(cardsByGroup.get(groupId) ?? []);
+            sorted.forEach((sibling, index) => {
+                if (!indexByDraftId?.has(sibling.Draft.id)) {
+                    indexByDraftId?.set(sibling.Draft.id, index);
+                }
+            });
+            seriesIndexCache.set(groupId, indexByDraftId);
+        }
+        return Math.max(0, indexByDraftId.get(card.Draft.id) ?? -1);
+    };
+
+    const childCount = (groupId: string): number =>
+        cardsByGroup.get(groupId)?.length ?? 0;
+
+    return { groupAncestors, cardAncestors, seriesIndexOf, childCount };
+};
+
 export const buildNavIndex = (tree: CanvasTree, layout: CardLayout): NavItem[] => {
     const items: NavItem[] = [];
+    // Last-wins, as before; only a duplicate group id can tell the two apart.
     const groupsById = new Map(tree.groups.map((g) => [g.id, g]));
+    const lookups = navLookups(tree);
 
     for (const group of tree.groups) {
-        const ancestors = ancestorsOf(tree, group.id).reverse();
-        const size = nodeSize(tree, { kind: "group", id: group.id, group }, layout);
+        const ancestors = lookups.groupAncestors(group).reverse();
+        const size =
+            group.type === "series"
+                ? getSeriesGroupDimensions(lookups.childCount(group.id), layout)
+                : nodeSize(tree, { kind: "group", id: group.id, group }, layout);
         items.push({
             id: group.id,
             kind: group.type === "series" ? "series" : "group",
@@ -77,9 +171,16 @@ export const buildNavIndex = (tree: CanvasTree, layout: CardLayout): NavItem[] =
     const height = cardHeight(layout);
     for (const card of tree.drafts) {
         const group = card.group_id ? groupsById.get(card.group_id) : undefined;
-        const siblings = group ? childCardsOf(tree, group.id) : [];
-        const position = getDraftWorldPosition(card, group, siblings, layout);
-        const ancestors = ancestorsOf(tree, card.draft_id).reverse();
+        const position =
+            group?.type === "series"
+                ? getSeriesDraftWorldPosition(
+                      group,
+                      lookups.seriesIndexOf(group.id, card),
+                      layout
+                  )
+                : getDraftWorldPosition(card, group, [], layout);
+        // Copied: the cached chain is shared by every Card in the Group.
+        const ancestors = [...lookups.cardAncestors(card)].reverse();
         items.push({
             id: card.draft_id,
             kind: "draft",

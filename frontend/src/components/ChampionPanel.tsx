@@ -181,6 +181,11 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
         () => new Set((props.draft()?.picks ?? []).map(resolveChampionId))
     );
 
+    // One row object per champion, built once. <For> keys rows by reference, so
+    // fresh objects on every recompute would rebuild every button and image on
+    // each pick (restrictedChampions recomputes on every draft update).
+    const championRows = champions.map((champ) => ({ champ, index: champ.id }));
+
     // Champions not in restricted or disabled list (for Available section)
     // Current game picks stay visible but are rendered as disabled
     const availableChampions = createMemo(() => {
@@ -189,9 +194,9 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
             (props.disabledChampions?.() ?? []).map(resolveChampionId)
         );
 
-        return champions
-            .map((champ) => ({ champ, index: champ.id }))
-            .filter(({ index }) => !restricted.has(index) && !disabled.has(index));
+        return championRows.filter(
+            ({ index }) => !restricted.has(index) && !disabled.has(index)
+        );
     });
 
     // Inner component for a single restriction group's champions row
@@ -254,6 +259,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                 >
                                     <img
                                         src={champ.img}
+                                        loading="lazy"
+                                        decoding="async"
                                         alt={champ.name}
                                         class="h-full w-full object-cover opacity-50"
                                         title={`${champ.name} - ${groupProps.group.label} ${getDraftPositionText(pickIndex)}`}
@@ -354,6 +361,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                                             >
                                                                 <img
                                                                     src={champ.img}
+                                                                    loading="lazy"
+                                                                    decoding="async"
                                                                     alt={champ.name}
                                                                     class="h-full w-full object-cover opacity-50"
                                                                     onError={
@@ -434,6 +443,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                                         >
                                                             <img
                                                                 src={champ.img}
+                                                                loading="lazy"
+                                                                decoding="async"
                                                                 alt={champ.name}
                                                                 class={`h-full w-full object-cover ${
                                                                     isPicked() &&
@@ -579,6 +590,8 @@ export const ChampionPanel: Component<ChampionPanelProps> = (props) => {
                                                     >
                                                         <img
                                                             src={champ.img}
+                                                            loading="lazy"
+                                                            decoding="async"
                                                             alt={champ.name}
                                                             class={`h-full w-full object-cover ${
                                                                 (isPicked() ||

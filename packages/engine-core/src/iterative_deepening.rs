@@ -54,7 +54,63 @@ where
 /// partial therefore always means "this depth is done and a deeper one is now
 /// running". `cancel.depth_in_progress` is set at the same point.
 pub fn deepen_with_hook<T, F, H>(
+    search_at_depth: F,
+    max_depth: usize,
+    budget: Duration,
+    min_completed_depth: usize,
+    cancel: &CancelHandle,
+    on_depth: H,
+) -> Result<SearchResult<T>, EngineError>
+where
+    F: FnMut(usize, &CancelHandle) -> Result<SearchResult<T>, EngineError>,
+    H: FnMut(&SearchResult<T>),
+{
+    deepen_inner(
+        search_at_depth,
+        None::<fn(&CancelHandle) -> Result<SearchResult<T>, EngineError>>,
+        max_depth,
+        budget,
+        min_completed_depth,
+        cancel,
+        on_depth,
+    )
+}
+
+/// `deepen_with_hook`, except the FIRST iteration also runs under the budget
+/// deadline. If it is cut, `fallback` runs (without a deadline, still under
+/// the external cancel) and its result comes back as `partial: true`. The
+/// caller makes `fallback` a much cheaper search, so a pathological depth 1
+/// (CPU contention, a huge pool) costs about one budget plus the fallback
+/// rather than an unbounded late depth 1, and a caller still always gets a
+/// tree.
+pub fn deepen_with_fallback<T, F, G, H>(
+    search_at_depth: F,
+    fallback: G,
+    max_depth: usize,
+    budget: Duration,
+    min_completed_depth: usize,
+    cancel: &CancelHandle,
+    on_depth: H,
+) -> Result<SearchResult<T>, EngineError>
+where
+    F: FnMut(usize, &CancelHandle) -> Result<SearchResult<T>, EngineError>,
+    G: FnOnce(&CancelHandle) -> Result<SearchResult<T>, EngineError>,
+    H: FnMut(&SearchResult<T>),
+{
+    deepen_inner(
+        search_at_depth,
+        Some(fallback),
+        max_depth,
+        budget,
+        min_completed_depth,
+        cancel,
+        on_depth,
+    )
+}
+
+fn deepen_inner<T, F, G, H>(
     mut search_at_depth: F,
+    mut fallback: Option<G>,
     max_depth: usize,
     budget: Duration,
     min_completed_depth: usize,
@@ -63,6 +119,7 @@ pub fn deepen_with_hook<T, F, H>(
 ) -> Result<SearchResult<T>, EngineError>
 where
     F: FnMut(usize, &CancelHandle) -> Result<SearchResult<T>, EngineError>,
+    G: FnOnce(&CancelHandle) -> Result<SearchResult<T>, EngineError>,
     H: FnMut(&SearchResult<T>),
 {
     let start = Instant::now();
@@ -110,7 +167,7 @@ where
         }
         cancel.set_depth_in_progress(depth);
 
-        let handle = if best.is_some() {
+        let handle = if best.is_some() || fallback.is_some() {
             cancel.with_deadline(deadline)
         } else {
             cancel.clone()
@@ -130,9 +187,14 @@ where
                     r.partial = true;
                     return Ok(r);
                 }
-                // Unreachable while the first iteration runs without a
-                // deadline; kept so a future caller-supplied deadline still
-                // has a well-formed outcome.
+                // Only a first iteration run under the deadline gets here
+                // (`deepen_with_fallback`): answer with the cheap fallback.
+                if let Some(fallback) = fallback.take() {
+                    ensure_not_cancelled(cancel)?;
+                    let mut r = fallback(cancel)?;
+                    r.partial = true;
+                    return Ok(r);
+                }
                 return Err(EngineError::Timeout(depth));
             }
             Err(other) => return Err(other),

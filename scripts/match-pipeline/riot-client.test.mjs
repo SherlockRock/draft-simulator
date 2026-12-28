@@ -133,7 +133,9 @@ test("get() acquires rate limiter once per attempt", async () => {
     { status: 429, body: {}, headers: { "retry-after": "0" } },
     { status: 200, body: {} },
   ]);
-  const bucket = new TokenBucket(10, 1000);
+  // Refills over an hour, so time passing during the test cannot put tokens back (at 10 per
+  // second a 41 ms stall refilled 0.41 and failed the >= 1.9 below).
+  const bucket = new TokenBucket(10, 3_600_000);
   const limiter = new CompositeRateLimiter([bucket]);
   const client = new RiotClient({ apiKey: "k", fetch, sleep: noopSleep, rateLimiter: limiter });
   const before = bucket.available();

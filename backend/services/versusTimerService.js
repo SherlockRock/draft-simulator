@@ -1,9 +1,15 @@
-const { getActiveDraftIds, getState } = require("./versusStateManager");
+const {
+  getActiveDraftIds,
+  getState,
+  sweepIdleStates,
+} = require("./versusStateManager");
 const { processPickLock } = require("../socketHandlers/versusHandlers");
-const { VERSUS_PICK_ORDER } = require("../utils/versusPickOrder");
+const { getEffectivePickOrder } = require("../utils/versusPickOrder");
 const log = require("../utils/logger");
 
 const PICK_TIMER_DURATION = 30000; // 30 seconds in milliseconds
+// Free idle draft state every 30 ticks (30 s).
+const SWEEP_EVERY_TICKS = 30;
 
 let timerInterval = null;
 let io = null;
@@ -26,8 +32,19 @@ function initializeTimerService(socketIo) {
 /**
  * Check all active drafts for timer expiry
  */
+function draftRoomSize(draftId) {
+  return io.sockets.adapter.rooms.get(`draft:${draftId}`)?.size ?? 0;
+}
+
 async function checkTimers() {
   if (!io) return;
+
+  cleanupCounter++;
+  if (cleanupCounter >= SWEEP_EVERY_TICKS) {
+    cleanupCounter = 0;
+    const freed = sweepIdleStates(draftRoomSize);
+    if (freed > 0) log.debug(`Freed state for ${freed} idle versus drafts`);
+  }
 
   const activeDraftIds = getActiveDraftIds();
 
@@ -42,14 +59,16 @@ async function checkTimers() {
     const elapsed = Date.now() - state.timerStartedAt;
 
     if (elapsed >= PICK_TIMER_DURATION) {
-      // Timer expired - auto-lock current pick
-      const currentPick = VERSUS_PICK_ORDER[state.currentPickIndex];
+      // Timer expired - auto-lock current pick. The effective order: the
+      // base order has the wrong side on the clock when red picks first.
+      const index = state.currentPickIndex;
+      const currentPick = getEffectivePickOrder(state.firstPick || "blue")[index];
 
       if (currentPick) {
         log.debug(
           `Timer expired for draft ${draftId}, auto-locking for team ${currentPick.team}`
         );
-        await processPickLock(io, draftId, currentPick.team);
+        await processPickLock(io, draftId, currentPick.team, index);
       }
     }
   }
@@ -69,4 +88,5 @@ function stopTimerService() {
 module.exports = {
   initializeTimerService,
   stopTimerService,
+  checkTimers,
 };

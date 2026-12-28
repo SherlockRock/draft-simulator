@@ -30,6 +30,9 @@ WORKDIR /app
 COPY --from=builder /app /app
 WORKDIR /app/backend
 
-# Match the current prod start: run pending migrations (idempotent), then boot with
-# OTel tracing preloaded (tracing.js self-gates on OTEL_EXPORTER_OTLP_ENDPOINT).
+# Migrations run as the Railway service's pre-deploy command (set in the dashboard,
+# with a pre-deploy timeout), which the deploy waits on while the old version keeps
+# serving. db:migrate stays here too as a safety net: once the pre-deploy step has
+# run it is a no-op, and if that step is ever unset, migrations still run. Then boot
+# with OTel tracing preloaded (tracing.js self-gates on OTEL_EXPORTER_OTLP_ENDPOINT).
 CMD ["sh", "-c", "npx sequelize-cli db:migrate && node --require ./tracing.js index.js"]

@@ -20,6 +20,7 @@
 //!   cargo test -p engine-node --release evaluator_scores -- --ignored --nocapture
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::fs;
 use std::time::Instant;
 
@@ -31,7 +32,7 @@ use engine_core::role_solver::ChampionMeta;
 use engine_core::search::{search_with_stats, SearchParams};
 
 use crate::data_loader::load_engine_data;
-use crate::solver_roles_test::{load_meta_with_synthesis, repo_root, Csv, SLOT_COLUMNS};
+use crate::solver_roles_test::{repo_root, Csv, SLOT_COLUMNS};
 
 const BAN_COLUMNS: [&str; 10] = [
     "ban_b0", "ban_b1", "ban_b2", "ban_b3", "ban_b4",
@@ -79,8 +80,8 @@ fn production_context(
         our_picks: state.blue_picks.clone(),
         opp_picks: state.red_picks.clone(),
         penalties: Penalties { out_of_role: 0.0, out_of_pool: 0.0 },
-        champion_meta,
-        meta,
+        champion_meta: Arc::new(champion_meta),
+        meta: Arc::new(meta),
         phase_weights_blue: phase_weights_blue(),
         phase_weights_red: phase_weights_red(),
         synergy_multiplier: 1.0,
@@ -88,6 +89,7 @@ fn production_context(
         flex_retention_weight: 1.0,
         reveal_cost_weight: 1.0,
         fm: None,
+        flex: None,
     }
 }
 
@@ -342,7 +344,6 @@ fn swapping_the_two_teams_swaps_the_two_totals() {
 
 #[test]
 fn empty_pools_with_zero_penalties_do_not_scale_any_champion() {
-    let (meta, _) = load_meta_with_synthesis();
     let pool = empty_pool();
     let penalties = Penalties { out_of_role: 0.0, out_of_pool: 0.0 };
     for role in [
@@ -352,7 +353,6 @@ fn empty_pools_with_zero_penalties_do_not_scale_any_champion() {
         let (m, _tier) = engine_core::pools::pool_multiplier("Ahri", role, &pool, &penalties);
         assert_eq!(m, 1.0, "pool_multiplier must be exactly 1 for the benchmark context");
     }
-    let _ = meta;
 }
 
 #[test]

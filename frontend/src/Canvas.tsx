@@ -293,9 +293,11 @@ import {
 import {
     cardModeFor,
     zoomedOutCssZoom,
+    zoomedOutCzRule,
     DEFAULT_ZOOMED_OUT_TUNING as zoomedOutTuning
 } from "./utils/zoomedOutNames";
 import { ANNOTATION_FONT_PX } from "./utils/annotationStyle";
+import { createCardCulling } from "./utils/canvasCulling";
 import { createRemoteCursorTracker } from "./utils/remoteCursors";
 import { createLaserTrailTracker } from "./utils/laserTrails";
 import { createLaserKeyTracker } from "./utils/laserKey";
@@ -1459,6 +1461,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     let canvasContainerRef: HTMLDivElement | undefined;
     const [canvasContainerEl, setCanvasContainerEl] = createSignal<HTMLDivElement>();
+    // Cards far outside the container skip rendering (utils/canvasCulling.ts).
+    const registerCardForCulling = createCardCulling(canvasContainerEl);
 
     // getBoundingClientRect forces synchronous layout; the drag loop writes the
     // store (invalidating layout) between reads, so per-event reads thrash.
@@ -8975,6 +8979,11 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         }}
                     />
                 </div>
+                {/* `--cz` lives on its readers' class, not on the world layer
+                    below: there it would restyle every descendant on each
+                    step. Quantised, so a zoom gesture rewrites this rule a few
+                    times rather than every frame, and a pan never does. */}
+                <style>{zoomedOutCzRule(zoomedOutCz())}</style>
                 {/*
                   The world layer. Everything positioned in world coordinates
                   lives in this ONE element and NOTHING else does — a transformed
@@ -9010,9 +9019,6 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                     style={{
                         transform: worldTransform(props.viewport()),
                         "transform-origin": "0 0",
-                        // Quantised, so a zoom gesture rewrites it a few times
-                        // rather than every frame, and a pan never does.
-                        "--cz": String(zoomedOutCz()),
                         "--zo-name": `${zoomedOutTuning.nameMinPx}px`,
                         "--zo-scale": String(zoomedOutTuning.maxHeaderScale),
                         "--zo-group": `${zoomedOutTuning.groupNameMinPx}px`
@@ -9100,6 +9106,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                             {(cd) => (
                                                 <CanvasCard
                                                     canvasId={canvasId()}
+                                                    registerForCulling={
+                                                        registerCardForCulling
+                                                    }
                                                     canvasDraft={cd}
                                                     addBox={addBox}
                                                     deleteBox={deleteBox}
@@ -9278,6 +9287,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                                         return (
                                             <CanvasCard
                                                 canvasId={canvasId()}
+                                                registerForCulling={
+                                                    registerCardForCulling
+                                                }
                                                 canvasDraft={cd}
                                                 addBox={addBox}
                                                 deleteBox={deleteBox}
@@ -9443,6 +9455,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         {(cd) => (
                             <CanvasCard
                                 canvasId={canvasId()}
+                                registerForCulling={registerCardForCulling}
                                 canvasDraft={cd}
                                 addBox={addBox}
                                 deleteBox={deleteBox}

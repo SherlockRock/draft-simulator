@@ -61,7 +61,10 @@ const VersusFlowPanelContent: Component = () => {
     const isInDraftView = createMemo(() => !!params.draftId);
     const isInSeries = createMemo(() => !!params.id && !params.linkToken);
 
-    const isSpectator = () => myRole() === "spectator";
+    // Anything but a captain seat (including no participant at all) is
+    // view-only: the server refuses captain actions from it anyway.
+    const isSpectator = () =>
+        myRole() !== "team1_captain" && myRole() !== "team2_captain";
 
     const fallbackAction = () => toast.error("Action unavailable — try refreshing");
 
