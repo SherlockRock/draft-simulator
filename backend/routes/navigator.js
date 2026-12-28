@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const { TeamPoolSchema } = require("@draft-sim/shared-types");
 const { protect } = require("../middleware/auth");
 const sequelize = require("../config/database");
 const NavigatorSession = require("../models/NavigatorSession");
@@ -26,6 +27,9 @@ const isPlainObject = (value) =>
 
 // Mirrors the NavigatorSession model's constraints so bad input is a 400
 // rather than a not-null or validation error surfacing as a 500.
+// NavigatorSession.name is VARCHAR(255).
+const MAX_NAME_LENGTH = 255;
+
 const CREATE_ENUMS = {
   draft_mode: ["standard", "fearless", "ironman"],
   series_length: [1, 3, 5, 7],
@@ -43,18 +47,27 @@ function validateCreateSession(body) {
   if (body.name != null && typeof body.name !== "string") {
     return "name must be a string";
   }
+  if (typeof body.name === "string" && body.name.length > MAX_NAME_LENGTH) {
+    return `name must be at most ${MAX_NAME_LENGTH} characters`;
+  }
   for (const [field, allowed] of Object.entries(CREATE_ENUMS)) {
     if (body[field] !== undefined && !allowed.includes(body[field])) {
       return `${field} must be one of ${allowed.join(", ")}`;
     }
   }
+  // Same shapes the client validates on join (TeamPoolSchema), so a session
+  // that saves here can also load.
   for (const field of ["blue_pool", "red_pool"]) {
-    if (body[field] !== undefined && !isPlainObject(body[field])) {
-      return `${field} must be an object`;
+    if (body[field] !== undefined && !TeamPoolSchema.safeParse(body[field]).success) {
+      return `${field} must be a team pool ({ display, search })`;
     }
   }
-  if (body.opponent_pool != null && !isPlainObject(body.opponent_pool)) {
-    return "opponent_pool must be an object or null";
+  if (
+    body.opponent_pool != null &&
+    !(Array.isArray(body.opponent_pool) &&
+      body.opponent_pool.every((c) => typeof c === "string"))
+  ) {
+    return "opponent_pool must be an array of champion names or null";
   }
   return null;
 }
