@@ -11,11 +11,14 @@ const {
 const {
   respondCanvasMutationError,
 } = require("../middleware/canvasMutationErrors");
-const {
-  findGroupNotOnCanvas,
-  touchCanvasTimestamp,
-} = require("../services/canvasWriteGuards");
-const { buildCanvasSnapshot } = require("./canvasProjections");
+const { findGroupNotOnCanvas } = require("../services/canvasWriteGuards");
+const canvasVersion = require("../services/canvasVersion");
+const { buildCommittedCanvasSnapshot } = require("./canvasProjections");
+
+// Each write below commits together with its canvas version bump
+// (services/canvasVersion), then reads the snapshot it broadcasts. A failed
+// snapshot read only skips the broadcast: the write is durable and versioned,
+// so clients pick it up from the version poll.
 
 const NOT_AUTHORIZED =
   "Forbidden: You don't have permission to edit this canvas";
@@ -86,7 +89,9 @@ router.post("/:canvasId/annotations", protect, async (req, res) => {
         .json({ error: `Group ${foreignGroup} not found on canvas` });
     }
 
-    const annotation = await CanvasAnnotation.create({
+    const { result: annotation, version } =
+      await canvasVersion.commitWithCanvasVersion(canvasId, (transaction) =>
+    CanvasAnnotation.create({
       canvas_id: canvasId,
       positionX: updates.positionX ?? 50,
       positionY: updates.positionY ?? 50,
@@ -98,12 +103,12 @@ router.post("/:canvasId/annotations", protect, async (req, res) => {
       color: updates.color ?? "slate",
       fontSize: updates.fontSize ?? "md",
       group_id: updates.group_id ?? null,
-    });
+    }, { transaction }),
+      );
 
-    await touchCanvasTimestamp(canvasId);
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
     res.status(201).json({ success: true, annotation: annotation.toJSON() });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
     console.error("Failed to create annotation:", error);
@@ -141,11 +146,13 @@ router.patch("/:canvasId/annotations/:annotationId", protect, async (req, res) =
       return res.status(404).json({ error: "Annotation not found" });
     }
 
-    await annotation.update(updates);
-    await touchCanvasTimestamp(canvasId);
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const { version } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      (transaction) => annotation.update(updates, { transaction }),
+    );
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
     res.status(200).json({ success: true, annotation: annotation.toJSON() });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
     console.error("Failed to update annotation:", error);
@@ -158,11 +165,14 @@ router.delete("/:canvasId/annotations/:annotationId", protect, async (req, res) 
     const { canvasId, annotationId } = req.params;
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    await removeAnnotationFromCanvas({ canvasId, annotationId });
-    await touchCanvasTimestamp(canvasId);
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const { version } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      (transaction) =>
+        removeAnnotationFromCanvas({ canvasId, annotationId }, transaction),
+    );
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
     res.status(200).json({ success: true, message: "Annotation deleted" });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (error instanceof CanvasItemDeleteError) {
       return res.status(error.status).json(error.body);
@@ -203,7 +213,9 @@ router.post(
         return res.status(404).json({ error: "Annotation not found" });
       }
 
-      const copy = await CanvasAnnotation.create({
+      const { result: copy, version } =
+        await canvasVersion.commitWithCanvasVersion(canvasId, (transaction) =>
+      CanvasAnnotation.create({
         canvas_id: canvasId,
         text: source.text,
         color: source.color,
@@ -217,12 +229,12 @@ router.post(
         group_id: hasKey(updates, "group_id")
           ? updates.group_id
           : (source.group_id ?? null),
-      });
+      }, { transaction }),
+        );
 
-      await touchCanvasTimestamp(canvasId);
-      const snapshot = await buildCanvasSnapshot(canvasId);
+      const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
       res.status(201).json({ success: true, annotation: copy.toJSON() });
-      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
     } catch (error) {
       if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
       console.error("Failed to duplicate annotation:", error);

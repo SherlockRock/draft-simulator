@@ -134,7 +134,8 @@ describe("draft route canvas access", () => {
     vi.spyOn(Canvas, "findByPk").mockResolvedValue({
       toJSON: () => ({ id: "c-1" }),
     });
-    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([]);
+    // The Draft's verified placements decide the rooms.
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([{ canvas_id: "c-1" }]);
     vi.spyOn(CanvasConnection, "findAll").mockResolvedValue([]);
     vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([]);
 
@@ -152,6 +153,36 @@ describe("draft route canvas access", () => {
     });
     expect(canvasEvents[0].payload.last_edited_at).toBeInstanceOf(Date);
     expect(CanvasGroup.findAll).not.toHaveBeenCalled();
+  });
+
+  // The rooms come from the Draft's placements, never from `canvas_id`: an
+  // owner passes no placement check, so the query could name a canvas the
+  // Draft is not on, and a Draft on several canvases changes on all of them.
+  it("broadcasts to every canvas the Draft is on, and never to an unverified canvas_id", async () => {
+    const emitted = [];
+    socketService.emitToRoom.mockImplementation((room, event, payload) => {
+      emitted.push({ room, event, payload });
+    });
+    const draft = mockDraft({ ownerId: "u1" });
+    vi.spyOn(Draft, "findByPk").mockResolvedValue(draft);
+    vi.spyOn(Canvas, "findByPk").mockResolvedValue({ toJSON: () => ({ id: "c-1" }) });
+    vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([
+      { canvas_id: "c-a" },
+      { canvas_id: "c-b" },
+    ]);
+
+    await request(buildApp())
+      .put("/api/drafts/d-1?canvas_id=not-a-placement")
+      .send({ description: "changed" })
+      .expect(200);
+
+    const named = emitted.filter((e) => e.event === "draftNameUpdated");
+    expect(named.map((e) => e.room).sort()).toEqual(["c-a", "c-b"]);
+    for (const { room, payload } of named) {
+      expect(payload.canvasId).toBe(room);
+      expect(typeof payload.version).toBe("number");
+    }
+    expect(emitted.some((e) => e.room === "not-a-placement")).toBe(false);
   });
 
   it("sends nothing to the canvas for a public-flag toggle (not content)", async () => {

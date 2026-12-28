@@ -20,6 +20,7 @@ const { withoutPlaceholderTeamNames } = require("../../utils/teamPlaceholders");
 const { planRefresh } = require("./plan");
 const { loadGames } = require("./send");
 const { contentEditStamp } = require("../draftEdits");
+const canvasVersion = require("../canvasVersion");
 
 const TEAM_NAME_KEYS = ["blueTeamName", "redTeamName"];
 
@@ -359,10 +360,17 @@ async function refreshOnce({ canvasId, groupId }) {
       );
     }
 
+    const changed =
+      appends.length > 0 || updates.length > 0 || renamedGroup || renamedSeries;
+    // Last statement before commit, only for a real change: the refresh and
+    // its canvas version commit together (services/canvasVersion).
+    const version = changed
+      ? await canvasVersion.bumpCanvasVersion(canvasId, transaction)
+      : null;
     await transaction.commit();
     return {
-      changed:
-        appends.length > 0 || updates.length > 0 || renamedGroup || renamedSeries,
+      changed,
+      version,
       result: {
         added: appends.length,
         updated: updates.length,

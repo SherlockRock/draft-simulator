@@ -8,7 +8,6 @@ const router = express.Router();
 const { protect } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
 const canvasMutations = require("../services/canvasMutations");
-const canvasWriteGuards = require("../services/canvasWriteGuards");
 const canvasProjections = require("./canvasProjections");
 const {
   respondCanvasMutationError,
@@ -42,14 +41,19 @@ router.post("/:canvasId/import/league-series", protect, async (req, res) => {
       ...validated.value,
     });
 
-    if (result.created.length === 0) {
-      return res.status(200).json(result);
+    // The version was bumped inside the send's transaction, last; strip it
+    // from the response body, whose shape is the route's contract.
+    const { version, ...body } = result;
+    if (body.created.length === 0) {
+      return res.status(200).json(body);
     }
 
-    await canvasWriteGuards.touchCanvasTimestamp(canvasId);
-    const snapshot = await canvasProjections.buildCanvasSnapshot(canvasId);
-    res.status(201).json(result);
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    const snapshot = await canvasProjections.buildCommittedCanvasSnapshot(
+      canvasId,
+      version,
+    );
+    res.status(201).json(body);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -102,7 +106,7 @@ router.post(
         level: "edit",
       });
 
-      const { changed, result } = await refresh.refreshLeagueGroup({
+      const { changed, result, version } = await refresh.refreshLeagueGroup({
         canvasId,
         groupId,
       });
@@ -111,10 +115,13 @@ router.post(
         return res.status(200).json(result);
       }
 
-      await canvasWriteGuards.touchCanvasTimestamp(canvasId);
-      const snapshot = await canvasProjections.buildCanvasSnapshot(canvasId);
+      // Bumped inside the refresh's transaction, last (services/canvasVersion).
+      const snapshot = await canvasProjections.buildCommittedCanvasSnapshot(
+        canvasId,
+        version,
+      );
       res.status(200).json(result);
-      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
     } catch (error) {
       if (
         respondCanvasMutationError(res, error, {

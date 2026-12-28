@@ -13,8 +13,8 @@ const {
 const {
   respondCanvasMutationError,
 } = require("../middleware/canvasMutationErrors");
-const { touchCanvasTimestamp } = require("../services/canvasWriteGuards");
-const { buildCanvasSnapshot } = require("./canvasProjections");
+const canvasVersion = require("../services/canvasVersion");
+const { buildCommittedCanvasSnapshot } = require("./canvasProjections");
 const { RolePoolMapSchema } = require("@draft-sim/shared-types");
 
 const NOT_AUTHORIZED =
@@ -31,13 +31,15 @@ function placementJson(placement, pool) {
   return { ...placement.toJSON(), Pool: pool.toJSON() };
 }
 
-// The annotation routes' ordering, kept deliberately: touch + snapshot BEFORE
-// the response (a throw there must land in the catch while the response is
-// still writable), only the bare emit after it. Inlined per-route rather
-// than behind a shared helper: the repo's static canvasUpdate-payload guard
+// The annotation routes' ordering, kept deliberately: each write commits with
+// its canvas version bump (services/canvasVersion), the snapshot is read
+// BEFORE the response, and only the bare emit comes after it. A failed
+// snapshot read only skips the broadcast (the write is durable and
+// versioned). Inlined per-route rather than behind a shared helper: the
+// repo's static canvasUpdate-payload guard
 // (tests/routes/canvasSnapshotProjection.test.js) traces the emitted
 // variable back to its own enclosing function's `await
-// buildCanvasSnapshot(...)` and does not cross into a wrapper function.
+// buildCommittedCanvasSnapshot(...)` and does not cross into a wrapper.
 
 router.post("/:canvasId/pools", protect, async (req, res) => {
   try {
@@ -105,7 +107,9 @@ router.post("/:canvasId/pools", protect, async (req, res) => {
           },
           { transaction: t },
         );
-        return { pool: created, placement: placed };
+        // Last statement before commit.
+        const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
+        return { pool: created, placement: placed, version };
       });
     } catch (error) {
       // Sync idempotency layer 2: two concurrent syncs can both miss the
@@ -122,12 +126,11 @@ router.post("/:canvasId/pools", protect, async (req, res) => {
       throw error;
     }
 
-    await touchCanvasTimestamp(canvasId);
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, result.version);
     res
       .status(201)
       .json({ success: true, pool: placementJson(result.placement, result.pool) });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
     console.error("Failed to create canvas pool:", error);
@@ -159,23 +162,30 @@ router.patch("/:canvasId/pools/:placementId", protect, async (req, res) => {
       return res.status(400).json({ error: "Invalid name" });
     }
 
-    if (positionX !== undefined || positionY !== undefined) {
-      await placement.update({
-        ...(positionX !== undefined ? { positionX } : {}),
-        ...(positionY !== undefined ? { positionY } : {}),
-      });
-    }
-    if (name !== undefined) {
-      placement.Pool.name = name.trim();
-      await placement.Pool.save();
-    }
+    const { version } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      async (transaction) => {
+        if (positionX !== undefined || positionY !== undefined) {
+          await placement.update(
+            {
+              ...(positionX !== undefined ? { positionX } : {}),
+              ...(positionY !== undefined ? { positionY } : {}),
+            },
+            { transaction },
+          );
+        }
+        if (name !== undefined) {
+          placement.Pool.name = name.trim();
+          await placement.Pool.save({ transaction });
+        }
+      },
+    );
 
-    await touchCanvasTimestamp(canvasId);
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
     res
       .status(200)
       .json({ success: true, pool: placementJson(placement, placement.Pool) });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (respondCanvasMutationError(res, error, { NOT_AUTHORIZED })) return;
     console.error("Failed to update canvas pool:", error);
@@ -188,12 +198,15 @@ router.delete("/:canvasId/pools/:placementId", protect, async (req, res) => {
     const { canvasId, placementId } = req.params;
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    await removePoolFromCanvas({ canvasId, placementId });
+    const { version } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      (transaction) =>
+        removePoolFromCanvas({ canvasId, placementId }, transaction),
+    );
 
-    await touchCanvasTimestamp(canvasId);
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
     res.status(200).json({ success: true, message: "Pool deleted" });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (error instanceof CanvasItemDeleteError) {
       return res.status(error.status).json(error.body);

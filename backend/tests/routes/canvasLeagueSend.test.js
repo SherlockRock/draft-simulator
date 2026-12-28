@@ -22,7 +22,7 @@ const LeagueSeries = require("../../models/LeagueSeries");
 const LeagueGame = require("../../models/LeagueGame");
 const UserTournament = require("../../models/UserTournament");
 const teamAccess = require("../../services/teamAccess");
-const canvasWriteGuards = require("../../services/canvasWriteGuards");
+const canvasVersion = require("../../services/canvasVersion");
 const canvasProjections = require("../../routes/canvasProjections");
 const { DEFAULT_ROW_STEP } = require("../../services/leagueCanvas/plan");
 
@@ -191,8 +191,10 @@ beforeEach(() => {
     return [];
   });
   vi.spyOn(UserTournament, "update");
-  vi.spyOn(canvasWriteGuards, "touchCanvasTimestamp").mockImplementation(async () => {
-    calls.push("touch");
+  // The canvas version is bumped as the write transaction's last statement.
+  vi.spyOn(canvasVersion, "bumpCanvasVersion").mockImplementation(async () => {
+    calls.push("bump");
+    return 7;
   });
   // The snapshot as the clients would get it: the created groups with their
   // linked teams (rosters included, plan Q5 A) and the created drafts.
@@ -288,7 +290,7 @@ describe("POST /api/canvas/:canvasId/import/league-series", () => {
     });
   });
 
-  it("201: one series sent; commit, touch, ONE snapshot, then ONE broadcast of that snapshot", async () => {
+  it("201: one series sent; bump, commit, ONE snapshot, then ONE broadcast of that snapshot", async () => {
     const res = await post();
     expect(res.status).toBe(201);
     expect(res.body).toEqual({
@@ -297,10 +299,11 @@ describe("POST /api/canvas/:canvasId/import/league-series", () => {
       skipped: [],
     });
     const tail = calls.slice(calls.indexOf("commit"));
-    expect(tail).toEqual(["commit", "touch", "snapshot", "emit"]);
-    expect(canvasWriteGuards.touchCanvasTimestamp).toHaveBeenCalledWith(CANVAS);
+    expect(tail).toEqual(["commit", "snapshot", "emit"]);
+    expect(calls[calls.indexOf("commit") - 1]).toBe("bump");
+    expect(canvasVersion.bumpCanvasVersion).toHaveBeenCalledExactlyOnceWith(CANVAS, expect.anything());
     expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledTimes(1);
-    expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledWith(CANVAS);
+    expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledWith(CANVAS, 7);
     expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
     const [room, event, payload] = socketService.emitToRoom.mock.calls[0];
     expect([room, event]).toEqual([CANVAS, "canvasUpdate"]);
@@ -321,7 +324,7 @@ describe("POST /api/canvas/:canvasId/import/league-series", () => {
     expect(CanvasGroup.create).not.toHaveBeenCalled();
     expect(canvasProjections.buildCanvasSnapshot).not.toHaveBeenCalled();
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
-    expect(canvasWriteGuards.touchCanvasTimestamp).not.toHaveBeenCalled();
+    expect(canvasVersion.bumpCanvasVersion).not.toHaveBeenCalled();
     const existingQuery = CanvasGroup.findAll.mock.calls.find((c) => c[0].include);
     expect(existingQuery[0].where).toEqual({ canvas_id: CANVAS });
   });

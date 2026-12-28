@@ -17,7 +17,6 @@ const VersusDraft = require("../models/VersusDraft.js");
 const LeagueSeries = require("../models/LeagueSeries.js");
 const LeagueStage = require("../models/LeagueStage.js");
 const LeagueGame = require("../models/LeagueGame.js");
-const canvasVersion = require("../services/canvasVersion");
 const { esclubSerieUrl } = require("../utils/esclubLinks");
 
 // Single source of truth for the canvas payload shape. Fourteen call sites
@@ -294,15 +293,26 @@ async function withPlayedAt(rows) {
 }
 
 /**
- * The whole canvas as one `canvasUpdate` broadcast, labelled with a freshly
- * bumped version (services/canvasVersion). The bump comes BEFORE the content
- * reads: it waits for any in-flight versioned write on this canvas to commit,
- * so the content is at least as new as every version up to this one. Callers
- * run it after their write has committed (never inside a transaction that
- * holds the Canvas row, which this bump would wait on).
+ * The whole canvas as one `canvasUpdate` broadcast, labelled `version`.
+ *
+ * The caller bumps that version INSIDE its write transaction, as the last
+ * statement before commit (services/canvasVersion), and reads this after the
+ * commit. Then there is never a committed change without a version advance,
+ * and the content is at least as new as the version: every earlier version's
+ * writer committed before this one could take the Canvas row lock. It may
+ * also show a later writer's change, which is harmless: payloads carry
+ * absolute values and that writer's own version re-applies them.
+ *
+ * This used to bump on its own, after the caller had committed: a failure in
+ * between left a committed change no version described, so a client's poll
+ * never noticed it.
  */
-async function buildCanvasSnapshot(canvasId) {
-  const version = await canvasVersion.bumpCanvasVersion(canvasId);
+async function buildCanvasSnapshot(canvasId, version) {
+  if (!Number.isInteger(version)) {
+    throw new TypeError(
+      "buildCanvasSnapshot needs the version bumped in the write transaction",
+    );
+  }
   const [canvas, drafts, connections, groups, annotations, poolPlacements] =
     await Promise.all([
       Canvas.findByPk(canvasId),
@@ -336,7 +346,28 @@ async function buildCanvasSnapshot(canvasId) {
   };
 }
 
+/**
+ * buildCanvasSnapshot for a write that has ALREADY committed (and bumped).
+ * A failure here must not turn into an error response: the change is durable
+ * and versioned, so a client's version poll (or its next event) refetches it,
+ * while an error would invite a retry that repeats the write. Logs and
+ * resolves to null; the caller then skips the broadcast.
+ */
+async function buildCommittedCanvasSnapshot(canvasId, version) {
+  if (version === null || version === undefined) return null;
+  try {
+    return await module.exports.buildCanvasSnapshot(canvasId, version);
+  } catch (error) {
+    console.error(
+      "Canvas snapshot after commit failed; clients recover by version poll:",
+      (error && error.constructor && error.constructor.name) || typeof error,
+    );
+    return null;
+  }
+}
+
 module.exports = {
+  buildCommittedCanvasSnapshot,
   CANVAS_DRAFT_ATTRIBUTES,
   DRAFT_ATTRIBUTES,
   TEAM_INCLUDE,

@@ -155,8 +155,9 @@ describe("POST /:canvasId/group with parentId", () => {
     const res = await create({ positionX: 0, positionY: 0 });
 
     expect(res.status).toBe(201);
-    expect(Canvas.sequelize.transaction).not.toHaveBeenCalled();
-    // The broadcast still reads every group; what must not happen is a lock.
+    // It has a transaction now (the insert and its canvas version commit
+    // together), but takes no Group lock: the broadcast still reads every
+    // group, and what must not happen is a lock.
     for (const call of findAll.mock.calls) {
       expect(call[0].lock).toBeUndefined();
     }

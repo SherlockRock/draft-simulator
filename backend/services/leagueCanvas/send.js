@@ -16,6 +16,7 @@ const LeagueStage = require("../../models/LeagueStage");
 const Team = require("../../models/Team");
 const UserTournament = require("../../models/UserTournament");
 const teamAccess = require("../teamAccess");
+const canvasVersion = require("../canvasVersion");
 const { generateUniqueCanvasGroupName } = require("../../helpers");
 const { planSend, bulkOrder, columnPositions } = require("./plan");
 
@@ -368,8 +369,15 @@ async function sendLeagueSeries({
       created.push({ leagueSeriesId: series.id, groupId });
     }
 
+    // Last statement before commit, and only when something was written: the
+    // series and their canvas version commit together (services/canvasVersion).
+    // The Canvas row is already locked above, so this takes no new lock.
+    const version =
+      created.length > 0
+        ? await canvasVersion.bumpCanvasVersion(canvasId, transaction)
+        : null;
     await transaction.commit();
-    return { created, existing, skipped };
+    return { created, existing, skipped, version };
   } catch (error) {
     if (!transaction.finished) await transaction.rollback();
     throw error;

@@ -94,7 +94,7 @@ describe("GROUP_INCLUDE", () => {
     vi.spyOn(CanvasPoolPlacement, "findAll").mockResolvedValue([]);
     const query = vi.spyOn(sequelize, "query").mockResolvedValue([]);
 
-    await buildCanvasSnapshot("canvas-1");
+    await buildCanvasSnapshot("canvas-1", 1);
 
     const groupSql = query.mock.calls
       .map((call) => call[0])
@@ -235,7 +235,7 @@ describe("projectGroup", () => {
       { toJSON: () => ({ ...baseGroup(), id: "g-2", versus_draft_id: null, VersusDraft: null }) },
     ]);
 
-    const payload = await buildCanvasSnapshot("c-1");
+    const payload = await buildCanvasSnapshot("c-1", 1);
 
     expect(findAll).toHaveBeenCalledWith(
       expect.objectContaining({ include: GROUP_INCLUDE }),

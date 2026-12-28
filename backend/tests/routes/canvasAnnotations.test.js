@@ -159,6 +159,7 @@ describe("POST /:canvasId/annotations", () => {
     expect(res.status).toBe(201);
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ manualWidth: 440, manualHeight: 260 }),
+      expect.anything(),
     );
   });
 
@@ -174,6 +175,7 @@ describe("POST /:canvasId/annotations", () => {
     expect(res.status).toBe(201);
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ manualWidth: null, manualHeight: null }),
+      expect.anything(),
     );
   });
 
@@ -243,9 +245,12 @@ describe("PATCH /:canvasId/annotations/:annotationId", () => {
       .patch("/api/canvas/c1/annotations/a1")
       .send({ text: "their jungler always flexes here" });
 
-    expect(row.update).toHaveBeenCalledWith({
-      text: "their jungler always flexes here",
-    });
+    expect(row.update).toHaveBeenCalledWith(
+      {
+        text: "their jungler always flexes here",
+      },
+      expect.anything(),
+    );
     expectCanvasUpdateBroadcast();
   });
 
@@ -258,7 +263,7 @@ describe("PATCH /:canvasId/annotations/:annotationId", () => {
       .patch("/api/canvas/c1/annotations/a1")
       .send({ text: "" });
     expect(res.status).toBe(200);
-    expect(row.update).toHaveBeenCalledWith({ text: "" });
+    expect(row.update).toHaveBeenCalledWith({ text: "" }, expect.anything());
   });
 
   it("400s when the body carries no writable field", async () => {
@@ -363,6 +368,7 @@ describe("POST /:canvasId/annotations/:annotationId/copy", () => {
         manualWidth: 320,
         manualHeight: 96,
       }),
+      expect.anything(),
     );
     expectCanvasUpdateBroadcast();
   });
@@ -383,6 +389,7 @@ describe("POST /:canvasId/annotations/:annotationId/copy", () => {
     expect(res.status).toBe(201);
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ manualWidth: null, manualHeight: null }),
+      expect.anything(),
     );
   });
 

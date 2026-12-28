@@ -167,15 +167,22 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
     );
     const wire = JSON.parse(JSON.stringify(emitted[0].payload));
     expect(CanvasDraftUpdatedSchema.safeParse(wire).success).toBe(true);
+    // No snapshot: the only multi-row read is the Draft's placements (which
+    // canvases show it, for the fan-out).
     expect(CanvasGroup.findAll).not.toHaveBeenCalled();
-    expect(CanvasDraft.findAll).not.toHaveBeenCalled();
+    expect(CanvasConnection.findAll).not.toHaveBeenCalled();
+    for (const [query] of CanvasDraft.findAll.mock.calls) {
+      expect(query).toMatchObject({ where: { draft_id: DRAFT_ID }, attributes: ["canvas_id"] });
+    }
   });
 
   it("bumps the canvas version inside the write transaction, after the writes", async () => {
     const tx = { id: "tx" };
     Canvas.sequelize.transaction.mockImplementation(async (fn) => fn(tx));
     const canvasVersion = require("../../services/canvasVersion");
-    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion").mockResolvedValue(41);
+    const bump = vi
+      .spyOn(canvasVersion, "bumpCanvasVersions")
+      .mockResolvedValue(new Map([[CANVAS_ID, 41]]));
     const emitted = [];
     socketService.emitToRoom.mockImplementation((room, event, payload) => {
       emitted.push(payload);
@@ -186,7 +193,7 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
       .send({ team1Name: "T1", winner: "blue" })
       .expect(200);
 
-    expect(bump).toHaveBeenCalledWith(CANVAS_ID, tx);
+    expect(bump).toHaveBeenCalledWith([CANVAS_ID], tx);
     expect(canvasDraftRow.update).toHaveBeenCalledWith({ team1Name: "T1" }, { transaction: tx });
     expect(bump.mock.invocationCallOrder[0]).toBeGreaterThan(
       Draft.update.mock.invocationCallOrder[0],
@@ -194,14 +201,54 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
     expect(emitted[0].version).toBe(41);
   });
 
-  it("does not bump the version for a write it does not broadcast", async () => {
+  // A position is in the canvas payload: a write with no version advance is
+  // one no client's version poll could ever notice.
+  it("versions a position-only write too, and reads no placements for it", async () => {
     const canvasVersion = require("../../services/canvasVersion");
-    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersions");
     await request(buildApp())
       .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
       .send({ positionX: 5 })
       .expect(200);
-    expect(bump).not.toHaveBeenCalled();
+    expect(bump).toHaveBeenCalledWith([CANVAS_ID], expect.anything());
+    expect(CanvasDraft.findAll).not.toHaveBeenCalled();
+  });
+
+  it("fans a Draft-field change out to every canvas that shows the Draft", async () => {
+    CanvasDraft.findAll.mockResolvedValue([
+      { canvas_id: CANVAS_ID },
+      { canvas_id: "other-canvas" },
+    ]);
+    const emitted = [];
+    socketService.emitToRoom.mockImplementation((room, event, payload) => {
+      emitted.push({ room, event, payload });
+    });
+
+    await request(buildApp())
+      .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
+      .send({ team1Name: "T1", winner: "blue" })
+      .expect(200);
+
+    expect(emitted.map((e) => [e.room, e.payload.canvasId])).toEqual(
+      expect.arrayContaining([
+        [CANVAS_ID, CANVAS_ID],
+        ["other-canvas", "other-canvas"],
+      ]),
+    );
+    const versions = emitted.map((e) => e.payload.version);
+    expect(new Set(versions).size).toBe(2);
+    const other = emitted.find((e) => e.room === "other-canvas").payload;
+    // The other canvas hears the Draft's fields, never this card's placement.
+    expect(other.placement).toEqual({});
+    const own = emitted.find((e) => e.room === CANVAS_ID).payload;
+    expect(own.placement).toEqual({ team1Name: "T1" });
+    expect(other.draft).toEqual(own.draft);
+    expect(Object.keys(other.draft)).toEqual(
+      expect.arrayContaining(["winner", "completed", "last_edited_at"]),
+    );
+    for (const { payload } of emitted) {
+      expect(CanvasDraftUpdatedSchema.safeParse(JSON.parse(JSON.stringify(payload))).success).toBe(true);
+    }
   });
 
   it("puts the game fields on the delta but keeps completedAt off the wire", async () => {
@@ -232,11 +279,15 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
     expect(CanvasDraftUpdatedSchema.safeParse(wire).success).toBe(true);
   });
 
-  it("does not broadcast a position-only write", async () => {
+  it("broadcasts a position-only write as a placement delta", async () => {
     await request(buildApp())
       .put(`/api/canvas/${CANVAS_ID}/draft/${DRAFT_ID}`)
       .send({ positionX: 5, positionY: 6 })
       .expect(200);
-    expect(socketService.emitToRoom).not.toHaveBeenCalled();
+    expect(socketService.emitToRoom).toHaveBeenCalledExactlyOnceWith(
+      CANVAS_ID,
+      "canvasDraftUpdated",
+      expect.objectContaining({ version: expect.any(Number), draft: {} }),
+    );
   });
 });

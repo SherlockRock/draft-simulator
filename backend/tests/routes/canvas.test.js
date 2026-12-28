@@ -196,7 +196,7 @@ describe("canvas route mutation access", () => {
 
     expect(res.status).toBe(201);
     expect(CanvasDraft.create).toHaveBeenCalledWith(
-      expect.objectContaining({ team1Name: "T1", team2Name: "Gen.G" }),
+      expect.objectContaining({ team1Name: "T1", team2Name: "Gen.G" }), expect.anything(),
     );
   });
 

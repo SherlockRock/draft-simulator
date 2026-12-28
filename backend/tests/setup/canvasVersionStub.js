@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const canvasVersion = require("../../services/canvasVersion");
+const { Canvas } = require("../../models/Canvas");
 
 let next = 0;
 canvasVersion.bumpCanvasVersion = async () => {
@@ -24,3 +25,37 @@ canvasVersion.bumpCanvasVersions = async (canvasIds) => {
   return versions;
 };
 canvasVersion.readCanvasVersion = async () => next;
+// The write runs, then takes the next version, as the real one bumps last
+// before commit. When the test has mocked sequelize.transaction, the work runs
+// inside the test's transaction (managed: `fn => fn(t)`; unmanaged:
+// `mockResolvedValue(t)`, then committed or rolled back here), so assertions
+// on `{ transaction: t }`, commit and rollback keep working; otherwise it
+// gets a stand-in transaction object (route tests have no database).
+const STUB_TRANSACTION = Object.freeze({ canvasVersionStub: true });
+const MANAGED = Symbol("managed");
+canvasVersion.commitWithCanvasVersion = async (
+  _canvasId,
+  work,
+  readAfterBump,
+) => {
+  const run = async (transaction) => {
+    const result = await work(transaction);
+    next += 1;
+    const version = next;
+    const read = readAfterBump ? await readAfterBump(transaction) : undefined;
+    return { [MANAGED]: true, result, version, read };
+  };
+  const transactionFn = Canvas.sequelize.transaction;
+  if (!transactionFn.mock) return run(STUB_TRANSACTION);
+  const returned = await transactionFn.call(Canvas.sequelize, run);
+  if (returned && returned[MANAGED]) return returned;
+  const t = returned ?? STUB_TRANSACTION;
+  try {
+    const committed = await run(t);
+    await t.commit?.();
+    return committed;
+  } catch (error) {
+    await t.rollback?.();
+    throw error;
+  }
+};

@@ -5,7 +5,7 @@ const router = express.Router();
 // const { DraftSchema } = require("@draft-sim/shared-types");
 // Usage: const result = DraftSchema.safeParse(req.body);
 const Draft = require("../models/Draft");
-const { buildCanvasSnapshot } = require("./canvasProjections");
+const { buildCommittedCanvasSnapshot } = require("./canvasProjections");
 const canvasVersion = require("../services/canvasVersion");
 const { CanvasDraft, Canvas, UserCanvas } = require("../models/Canvas.js");
 const { protect, getUserFromRequest } = require("../middleware/auth");
@@ -144,40 +144,52 @@ router.post("/", protect, async (req, res) => {
       finalName = await generateUniqueCanvasDraftName(finalName, canvas_id);
     }
 
-    const draft = await Draft.create({
-      owner_id: req.user.id,
-      name: finalName,
-      public: public,
-      picks: picks,
-      type: draftType,
-      description: description,
-      icon: icon || "",
-      // A guest canvas synced on sign-in carries its hand-set lanes.
-      lanes: sanitizeLanes(lanes, Array.isArray(picks) ? picks : []),
-    });
-
-    if (canvas_id) {
-      const canvas = await Canvas.findByPk(canvas_id);
-      if (!canvas) {
-        return res.status(404).json({ error: "Canvas not found" });
-      }
-      const canvasDraft = await CanvasDraft.create({
-        canvas_id,
-        draft_id: draft.id,
-        positionX: positionX || 50,
-        positionY: positionY || 50,
-        group_id: group_id || null,
-        added_by: req.user.id,
-      });
-      canvas.updatedAt = new Date();
-      await canvas.save();
-
-      socketService.emitToRoom(
-        canvas_id,
-        "canvasUpdate",
-        await buildCanvasSnapshot(canvas_id),
+    const createDraft = (transaction) =>
+      Draft.create(
+        {
+          owner_id: req.user.id,
+          name: finalName,
+          public: public,
+          picks: picks,
+          type: draftType,
+          description: description,
+          icon: icon || "",
+          // A guest canvas synced on sign-in carries its hand-set lanes.
+          lanes: sanitizeLanes(lanes, Array.isArray(picks) ? picks : []),
+        },
+        { transaction },
       );
+
+    if (!canvas_id) {
+      return res.json(await createDraft(undefined));
     }
+
+    // The Draft, its card and the canvas version bump commit together
+    // (services/canvasVersion; the bump also moves the canvas's updatedAt).
+    // The canvas's existence was checked above.
+    const { result: draft, version } =
+      await canvasVersion.commitWithCanvasVersion(
+        canvas_id,
+        async (transaction) => {
+          const created = await createDraft(transaction);
+          await CanvasDraft.create(
+            {
+              canvas_id,
+              draft_id: created.id,
+              positionX: positionX || 50,
+              positionY: positionY || 50,
+              group_id: group_id || null,
+              added_by: req.user.id,
+            },
+            { transaction },
+          );
+          return created;
+        },
+      );
+    // A failed read only skips the broadcast: the draft is committed and
+    // versioned, so clients pick it up from the version poll.
+    const snapshot = await buildCommittedCanvasSnapshot(canvas_id, version);
+    if (snapshot) socketService.emitToRoom(canvas_id, "canvasUpdate", snapshot);
 
     res.json(draft);
   } catch (err) {
@@ -309,40 +321,53 @@ router.put("/:id", protect, async (req, res) => {
     // hears `draftNameUpdated` (name + stamp) for a content edit and nothing
     // for a public-flag toggle. This used to rebuild and broadcast the whole
     // canvas snapshot for any non-rename edit — ~450 KB per client on a
-    // 600-draft canvas. The canvas version is bumped in the same transaction
+    // 600-draft canvas. The canvas versions are bumped in the same transaction
     // as the write (services/canvasVersion), and all of it happens BEFORE the
     // response: a DB failure must produce a clean 500, not throw
     // ERR_HTTP_HEADERS_SENT out of an already-sent response.
-    const broadcastsToCanvas = Boolean(canvas_id) && contentEdited;
-    const version = await Draft.sequelize.transaction(async (transaction) => {
-      await draft.save({ transaction });
-      return broadcastsToCanvas
-        ? canvasVersion.bumpCanvasVersion(canvas_id, transaction)
-        : null;
-    });
-    const canvasBroadcast =
-      version === null
-        ? null
-        : {
-            event: "draftNameUpdated",
-            payload: {
-              version,
-              canvasId: canvas_id,
-              draftId: draft.id,
-              name: draft.name,
-              last_edited_at: draft.last_edited_at,
-              last_edited_by: draft.last_edited_by,
-            },
-          };
+    //
+    // The rooms come from the Draft's VERIFIED placements, read in the write
+    // transaction, never from `canvas_id`: an owner passes no placement check,
+    // so `canvas_id` could name a canvas the Draft is not on (whose version
+    // this would bump for nothing), and a Draft on several canvases changes
+    // on every one of them (the lane route does the same).
+    const broadcasts = await Draft.sequelize.transaction(
+      async (transaction) => {
+        await draft.save({ transaction });
+        if (!contentEdited) return [];
+        // The content stamp was just written, so this transaction holds the
+        // Draft's row lock: the name read back is the committed one plus this
+        // write, never a stale copy a concurrent rename already replaced.
+        const written = await Draft.findByPk(draft.id, {
+          attributes: ["name", "last_edited_at", "last_edited_by"],
+          transaction,
+          raw: true,
+        });
+        const placements = await CanvasDraft.findAll({
+          where: { draft_id: draft.id },
+          attributes: ["canvas_id"],
+          raw: true,
+          transaction,
+        });
+        const versions = await canvasVersion.bumpCanvasVersions(
+          placements.map((row) => row.canvas_id),
+          transaction,
+        );
+        return [...versions].map(([canvasId, version]) => ({
+          version,
+          canvasId,
+          draftId: draft.id,
+          name: written?.name ?? draft.name,
+          last_edited_at: written?.last_edited_at ?? draft.last_edited_at,
+          last_edited_by: written?.last_edited_by ?? draft.last_edited_by,
+        }));
+      },
+    );
 
     res.json(draft);
     socketService.emitToRoom(draft.id, "draftUpdate", draft.toJSON());
-    if (canvasBroadcast) {
-      socketService.emitToRoom(
-        canvas_id,
-        canvasBroadcast.event,
-        canvasBroadcast.payload,
-      );
+    for (const payload of broadcasts) {
+      socketService.emitToRoom(payload.canvasId, "draftNameUpdated", payload);
     }
   } catch (err) {
     console.error(err);

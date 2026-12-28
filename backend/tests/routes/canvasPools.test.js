@@ -256,7 +256,10 @@ describe("POST /:canvasId/pools", () => {
     expect(callOrder).toEqual(["snapshot-built", "emit"]);
   });
 
-  it("yields a 500 with no double-send when the snapshot builder throws", async () => {
+  // The create is committed (with its canvas version) before the snapshot is
+  // read, so a failed read must not answer 500: a client that retried would
+  // create a second pool. It skips the broadcast; the version poll recovers.
+  it("answers 201 without a broadcast when the snapshot read fails after commit", async () => {
     const created = poolRow();
     vi.spyOn(Pool, "create").mockResolvedValue(created);
     vi.spyOn(CanvasPoolPlacement, "create").mockResolvedValue(
@@ -264,9 +267,11 @@ describe("POST /:canvasId/pools", () => {
     );
     CanvasPoolPlacement.findAll.mockRejectedValue(new Error("snapshot boom"));
 
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
     const res = await request(buildApp()).post("/api/canvas/c1/pools").send({});
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(201);
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 });
@@ -305,7 +310,7 @@ describe("PATCH /:canvasId/pools/:placementId", () => {
     expect(placement.update).toHaveBeenCalledWith({
       positionX: 100,
       positionY: 200,
-    });
+    }, expect.anything());
     expect(pool.save).not.toHaveBeenCalled();
   });
 

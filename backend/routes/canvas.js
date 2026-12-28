@@ -17,7 +17,7 @@ const {
   withPlayedAt,
   GROUP_INCLUDE,
   projectGroup,
-  buildCanvasSnapshot,
+  buildCommittedCanvasSnapshot,
 } = require("./canvasProjections");
 const User = require("../models/User.js");
 const VersusDraft = require("../models/VersusDraft.js");
@@ -58,10 +58,7 @@ const {
   subtreeHeight,
   wouldCreateCycle,
 } = require("../services/canvasTree");
-const {
-  findGroupNotOnCanvas,
-  touchCanvasTimestamp,
-} = require("../services/canvasWriteGuards");
+const { findGroupNotOnCanvas } = require("../services/canvasWriteGuards");
 const presenceEjection = require("../services/presenceEjection");
 const {
   respondCanvasMutationError,
@@ -781,7 +778,6 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
       return res.status(400).json({ error: "Set by esclub" });
     }
 
-    const broadcasts = group_id !== undefined || contentEdited;
     // A delta, not a snapshot: this route writes one CanvasDraft row and one
     // Draft row, and the full canvas payload it used to broadcast was ~450 KB
     // per client on a 600-draft canvas. Only the fields this request wrote —
@@ -790,7 +786,14 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
     // the "changed since your last visit" stamp and `playedAt` (a live game's
     // finish moves with its result). Absolute values, so re-applying one is a
     // no-op; `version` (bumped last, services/canvasVersion) orders them.
-    const delta = await Canvas.sequelize.transaction(async (transaction) => {
+    //
+    // EVERY write here is versioned and broadcast, a bare position change
+    // included: it is in the canvas payload, and a write with no version
+    // advance is one no client's poll can ever notice. And the Draft row can
+    // sit on several canvases (imports link it), so a Draft-field write is
+    // versioned and broadcast on each of them, as the lane route does; the
+    // other canvases hear only the Draft's fields, not this card's placement.
+    const deltas = await Canvas.sequelize.transaction(async (transaction) => {
       if (Object.keys(canvasDraftUpdates).length > 0) {
         await canvasDraft.update(canvasDraftUpdates, { transaction });
       }
@@ -800,32 +803,46 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
           { where: { id: draftId }, transaction },
         );
       }
-      if (!broadcasts) {
-        await touchCanvasTimestamp(canvasId, transaction);
-        return null;
-      }
-      const version = await canvasVersion.bumpCanvasVersion(
-        canvasId,
+      const otherCanvasIds = contentEdited
+        ? (
+            await CanvasDraft.findAll({
+              where: { draft_id: draftId },
+              attributes: ["canvas_id"],
+              raw: true,
+              transaction,
+            })
+          )
+            .map((row) => row.canvas_id)
+            .filter((id) => id !== canvasId)
+        : [];
+      const versions = await canvasVersion.bumpCanvasVersions(
+        [canvasId, ...otherCanvasIds],
         transaction,
       );
       const projected = await projectCanvasDraft(canvasId, draftId, transaction);
-      if (!projected) return null;
+      if (!projected) return [];
       const draftKeys = Object.keys(draftUpdates).filter(
         (key) => key !== "completedAt",
       );
       if (contentEdited) draftKeys.push("last_edited_at", "last_edited_by");
       if (draftUpdates.winner !== undefined) draftKeys.push("playedAt");
-      return {
+      const draft = pickKeys(projected.Draft, draftKeys);
+      return [...versions].map(([roomId, version]) => ({
         version,
-        canvasId,
+        canvasId: roomId,
         draftId,
-        placement: pickKeys(projected, Object.keys(canvasDraftUpdates)),
-        draft: pickKeys(projected.Draft, draftKeys),
-      };
+        placement:
+          roomId === canvasId
+            ? pickKeys(projected, Object.keys(canvasDraftUpdates))
+            : {},
+        draft,
+      }));
     });
 
     res.status(200).json({ success: true, message: "Draft updated" });
-    if (delta) socketService.emitToRoom(canvasId, "canvasDraftUpdated", delta);
+    for (const delta of deltas) {
+      socketService.emitToRoom(delta.canvasId, "canvasDraftUpdated", delta);
+    }
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -980,8 +997,10 @@ async function writeCardPositions(positions, lockedCards, transaction) {
  * The transactional half of PUT /:canvasId/draft-positions.
  *
  * Returns `{ status, error }` for a rejection the caller should send, or
- * `{ updatedGroup, groupMoves }` on success. It owns its own transaction so the
- * caller can retry the whole thing on a deadlock.
+ * `{ updatedGroup, groupMoves, version }` on success. It owns its own
+ * transaction so the caller can retry the whole thing on a deadlock; the
+ * canvas version is bumped as that transaction's last statement, so the whole
+ * move — Groups, Cards, notes, pools — is ONE version.
  */
 async function commitDraftPositions({
   canvasId,
@@ -1279,6 +1298,9 @@ async function commitDraftPositions({
       updatedGroup = groupRow;
     }
 
+    // LAST, after every row lock above (services/canvasVersion). It also
+    // moves the canvas's updatedAt, which touchCanvasTimestamp used to do.
+    const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
     await t.commit();
 
     // The wire shape is the live relay's (`canvasMutations.js` relayGroupMove),
@@ -1294,7 +1316,7 @@ async function commitDraftPositions({
         : {}),
     }));
 
-    return { updatedGroup, groupMoves };
+    return { updatedGroup, groupMoves, version };
   } catch (error) {
     if (t && !t.finished) await t.rollback();
     throw error;
@@ -1484,42 +1506,29 @@ router.put("/:canvasId/draft-positions", protect, async (req, res) => {
       return res.status(result.status).json({ error: result.error });
     }
 
-    await touchCanvasTimestamp(canvasId);
+    res.status(200).json({ success: true, version: result.version });
 
-    res.status(200).json({ success: true });
-
-    // Group events go FIRST. A mixed commit tears for one frame either way, but
-    // the two tears are not the same size: under ADR-0006 a Card's world
-    // position is container + relative offset, so applying Cards first can
-    // render them at the OLD container position — off by the whole drag
-    // distance — while applying Groups first bounds the error to the
-    // intra-container reflow the same commit is making.
-    for (const move of result.groupMoves) {
-      socketService.emitToRoom(canvasId, "groupMoved", move);
-    }
-
-    // Suppressed on a groups-only commit: schema-valid and a client no-op, but
-    // it would broadcast `positions: []` for a change that moved no Cards. An
-    // annotations-only commit is NOT that case — it is a real change, and the
-    // suppression condition has to grow with the payload or the D13 Group's
-    // every reflow goes unbroadcast.
-    if (positions.length > 0 || annotations.length > 0 || result.updatedGroup) {
-      socketService.emitToRoom(canvasId, "draftPositionsUpdated", {
-        positions,
-        annotations,
-        group: result.updatedGroup ? result.updatedGroup.toJSON() : null,
-      });
-    }
-
-    // Row-level pool events preserve collaborators' in-flight drags through
-    // the same self-drag guard as the live pool relay.
-    for (const pool of pools) {
-      socketService.emitToRoom(canvasId, "poolMoved", {
+    // ONE event for the whole committed move, under the one version its
+    // transaction bumped: Groups, Cards, notes and pools, which the client
+    // applies together (utils/canvasDeltas applyPositionsCommit). It used to
+    // be separate unversioned groupMoved / draftPositionsUpdated / poolMoved
+    // packets, so a snapshot read before this commit but emitted after it
+    // could overwrite the move and the version poll never noticed. Several
+    // packets under one version would not work either: the gate drops a
+    // repeated version. groupMoved and poolMoved remain the LIVE drag relays.
+    socketService.emitToRoom(canvasId, "draftPositionsUpdated", {
+      version: result.version,
+      canvasId,
+      groups: result.groupMoves,
+      positions,
+      annotations,
+      pools: pools.map((pool) => ({
         placementId: pool.id,
         positionX: pool.positionX,
         positionY: pool.positionY,
-      });
-    }
+      })),
+      group: result.updatedGroup ? result.updatedGroup.toJSON() : null,
+    });
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -1631,9 +1640,7 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
 
     const { positionX, positionY, group_id } = req.body ?? {};
 
-    // Ahead of Draft.create, not after it: this route has no transaction, so a
-    // rejection between the two creates would strand an ownerless Draft row.
-    // Only an explicitly requested container needs checking — the inherited one
+    // Ahead of the writes: only an explicitly requested container needs checking — the inherited one
     // came off a row on this canvas and cannot be foreign.
     const foreignGroup = await findGroupNotOnCanvas({
       canvasId,
@@ -1645,8 +1652,13 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
         .json({ error: `Group ${foreignGroup} not found on canvas` });
     }
 
-    // Create a new draft with copied data
+    // Both rows and the version bump commit together (services/canvasVersion).
     const originalDraft = existingCanvasDraft.Draft;
+    const COPY_OFFSET = 50;
+    const {
+      result: { newDraft, newCanvasDraft },
+      version,
+    } = await canvasVersion.commitWithCanvasVersion(canvasId, async (transaction) => {
     const newDraft = await Draft.create({
       name: `${originalDraft.name} (Copy)`,
       picks: originalDraft.picks || Array(20).fill(""),
@@ -1666,11 +1678,10 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
       public: false,
       type: "canvas",
       owner_id: req.user.id,
-    });
+    }, { transaction });
 
     // Create the canvas draft at the requested position (grid placement) or
     // offset from the original (default).
-    const COPY_OFFSET = 50;
     const newCanvasDraft = await CanvasDraft.create({
       canvas_id: canvasId,
       draft_id: newDraft.id,
@@ -1693,16 +1704,14 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
       team1Name: existingCanvasDraft.team1Name,
       team2Name: existingCanvasDraft.team2Name,
       source_type: "canvas",
+    }, { transaction });
+    return { newDraft, newCanvasDraft };
     });
 
-    await touchCanvasTimestamp(canvasId);
-
-    // Read the broadcast snapshot BEFORE sending the response: a DB failure
-    // here must produce a clean 500, not throw ERR_HTTP_HEADERS_SENT out of
-    // an already-sent response (Express 4 does not catch that, and the
-    // process has no unhandledRejection handler — it would crash the
-    // backend).
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    // Read BEFORE the response (an exception after it would be
+    // ERR_HTTP_HEADERS_SENT); a failure here is logged and only skips the
+    // broadcast, since the copy is committed and versioned.
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
     res.status(201).json({
       success: true,
@@ -1712,7 +1721,7 @@ router.post("/:canvasId/draft/:draftId/copy", protect, async (req, res) => {
       },
     });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -1732,16 +1741,16 @@ router.delete("/:canvasId/draft/:draftId", protect, async (req, res) => {
 
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
-    await removeDraftFromCanvas({ canvasId, draftId });
-
-    await touchCanvasTimestamp(canvasId);
-
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const { version } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      (transaction) => removeDraftFromCanvas({ canvasId, draftId }, transaction),
+    );
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
     res
       .status(200)
       .json({ success: true, message: "Draft removed from canvas" });
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (error instanceof CanvasItemDeleteError) {
       return res.status(error.status).json(error.body);
@@ -1867,19 +1876,23 @@ router.post("/:canvasId/import/draft", protect, async (req, res) => {
     const isLocked = draft.type === "versus" || !!draft.versus_draft_id;
     const sourceType = draft.versus_draft_id ? "versus" : "canvas";
 
-    const canvasDraft = await CanvasDraft.create({
-      canvas_id: canvasId,
-      draft_id: draftId,
-      positionX: positionX ?? 50,
-      positionY: positionY ?? 50,
-      is_locked: isLocked,
-      source_type: sourceType,
-      added_by: req.user.id,
-    });
+    const { result: canvasDraft, version } =
+      await canvasVersion.commitWithCanvasVersion(canvasId, (transaction) =>
+        CanvasDraft.create(
+          {
+            canvas_id: canvasId,
+            draft_id: draftId,
+            positionX: positionX ?? 50,
+            positionY: positionY ?? 50,
+            is_locked: isLocked,
+            source_type: sourceType,
+            added_by: req.user.id,
+          },
+          { transaction },
+        ),
+      );
 
-    await touchCanvasTimestamp(canvasId);
-
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
     res.status(201).json({
       success: true,
@@ -1889,7 +1902,7 @@ router.post("/:canvasId/import/draft", protect, async (req, res) => {
       },
     });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (
       respondCanvasMutationError(res, error, {
@@ -1998,10 +2011,11 @@ router.post("/:canvasId/import/series", protect, async (req, res) => {
       });
     }
 
+    // Last statement before commit: the import and its version commit together.
+    const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
     await t.commit();
-    await touchCanvasTimestamp(canvasId);
 
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
     res.status(201).json({
       success: true,
@@ -2011,7 +2025,7 @@ router.post("/:canvasId/import/series", protect, async (req, res) => {
       },
     });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (t && !t.finished) await t.rollback();
     if (
@@ -2267,10 +2281,11 @@ router.post(
         transaction: t,
       });
 
+      // Last statement before commit: the import and its version commit together.
+      const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
       await t.commit();
-      await touchCanvasTimestamp(canvasId);
 
-      const snapshot = await buildCanvasSnapshot(canvasId);
+      const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
       res.status(201).json({
         success: true,
@@ -2283,7 +2298,9 @@ router.post(
         },
       });
 
-      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      if (snapshot) {
+        socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      }
     } catch (error) {
       if (t && !t.finished) await t.rollback();
       if (
@@ -2345,6 +2362,7 @@ router.post("/:canvasId/group", protect, async (req, res) => {
     };
 
     let group;
+    let version;
     if (typeof parentId === "string") {
       // Only the nested create takes the canvas-wide lock; an unparented create
       // keeps its lock-free plan. Validating depth and series-leaf and THEN
@@ -2376,21 +2394,23 @@ router.post("/:canvasId/group", protect, async (req, res) => {
         { ...attributes, parent_group_id: parentId },
         { transaction: t },
       );
+      version = await canvasVersion.bumpCanvasVersion(canvasId, t);
       await t.commit();
     } else {
-      group = await CanvasGroup.create(attributes);
+      ({ result: group, version } = await canvasVersion.commitWithCanvasVersion(
+        canvasId,
+        (transaction) => CanvasGroup.create(attributes, { transaction }),
+      ));
     }
 
-    await touchCanvasTimestamp(canvasId);
-
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
     res.status(201).json({
       success: true,
       group: group.toJSON(),
     });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (t && !t.finished) await t.rollback();
     if (
@@ -2412,14 +2432,17 @@ router.delete("/:canvasId/group/:groupId", protect, async (req, res) => {
     const keepDrafts = req.query.keepDrafts === "true";
 
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
-    await removeGroupFromCanvas({ canvasId, groupId, keepDrafts });
-    await touchCanvasTimestamp(canvasId);
+    const { version } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      (transaction) =>
+        removeGroupFromCanvas({ canvasId, groupId, keepDrafts }, transaction),
+    );
 
-    const snapshot = await buildCanvasSnapshot(canvasId);
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
 
     res.status(200).json({ success: true, message: "Group deleted" });
 
-    socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
   } catch (error) {
     if (error instanceof CanvasItemDeleteError) {
       return res.status(error.status).json(error.body);
@@ -2473,9 +2496,22 @@ router.post("/:canvasId/bulk-delete", protect, async (req, res) => {
 
     const keepDrafts = body.keepContents === true;
     const failed = [];
+    // Each item commits in its own transaction (a failure is per item), and
+    // each one bumps the canvas version as its last statement, so no removal
+    // commits without a version advance. The one snapshot carries the newest.
+    let version = null;
+    const noteVersion = (next) => {
+      if (next !== null && next !== undefined && (version === null || next > version)) {
+        version = next;
+      }
+    };
     async function attempt(kind, id, run) {
       try {
-        await run();
+        const committed = await canvasVersion.commitWithCanvasVersion(
+          canvasId,
+          run,
+        );
+        noteVersion(committed.version);
       } catch (error) {
         if (!(error instanceof CanvasItemDeleteError)) {
           console.error(`Bulk delete: failed to remove ${kind}:`, error);
@@ -2489,32 +2525,34 @@ router.post("/:canvasId/bulk-delete", protect, async (req, res) => {
     }
 
     for (const groupId of lists.groups) {
-      await attempt("group", groupId, () =>
-        removeGroupFromCanvas({ canvasId, groupId, keepDrafts }),
+      await attempt("group", groupId, (transaction) =>
+        removeGroupFromCanvas({ canvasId, groupId, keepDrafts }, transaction),
       );
     }
     if (lists.drafts.length > 1) {
-      failed.push(...(await removeDraftsFromCanvas(canvasId, lists.drafts)));
+      const batch = await removeDraftsFromCanvas(canvasId, lists.drafts);
+      failed.push(...batch.failed);
+      noteVersion(batch.version);
     } else if (lists.drafts.length) {
       const [draftId] = lists.drafts;
-      await attempt("draft", draftId, () =>
-        removeDraftFromCanvas({ canvasId, draftId }),
+      await attempt("draft", draftId, (transaction) =>
+        removeDraftFromCanvas({ canvasId, draftId }, transaction),
       );
     }
     for (const annotationId of lists.annotations) {
-      await attempt("annotation", annotationId, () =>
-        removeAnnotationFromCanvas({ canvasId, annotationId }),
+      await attempt("annotation", annotationId, (transaction) =>
+        removeAnnotationFromCanvas({ canvasId, annotationId }, transaction),
       );
     }
     for (const placementId of lists.pools) {
-      await attempt("pool", placementId, () =>
-        removePoolFromCanvas({ canvasId, placementId }),
+      await attempt("pool", placementId, (transaction) =>
+        removePoolFromCanvas({ canvasId, placementId }, transaction),
       );
     }
 
     const deleted = total - failed.length;
-    if (deleted > 0) await touchCanvasTimestamp(canvasId);
-    const snapshot = deleted > 0 ? await buildCanvasSnapshot(canvasId) : null;
+    const snapshot =
+      deleted > 0 ? await buildCommittedCanvasSnapshot(canvasId, version) : null;
 
     res.status(200).json({ success: failed.length === 0, deleted, failed });
 
@@ -2531,6 +2569,9 @@ router.post("/:canvasId/bulk-delete", protect, async (req, res) => {
     res.status(500).json({ error: "Failed to delete items" });
   }
 });
+
+// The columns `groupResized` carries; see isDimensionOnlyResize below.
+const RESIZE_FAST_PATH_FIELDS = new Set(["width", "height", "positionX"]);
 
 router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
   let t;
@@ -2720,15 +2761,12 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     }
 
     await group.update(updates, { transaction: t });
-    // Every branch below broadcasts. A series length change sends a snapshot,
-    // which bumps its own version once the Cards are committed; the delta
-    // branches carry this one, bumped last in the write transaction
-    // (services/canvasVersion; it also moves updatedAt).
-    const version = lengthChanged
-      ? null
-      : await canvasVersion.bumpCanvasVersion(canvasId, t);
+    // Every branch below broadcasts, under this version, bumped last in the
+    // write transaction (services/canvasVersion; it also moves updatedAt). A
+    // series length change labels its snapshot with it too, so its game Cards
+    // never commit without a version advance.
+    const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
     await t.commit();
-    if (lengthChanged) await touchCanvasTimestamp(canvasId);
 
     const groupWithTeams = await CanvasGroup.findOne({
       where: { id: groupId },
@@ -2769,8 +2807,12 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     // dimension or an explicit `null`, while `GroupResizedSchema` requires both
     // numeric — so `{positionX, width: null}` would emit an event every client
     // silently drops.
+    //
+    // An ALLOWLIST, not "no metadata": `groupResized` carries width, height
+    // and positionX only, so any other written field (name, positionY, a team
+    // link) would be committed and never broadcast if it rode this path.
     const isDimensionOnlyResize =
-      updates.metadata === undefined &&
+      Object.keys(updates).every((key) => RESIZE_FAST_PATH_FIELDS.has(key)) &&
       typeof updates.width === "number" &&
       typeof updates.height === "number";
 
@@ -2780,7 +2822,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     // process has no unhandledRejection handler — it would crash the
     // backend).
     const snapshot = lengthChanged
-      ? await buildCanvasSnapshot(canvasId)
+      ? await buildCommittedCanvasSnapshot(canvasId, version)
       : null;
 
     res.status(200).json({ success: true, group: responseGroup });
@@ -2809,7 +2851,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     //    columns (with Team1/Team2 on a link change) instead of the whole
     //    canvas.
     if (lengthChanged) {
-      socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
     } else if (isDimensionOnlyResize) {
       socketService.emitToRoom(canvasId, "groupResized", {
         version,
@@ -3030,9 +3072,18 @@ router.patch("/:canvasId/name", protect, async (req, res) => {
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
     // The row write and its version bump commit together
-    // (services/canvasVersion).
+    // (services/canvasVersion). The row is read FOR UPDATE: the save below
+    // writes only the columns this request changed, so an unlocked read let a
+    // concurrent description/icon edit commit in between and this request
+    // then broadcast (and answered with) the stale value it had read. Locked,
+    // every value it holds is the committed one plus its own write. The
+    // Canvas row is the only row this takes, so locking it first cannot close
+    // a deadlock cycle.
     const written = await Canvas.sequelize.transaction(async (transaction) => {
-      const canvas = await Canvas.findByPk(canvasId, { transaction });
+      const canvas = await Canvas.findByPk(canvasId, {
+        transaction,
+        lock: true,
+      });
       if (!canvas) return null;
       canvas.name = name;
       if (description !== undefined) {
@@ -3046,7 +3097,8 @@ router.patch("/:canvasId/name", protect, async (req, res) => {
         canvasId,
         transaction,
       );
-      return { canvasJSON: canvas.toJSON(), version };
+      // The row was read before the bump; label it with the version it is.
+      return { canvasJSON: { ...canvas.toJSON(), version }, version };
     });
 
     if (!written) {
@@ -3054,9 +3106,13 @@ router.patch("/:canvasId/name", protect, async (req, res) => {
     }
     const { canvasJSON, version } = written;
 
+    // `version` on the response too: the editor applies its own response
+    // through the same version gate as the broadcast, so a response that
+    // arrives after a newer edit's delta cannot regress it.
     res.status(200).json({
       success: true,
       message: "Canvas name updated",
+      version,
       canvas: canvasJSON,
     });
 
@@ -3101,8 +3157,13 @@ router.patch("/:canvasId/card-layout", protect, async (req, res) => {
 
     await assertCanvasAccess({ userId: req.user.id, canvasId, level: "edit" });
 
+    // Locked for the same reason as the rename: the response's row must be
+    // the committed one at `version`, not a copy read before another edit.
     const written = await Canvas.sequelize.transaction(async (transaction) => {
-      const canvas = await Canvas.findByPk(canvasId, { transaction });
+      const canvas = await Canvas.findByPk(canvasId, {
+        transaction,
+        lock: true,
+      });
       if (!canvas) return null;
       canvas.cardLayout = cardLayout;
       await canvas.save({ transaction });
@@ -3110,7 +3171,7 @@ router.patch("/:canvasId/card-layout", protect, async (req, res) => {
         canvasId,
         transaction,
       );
-      return { canvasJSON: canvas.toJSON(), version };
+      return { canvasJSON: { ...canvas.toJSON(), version }, version };
     });
 
     if (!written) {
@@ -3121,6 +3182,7 @@ router.patch("/:canvasId/card-layout", protect, async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Canvas card layout updated",
+      version,
       canvas: canvasJSON,
     });
 
@@ -3298,6 +3360,62 @@ router.delete("/:canvasId/users/:userId", protect, async (req, res) => {
   }
 });
 
+// Connection and vertex writes: each commits together with its canvas version
+// (services/canvasVersion) and broadcasts under it. The connection list the
+// events carry is read INSIDE the transaction, after the bump, so it is
+// exactly the state at that version, and a failed read rolls the write back
+// into a clean 500 (no committed change goes unbroadcast).
+const readConnectionsInTransaction = (canvasId) => (transaction) =>
+  CanvasConnection.findAll({
+    where: { canvas_id: canvasId },
+    raw: true,
+    transaction,
+  });
+
+/** Thrown inside a connection transaction when the locked row is gone. */
+class ConnectionGoneError extends Error {}
+/** Thrown inside a connection transaction when the named vertex is gone. */
+class VertexGoneError extends Error {}
+
+/**
+ * Read-modify-write of one connection's JSON columns under its row lock, so
+ * two concurrent edits of the same connection (two vertex drags, a vertex and
+ * an endpoint) cannot lose one another's change. `edit(row)` mutates the
+ * locked row and may return a value; it runs inside the transaction.
+ */
+async function editConnectionLocked(canvasId, connectionId, edit) {
+  return canvasVersion.commitWithCanvasVersion(
+    canvasId,
+    async (transaction) => {
+      const row = await CanvasConnection.findOne({
+        where: { id: connectionId, canvas_id: canvasId },
+        lock: true,
+        transaction,
+      });
+      if (!row) throw new ConnectionGoneError();
+      const value = await edit(row);
+      await row.save({ transaction });
+      return { row, value };
+    },
+    readConnectionsInTransaction(canvasId),
+  );
+}
+
+/** Append `endpoint` to `row[key]` unless an equal endpoint is there. */
+function appendEndpoint(row, key, endpoint) {
+  const exists = (row[key] || []).some((existing) =>
+    endpoint.type === "group"
+      ? existing.type === "group" && existing.group_id === endpoint.group_id
+      : endpoint.type === "annotation"
+        ? existing.type === "annotation" &&
+          existing.annotation_id === endpoint.annotation_id
+        : existing.draft_id === endpoint.draft_id,
+  );
+  if (exists) return;
+  row[key] = [...(row[key] || []), endpoint];
+  row.changed(key, true);
+}
+
 router.post("/:canvasId/connections", protect, async (req, res) => {
   try {
     const { canvasId } = req.params;
@@ -3403,23 +3521,28 @@ router.post("/:canvasId/connections", protect, async (req, res) => {
     const sourceDraftIdsFormatted = sourceDraftIds.map(formatEndpoint);
     const targetDraftIdsFormatted = targetDraftIds.map(formatEndpoint);
 
-    const connection = await CanvasConnection.create({
-      canvas_id: canvasId,
-      source_draft_ids: sourceDraftIdsFormatted,
-      target_draft_ids: targetDraftIdsFormatted,
-      vertices: vertices || [],
-      style: style || "solid",
-    });
-
-    await touchCanvasTimestamp(canvasId);
-
-    // Read before responding: a failure after res.json would reach the
-    // catch's res.status(500) on a sent response and throw
-    // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-    const connections = await CanvasConnection.findAll({
-      where: { canvas_id: canvasId },
-      raw: true,
-    });
+    // Read before responding (inside the transaction, see above): a failure
+    // after res.json would reach the catch's res.status(500) on a sent
+    // response and throw ERR_HTTP_HEADERS_SENT out of the handler.
+    const {
+      result: connection,
+      version,
+      read: connections,
+    } = await canvasVersion.commitWithCanvasVersion(
+      canvasId,
+      (transaction) =>
+        CanvasConnection.create(
+          {
+            canvas_id: canvasId,
+            source_draft_ids: sourceDraftIdsFormatted,
+            target_draft_ids: targetDraftIdsFormatted,
+            vertices: vertices || [],
+            style: style || "solid",
+          },
+          { transaction },
+        ),
+      readConnectionsInTransaction(canvasId),
+    );
 
     res.status(201).json({
       success: true,
@@ -3427,6 +3550,8 @@ router.post("/:canvasId/connections", protect, async (req, res) => {
     });
 
     socketService.emitToRoom(canvasId, "connectionCreated", {
+      version,
+      canvasId,
       connection: connection.toJSON(),
       allConnections: connections,
     });
@@ -3508,6 +3633,8 @@ router.patch(
         };
       };
 
+      let newSource = null;
+      let newTarget = null;
       if (addSource) {
         if (addSource.groupId) {
           if (!validGroupIds.has(addSource.groupId)) {
@@ -3527,25 +3654,7 @@ router.patch(
           });
         }
 
-        const newSource = formatEndpoint(addSource);
-
-        // Check if already exists
-        const exists = connection.source_draft_ids.some((src) =>
-          newSource.type === "group"
-            ? src.type === "group" && src.group_id === newSource.group_id
-            : newSource.type === "annotation"
-              ? src.type === "annotation" &&
-                src.annotation_id === newSource.annotation_id
-              : src.draft_id === newSource.draft_id,
-        );
-
-        if (!exists) {
-          connection.source_draft_ids = [
-            ...connection.source_draft_ids,
-            newSource,
-          ];
-          connection.changed("source_draft_ids", true);
-        }
+        newSource = formatEndpoint(addSource);
       }
 
       if (addTarget) {
@@ -3567,46 +3676,43 @@ router.patch(
           });
         }
 
-        const newTarget = formatEndpoint(addTarget);
-
-        // Check if already exists
-        const exists = connection.target_draft_ids.some((tgt) =>
-          newTarget.type === "group"
-            ? tgt.type === "group" && tgt.group_id === newTarget.group_id
-            : newTarget.type === "annotation"
-              ? tgt.type === "annotation" &&
-                tgt.annotation_id === newTarget.annotation_id
-              : tgt.draft_id === newTarget.draft_id,
-        );
-
-        if (!exists) {
-          connection.target_draft_ids = [
-            ...connection.target_draft_ids,
-            newTarget,
-          ];
-          connection.changed("target_draft_ids", true);
-        }
+        newTarget = formatEndpoint(addTarget);
       }
 
-      await connection.save();
-      await touchCanvasTimestamp(canvasId);
-
-      // Read before responding: a failure after res.json would reach the
-      // catch's res.status(500) on a sent response and throw
-      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-      const connections = await CanvasConnection.findAll({
-        where: { canvas_id: canvasId },
-        raw: true,
-      });
+      // Applied to the LOCKED row, so a concurrent edit of this connection
+      // is never overwritten by the copy validated above.
+      let updated;
+      try {
+        const committed = await editConnectionLocked(
+          canvasId,
+          connectionId,
+          (row) => {
+            if (newSource) appendEndpoint(row, "source_draft_ids", newSource);
+            if (newTarget) appendEndpoint(row, "target_draft_ids", newTarget);
+          },
+        );
+        updated = {
+          connection: committed.result.row,
+          version: committed.version,
+          connections: committed.read,
+        };
+      } catch (error) {
+        if (error instanceof ConnectionGoneError) {
+          return res.status(404).json({ error: "Connection not found" });
+        }
+        throw error;
+      }
 
       res.status(200).json({
         success: true,
-        connection: connection.toJSON(),
+        connection: updated.connection.toJSON(),
       });
 
       socketService.emitToRoom(canvasId, "connectionUpdated", {
-        connection: connection.toJSON(),
-        allConnections: connections,
+        version: updated.version,
+        canvasId,
+        connection: updated.connection.toJSON(),
+        allConnections: updated.connections,
       });
     } catch (error) {
       if (
@@ -3635,32 +3741,38 @@ router.delete(
         level: "edit",
       });
 
-      const affectedRows = await CanvasConnection.destroy({
-        where: {
-          id: connectionId,
-          canvas_id: canvasId,
-        },
-      });
+      let deleted;
+      try {
+        deleted = await canvasVersion.commitWithCanvasVersion(
+          canvasId,
+          async (transaction) => {
+            const affectedRows = await CanvasConnection.destroy({
+              where: {
+                id: connectionId,
+                canvas_id: canvasId,
+              },
+              transaction,
+            });
+            // Nothing deleted: roll back, so no version is spent on it.
+            if (!(affectedRows > 0)) throw new ConnectionGoneError();
+          },
+          readConnectionsInTransaction(canvasId),
+        );
+      } catch (error) {
+        if (!(error instanceof ConnectionGoneError)) throw error;
+      }
 
-      if (affectedRows > 0) {
-        await touchCanvasTimestamp(canvasId);
-
-        // Read before responding: a failure after res.json would reach the
-        // catch's res.status(500) on a sent response and throw
-        // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-        const connections = await CanvasConnection.findAll({
-          where: { canvas_id: canvasId },
-          raw: true,
-        });
-
+      if (deleted) {
         res.status(200).json({
           success: true,
           message: "Connection deleted",
         });
 
         socketService.emitToRoom(canvasId, "connectionDeleted", {
+          version: deleted.version,
+          canvasId,
           connectionId,
-          allConnections: connections,
+          allConnections: deleted.read,
         });
       } else {
         res.status(404).json({
@@ -3705,16 +3817,6 @@ router.post(
         level: "edit",
       });
 
-      const connection = await CanvasConnection.findOne({
-        where: { id: connectionId, canvas_id: canvasId },
-      });
-
-      if (!connection) {
-        return res.status(404).json({
-          error: "Connection not found",
-        });
-      }
-
       // Generate unique ID for the new vertex
       const newVertex = {
         id: require("crypto").randomUUID(),
@@ -3722,26 +3824,26 @@ router.post(
         y,
       };
 
-      // Insert vertex at specified index or append to end
-      const vertices = [...(connection.vertices || [])];
-      if (typeof insertAfterIndex === "number" && insertAfterIndex >= 0) {
-        vertices.splice(insertAfterIndex + 1, 0, newVertex);
-      } else {
-        vertices.push(newVertex);
+      let committed;
+      try {
+        committed = await editConnectionLocked(canvasId, connectionId, (row) => {
+          // Insert vertex at specified index or append to end
+          const vertices = [...(row.vertices || [])];
+          if (typeof insertAfterIndex === "number" && insertAfterIndex >= 0) {
+            vertices.splice(insertAfterIndex + 1, 0, newVertex);
+          } else {
+            vertices.push(newVertex);
+          }
+          row.vertices = vertices;
+          row.changed("vertices", true);
+        });
+      } catch (error) {
+        if (error instanceof ConnectionGoneError) {
+          return res.status(404).json({ error: "Connection not found" });
+        }
+        throw error;
       }
-
-      connection.vertices = vertices;
-      connection.changed("vertices", true);
-      await connection.save();
-      await touchCanvasTimestamp(canvasId);
-
-      // Read before responding: a failure after res.json would reach the
-      // catch's res.status(500) on a sent response and throw
-      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-      const connections = await CanvasConnection.findAll({
-        where: { canvas_id: canvasId },
-        raw: true,
-      });
+      const connection = committed.result.row;
 
       res.status(201).json({
         success: true,
@@ -3750,9 +3852,11 @@ router.post(
       });
 
       socketService.emitToRoom(canvasId, "vertexCreated", {
+        version: committed.version,
+        canvasId,
         connectionId: connection.id,
         vertex: newVertex,
-        allConnections: connections,
+        allConnections: committed.read,
       });
     } catch (error) {
       if (
@@ -3789,43 +3893,42 @@ router.put(
         level: "edit",
       });
 
-      const connection = await CanvasConnection.findOne({
-        where: { id: connectionId, canvas_id: canvasId },
-      });
-
-      if (!connection) {
-        return res.status(404).json({
-          error: "Connection not found",
+      let committed;
+      try {
+        committed = await editConnectionLocked(canvasId, connectionId, (row) => {
+          const vertices = row.vertices || [];
+          const vertexIndex = vertices.findIndex((v) => v.id === vertexId);
+          // Nothing to write: roll back, so no version is spent on it.
+          if (vertexIndex === -1) throw new VertexGoneError();
+          vertices[vertexIndex].x = x;
+          vertices[vertexIndex].y = y;
+          row.vertices = vertices;
+          row.changed("vertices", true);
+          return vertices[vertexIndex];
         });
+      } catch (error) {
+        if (error instanceof ConnectionGoneError) {
+          return res.status(404).json({ error: "Connection not found" });
+        }
+        if (error instanceof VertexGoneError) {
+          return res.status(404).json({ error: "Vertex not found" });
+        }
+        throw error;
       }
-
-      const vertices = connection.vertices || [];
-      const vertexIndex = vertices.findIndex((v) => v.id === vertexId);
-
-      if (vertexIndex === -1) {
-        return res.status(404).json({
-          error: "Vertex not found",
-        });
-      }
-
-      vertices[vertexIndex].x = x;
-      vertices[vertexIndex].y = y;
-
-      connection.vertices = vertices;
-      connection.changed("vertices", true);
-      await connection.save();
-      await touchCanvasTimestamp(canvasId);
+      const vertex = committed.result.value;
 
       res.status(200).json({
         success: true,
-        vertex: vertices[vertexIndex],
+        vertex,
       });
 
       socketService.emitToRoom(canvasId, "vertexUpdated", {
-        connectionId: connection.id,
-        vertexId: vertices[vertexIndex].id,
-        x: vertices[vertexIndex].x,
-        y: vertices[vertexIndex].y,
+        version: committed.version,
+        canvasId,
+        connectionId,
+        vertexId: vertex.id,
+        x: vertex.x,
+        y: vertex.y,
       });
     } catch (error) {
       if (
@@ -3855,29 +3958,27 @@ router.delete(
         level: "edit",
       });
 
-      const connection = await CanvasConnection.findOne({
-        where: { id: connectionId, canvas_id: canvasId },
-      });
-
-      if (!connection) {
-        return res.status(404).json({
-          error: "Connection not found",
+      let committed;
+      try {
+        committed = await editConnectionLocked(canvasId, connectionId, (row) => {
+          const vertices = row.vertices || [];
+          const filteredVertices = vertices.filter((v) => v.id !== vertexId);
+          if (filteredVertices.length === vertices.length) {
+            throw new VertexGoneError();
+          }
+          row.vertices = filteredVertices;
+          row.changed("vertices", true);
         });
+      } catch (error) {
+        if (error instanceof ConnectionGoneError) {
+          return res.status(404).json({ error: "Connection not found" });
+        }
+        if (error instanceof VertexGoneError) {
+          return res.status(404).json({ error: "Vertex not found" });
+        }
+        throw error;
       }
-
-      const vertices = connection.vertices || [];
-      const filteredVertices = vertices.filter((v) => v.id !== vertexId);
-
-      if (filteredVertices.length === vertices.length) {
-        return res.status(404).json({
-          error: "Vertex not found",
-        });
-      }
-
-      connection.vertices = filteredVertices;
-      connection.changed("vertices", true);
-      await connection.save();
-      await touchCanvasTimestamp(canvasId);
+      const connection = committed.result.row;
 
       res.status(200).json({
         success: true,
@@ -3886,6 +3987,8 @@ router.delete(
       });
 
       socketService.emitToRoom(canvasId, "vertexDeleted", {
+        version: committed.version,
+        canvasId,
         connectionId: connection.id,
         vertexId,
       });

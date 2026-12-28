@@ -65,6 +65,34 @@ async function bumpCanvasVersions(canvasIds, transaction) {
 }
 
 /**
+ * Run `work(transaction)` in a new transaction and bump the canvas version as
+ * its LAST write, so the write and its version commit together: there is
+ * never a committed change without a version advance, and a failed bump rolls
+ * the write back. For routes whose write had no transaction of its own.
+ *
+ * `readAfterBump(transaction)`, when given, runs after the bump and before the
+ * commit: a plain read there sees exactly the state at `version` (the Canvas
+ * row lock keeps every later versioned writer out until the commit), and its
+ * failure rolls the write back too.
+ *
+ * Resolves to `{ result, version, read }` after the commit.
+ *
+ * @template T, R
+ * @param {string} canvasId
+ * @param {(transaction: object) => Promise<T>} work
+ * @param {(transaction: object) => Promise<R>} [readAfterBump]
+ * @returns {Promise<{ result: T, version: number | null, read: R | undefined }>}
+ */
+async function commitWithCanvasVersion(canvasId, work, readAfterBump) {
+  return Canvas.sequelize.transaction(async (transaction) => {
+    const result = await work(transaction);
+    const version = await bumpCanvasVersion(canvasId, transaction);
+    const read = readAfterBump ? await readAfterBump(transaction) : undefined;
+    return { result, version, read };
+  });
+}
+
+/**
  * The canvas's current version, without bumping. For GET reads: read it
  * BEFORE the content, so the content is at least as new as the version.
  *
@@ -79,4 +107,9 @@ async function readCanvasVersion(canvasId) {
   return row ? row.version : null;
 }
 
-module.exports = { bumpCanvasVersion, bumpCanvasVersions, readCanvasVersion };
+module.exports = {
+  bumpCanvasVersion,
+  bumpCanvasVersions,
+  commitWithCanvasVersion,
+  readCanvasVersion,
+};

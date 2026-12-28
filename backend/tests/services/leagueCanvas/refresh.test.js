@@ -505,6 +505,7 @@ describe("refreshLeagueGroup: nothing to do, idempotence, privacy", () => {
   it("nothing changed: committed, changed false, no write", async () => {
     const out = await run();
     expect(out).toEqual({
+      version: null,
       changed: false,
       result: { added: 0, updated: 0, series: { status: "finished", complete: true } },
     });

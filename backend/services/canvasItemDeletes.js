@@ -1,8 +1,14 @@
 // Removing items from a canvas: a Card, a Group (with or without its
 // contents), a note or a pool. The single-item DELETE routes and the bulk
-// delete both call these. Access checks, the canvas timestamp, the snapshot and
-// the canvasUpdate broadcast stay with the caller, so a bulk delete sends one
-// broadcast instead of one per item.
+// delete both call these. Access checks, the snapshot and the canvasUpdate
+// broadcast stay with the caller, so a bulk delete sends one broadcast instead
+// of one per item.
+//
+// Each helper takes the caller's transaction and writes nothing outside it, so
+// the caller can bump the canvas version as that transaction's last statement
+// (services/canvasVersion): a delete then never commits without a version
+// advance. removeDraftsFromCanvas bisects on item errors, so it owns its
+// transactions and bumps inside each one itself.
 const { Op } = require("sequelize");
 const {
   Canvas,
@@ -16,6 +22,7 @@ const Draft = require("../models/Draft.js");
 const VersusDraft = require("../models/VersusDraft.js");
 const Pool = require("../models/Pool.js");
 const { descendantGroupsOf } = require("./canvasTree");
+const canvasVersion = require("./canvasVersion");
 
 // Canonical acquisition order for CanvasGroup row locks (design §8.1); the
 // same order routes/canvas.js uses for every Group lock.
@@ -57,10 +64,11 @@ async function destroyUnreferencedDrafts(draftIds, transaction) {
   });
 }
 
-async function removeDraftFromCanvas({ canvasId, draftId }) {
+async function removeDraftFromCanvas({ canvasId, draftId }, transaction) {
   // Find all CanvasDraft records with this draft_id
   const canvasDraftsToCheck = await CanvasDraft.findAll({
     where: { canvas_id: canvasId, draft_id: draftId },
+    transaction,
   });
 
   if (canvasDraftsToCheck.length === 0) {
@@ -79,6 +87,7 @@ async function removeDraftFromCanvas({ canvasId, draftId }) {
     groupIds.length > 0
       ? await CanvasGroup.findAll({
           where: { id: groupIds, type: "series" },
+          transaction,
         })
       : [];
 
@@ -99,6 +108,7 @@ async function removeDraftFromCanvas({ canvasId, draftId }) {
   // Update connections involving this specific canvas draft
   const allConnections = await CanvasConnection.findAll({
     where: { canvas_id: canvasId },
+    transaction,
   });
 
   for (const conn of allConnections) {
@@ -112,28 +122,22 @@ async function removeDraftFromCanvas({ canvasId, draftId }) {
 
     // If either array is empty, delete the connection
     if (filteredSources.length === 0 || filteredTargets.length === 0) {
-      await conn.destroy();
+      await conn.destroy({ transaction });
     } else {
       // Otherwise, update with filtered arrays
       conn.source_draft_ids = filteredSources;
       conn.target_draft_ids = filteredTargets;
-      await conn.save();
+      await conn.save({ transaction });
     }
   }
 
   // Only delete the specific deletable draft, not all with the same draft_id.
   // This destroys the CanvasDraft join row; nothing references Drafts.id back,
   // so the Draft itself used to survive as an unreachable orphan. Destroy it
-  // too once no canvas card is left pointing at it.
-  const draftTx = await Canvas.sequelize.transaction();
-  try {
-    await deletableDraft.destroy({ transaction: draftTx });
-    await destroyUnreferencedDrafts([draftId], draftTx);
-    await draftTx.commit();
-  } catch (error) {
-    if (!draftTx.finished) await draftTx.rollback();
-    throw error;
-  }
+  // too once no canvas card is left pointing at it. The caller's transaction
+  // makes this, the connection trims above and the version bump one commit.
+  await deletableDraft.destroy({ transaction });
+  await destroyUnreferencedDrafts([draftId], transaction);
 }
 
 // unique_draft_canvas guarantees one placement per (draft, canvas). Lock
@@ -227,11 +231,22 @@ async function deleteCardBatch(canvasId, draftIds, transaction) {
   return failed;
 }
 
+/**
+ * Resolves to `{ failed, version }`: the per-item failures, and the newest
+ * canvas version a committed sub-batch bumped (null when nothing committed).
+ * Each transaction that removes a card bumps the version as its last
+ * statement, so no removal commits without a version advance.
+ */
 async function removeDraftsFromCanvas(canvasId, draftIds) {
   try {
-    return await Canvas.sequelize.transaction((transaction) =>
-      deleteCardBatch(canvasId, draftIds, transaction),
-    );
+    return await Canvas.sequelize.transaction(async (transaction) => {
+      const failed = await deleteCardBatch(canvasId, draftIds, transaction);
+      const version =
+        failed.length < draftIds.length
+          ? await canvasVersion.bumpCanvasVersion(canvasId, transaction)
+          : null;
+      return { failed, version };
+    });
   } catch (error) {
     // Isolate item-specific SQL errors after rollback. Never replay a lost
     // connection or an ambiguous commit, or fan out a database outage.
@@ -240,257 +255,263 @@ async function removeDraftsFromCanvas(canvasId, draftIds) {
       const mid = Math.floor(draftIds.length / 2);
       const left = await removeDraftsFromCanvas(canvasId, draftIds.slice(0, mid));
       const right = await removeDraftsFromCanvas(canvasId, draftIds.slice(mid));
-      return [...left, ...right];
+      return {
+        failed: [...left.failed, ...right.failed],
+        version: newerVersion(left.version, right.version),
+      };
     }
     console.error("Bulk delete: failed to remove cards", code || error.name);
-    return draftIds.map((id) => ({ kind: "draft", id, status: 500 }));
+    return {
+      failed: draftIds.map((id) => ({ kind: "draft", id, status: 500 })),
+      version: null,
+    };
   }
 }
 
-async function removeGroupFromCanvas({ canvasId, groupId, keepDrafts }) {
-  const t = await Canvas.sequelize.transaction();
-  try {
-    // This delete can change Group ancestry, so lock the canvas's Groups as one
-    // sorted set. The target is resolved from this locked snapshot rather than
-    // by the former unlocked findOne.
-    const lockedGroups = await CanvasGroup.findAll({
-      where: { canvas_id: canvasId },
-      order: GROUP_LOCK_ORDER,
-      lock: true,
-      transaction: t,
-    });
-    const group = lockedGroups.find((row) => row.id === groupId);
+/** The newer of two versions, either of which may be null. */
+function newerVersion(a, b) {
+  if (a === null || a === undefined) return b ?? null;
+  if (b === null || b === undefined) return a;
+  return Math.max(a, b);
+}
 
-    if (!group) {
-      throw new CanvasItemDeleteError(404, { error: "Group not found" });
-    }
+async function removeGroupFromCanvas({ canvasId, groupId, keepDrafts }, t) {
+  // This delete can change Group ancestry, so lock the canvas's Groups as one
+  // sorted set. The target is resolved from this locked snapshot rather than
+  // by the former unlocked findOne.
+  const lockedGroups = await CanvasGroup.findAll({
+    where: { canvas_id: canvasId },
+    order: GROUP_LOCK_ORDER,
+    lock: true,
+    transaction: t,
+  });
+  const group = lockedGroups.find((row) => row.id === groupId);
 
-    // The Groups this delete removes. Remove-group-only takes the Group alone
-    // and promotes its children below. Remove-with-contents takes the whole
-    // subtree (design §8.2, decision 10): every nested Group, Series included,
-    // with all of their Cards, notes and connection endpoints.
-    const removedGroups = keepDrafts
-      ? [group]
-      : [group, ...descendantGroupsOf({ groups: lockedGroups }, groupId)];
-    const removedGroupIds = removedGroups.map((g) => g.id);
-    const removedGroupIdSet = new Set(removedGroupIds);
+  if (!group) {
+    throw new CanvasItemDeleteError(404, { error: "Group not found" });
+  }
 
-    // Get draft IDs in the removed Groups
-    const groupDrafts = await CanvasDraft.findAll({
-      where: { group_id: removedGroupIds, canvas_id: canvasId },
-      order: [["draft_id", "ASC"]],
-      lock: true,
-      transaction: t,
-    });
-    const draftIdsToRemove = new Set(groupDrafts.map((d) => d.draft_id));
+  // The Groups this delete removes. Remove-group-only takes the Group alone
+  // and promotes its children below. Remove-with-contents takes the whole
+  // subtree (design §8.2, decision 10): every nested Group, Series included,
+  // with all of their Cards, notes and connection endpoints.
+  const removedGroups = keepDrafts
+    ? [group]
+    : [group, ...descendantGroupsOf({ groups: lockedGroups }, groupId)];
+  const removedGroupIds = removedGroups.map((g) => g.id);
+  const removedGroupIdSet = new Set(removedGroupIds);
 
-    // Annotations are leaf contents. Lock them after Cards, in ascending id
-    // order, before the first write.
-    const groupAnnotations = await CanvasAnnotation.findAll({
-      where: { group_id: removedGroupIds, canvas_id: canvasId },
-      order: [["id", "ASC"]],
-      lock: true,
-      transaction: t,
-    });
-    const annotationIdsToRemove = new Set(groupAnnotations.map((a) => a.id));
+  // Get draft IDs in the removed Groups
+  const groupDrafts = await CanvasDraft.findAll({
+    where: { group_id: removedGroupIds, canvas_id: canvasId },
+    order: [["draft_id", "ASC"]],
+    lock: true,
+    transaction: t,
+  });
+  const draftIdsToRemove = new Set(groupDrafts.map((d) => d.draft_id));
 
-    // The removed Groups are going away either way, so their backing series
-    // would describe nothing. Load them now while the links still exist. Only
-    // manual series are ours to delete — a live one is a real drafting session.
-    const backingSeriesIds = removedGroups
-      .map((g) => g.versus_draft_id)
-      .filter(Boolean);
-    const manualSeries =
-      backingSeriesIds.length > 0
-        ? await VersusDraft.findAll({
-            where: { id: backingSeriesIds, origin: "manual" },
-            order: [["id", "ASC"]],
-            transaction: t,
-          })
-        : [];
-    // A manual series can also sit on another canvas (import/series). Its
-    // destroy cascades through the game Drafts to every canvas's Cards, so on
-    // remove-with-contents a series another Group still shows is kept: this
-    // canvas's Cards go, the other canvas keeps its series intact.
-    const sharedSeriesIds =
-      !keepDrafts && manualSeries.length > 0
-        ? new Set(
-            (
-              await CanvasGroup.findAll({
-                where: {
-                  versus_draft_id: manualSeries.map((s) => s.id),
-                  id: { [Op.notIn]: removedGroupIds },
-                },
-                attributes: ["versus_draft_id"],
-                transaction: t,
-              })
-            ).map((g) => g.versus_draft_id),
-          )
-        : new Set();
-    const backingSeriesList = manualSeries.filter(
-      (s) => !sharedSeriesIds.has(s.id),
-    );
-    // keepDrafts removes only `group`, so the list is its series or empty.
-    const backingSeries = keepDrafts ? (backingSeriesList[0] ?? null) : null;
+  // Annotations are leaf contents. Lock them after Cards, in ascending id
+  // order, before the first write.
+  const groupAnnotations = await CanvasAnnotation.findAll({
+    where: { group_id: removedGroupIds, canvas_id: canvasId },
+    order: [["id", "ASC"]],
+    lock: true,
+    transaction: t,
+  });
+  const annotationIdsToRemove = new Set(groupAnnotations.map((a) => a.id));
 
-    // Read every connection before writes begin. The same snapshot is used to
-    // trim both Card endpoints and the deleted Group endpoint.
-    const allConnections = await CanvasConnection.findAll({
-      where: { canvas_id: canvasId },
-      transaction: t,
-    });
-
-    // keepDrafts also needs the series membership validated before writes.
-    const seriesDrafts =
-      keepDrafts && backingSeries
-        ? await Draft.findAll({
-            where: { versus_draft_id: backingSeries.id },
-            attributes: ["id"],
-            transaction: t,
-          })
-        : [];
-
-    if (keepDrafts) {
-      // Convert positions to absolute and ungroup
-      for (const draft of groupDrafts) {
-        await draft.update(
-          {
-            positionX: group.positionX + draft.positionX,
-            positionY: group.positionY + draft.positionY,
-            group_id: null,
-          },
-          { transaction: t },
-        );
-      }
-
-      for (const annotation of groupAnnotations) {
-        await annotation.update(
-          {
-            positionX: group.positionX + annotation.positionX,
-            positionY: group.positionY + annotation.positionY,
-            group_id: null,
-          },
-          { transaction: t },
-        );
-      }
-
-      // These cards stay on the canvas, so their Drafts must stop pointing at
-      // the series before we destroy it — versus_draft_id cascades, and would
-      // delete the very drafts keepDrafts exists to preserve. Mirrors how the
-      // series-creation path releases drafts it does not convert.
-      if (backingSeries) {
-        const seriesDraftIds = seriesDrafts.map((d) => d.id);
-
-        if (seriesDraftIds.length > 0) {
-          await Draft.update(
-            { versus_draft_id: null, seriesIndex: null },
-            { where: { id: seriesDraftIds }, transaction: t },
-          );
-          await CanvasDraft.update(
-            { source_type: "canvas" },
-            { where: { draft_id: seriesDraftIds }, transaction: t },
-          );
-        }
-      }
-    } else {
-      // Delete all CanvasDrafts in the removed Groups
-      await CanvasDraft.destroy({
-        where: { group_id: removedGroupIds, canvas_id: canvasId },
-        transaction: t,
-      });
-
-      // Cards a series does not own (drafts left loose inside the group) have
-      // no other owner, so destroying the join rows alone would strand them.
-      await destroyUnreferencedDrafts([...draftIdsToRemove], t);
-
-      // Annotation children must be gone before the Group FK target.
-      await CanvasAnnotation.destroy({
-        where: { group_id: removedGroupIds, canvas_id: canvasId },
-        transaction: t,
-      });
-    }
-
-    // Clean up endpoints from one pre-write snapshot. On remove-with-contents,
-    // Card endpoints and the Group endpoint are trimmed together.
-    for (const conn of allConnections) {
-      const filteredSources = (conn.source_draft_ids || []).filter(
-        (src) =>
-          !(!keepDrafts && draftIdsToRemove.has(src.draft_id)) &&
-          !(
-            !keepDrafts &&
-            src.type === "annotation" &&
-            annotationIdsToRemove.has(src.annotation_id)
-          ) &&
-          !(src.type === "group" && removedGroupIdSet.has(src.group_id)),
-      );
-      const filteredTargets = (conn.target_draft_ids || []).filter(
-        (tgt) =>
-          !(!keepDrafts && draftIdsToRemove.has(tgt.draft_id)) &&
-          !(
-            !keepDrafts &&
-            tgt.type === "annotation" &&
-            annotationIdsToRemove.has(tgt.annotation_id)
-          ) &&
-          !(tgt.type === "group" && removedGroupIdSet.has(tgt.group_id)),
-      );
-
-      if (filteredSources.length === 0 || filteredTargets.length === 0) {
-        await conn.destroy({ transaction: t });
-      } else if (
-        filteredSources.length !== conn.source_draft_ids.length ||
-        filteredTargets.length !== conn.target_draft_ids.length
-      ) {
-        conn.source_draft_ids = filteredSources;
-        conn.target_draft_ids = filteredTargets;
-        conn.changed("source_draft_ids", true);
-        conn.changed("target_draft_ids", true);
-        await conn.save({ transaction: t });
-      }
-    }
-
-    if (keepDrafts) {
-      // Promote direct child Groups before the destroy (design §8.2.0, plan
-      // A2). `parent_group_id` is declared with no `onDelete`, so Postgres
-      // applies NO ACTION: without this, deleting a container that holds a
-      // Group is a 500 and the container becomes undeletable. Groups store
-      // absolute world coordinates at every depth (ADR-0006), so a promotion
-      // writes no position.
-      await CanvasGroup.update(
-        { parent_group_id: group.parent_group_id ?? null },
-        {
-          where: { parent_group_id: groupId, canvas_id: canvasId },
+  // The removed Groups are going away either way, so their backing series
+  // would describe nothing. Load them now while the links still exist. Only
+  // manual series are ours to delete — a live one is a real drafting session.
+  const backingSeriesIds = removedGroups
+    .map((g) => g.versus_draft_id)
+    .filter(Boolean);
+  const manualSeries =
+    backingSeriesIds.length > 0
+      ? await VersusDraft.findAll({
+          where: { id: backingSeriesIds, origin: "manual" },
+          order: [["id", "ASC"]],
           transaction: t,
+        })
+      : [];
+  // A manual series can also sit on another canvas (import/series). Its
+  // destroy cascades through the game Drafts to every canvas's Cards, so on
+  // remove-with-contents a series another Group still shows is kept: this
+  // canvas's Cards go, the other canvas keeps its series intact.
+  const sharedSeriesIds =
+    !keepDrafts && manualSeries.length > 0
+      ? new Set(
+          (
+            await CanvasGroup.findAll({
+              where: {
+                versus_draft_id: manualSeries.map((s) => s.id),
+                id: { [Op.notIn]: removedGroupIds },
+              },
+              attributes: ["versus_draft_id"],
+              transaction: t,
+            })
+          ).map((g) => g.versus_draft_id),
+        )
+      : new Set();
+  const backingSeriesList = manualSeries.filter(
+    (s) => !sharedSeriesIds.has(s.id),
+  );
+  // keepDrafts removes only `group`, so the list is its series or empty.
+  const backingSeries = keepDrafts ? (backingSeriesList[0] ?? null) : null;
+
+  // Read every connection before writes begin. The same snapshot is used to
+  // trim both Card endpoints and the deleted Group endpoint.
+  const allConnections = await CanvasConnection.findAll({
+    where: { canvas_id: canvasId },
+    transaction: t,
+  });
+
+  // keepDrafts also needs the series membership validated before writes.
+  const seriesDrafts =
+    keepDrafts && backingSeries
+      ? await Draft.findAll({
+          where: { versus_draft_id: backingSeries.id },
+          attributes: ["id"],
+          transaction: t,
+        })
+      : [];
+
+  if (keepDrafts) {
+    // Convert positions to absolute and ungroup
+    for (const draft of groupDrafts) {
+      await draft.update(
+        {
+          positionX: group.positionX + draft.positionX,
+          positionY: group.positionY + draft.positionY,
+          group_id: null,
         },
+        { transaction: t },
       );
+    }
 
-      await group.destroy({ transaction: t });
-    } else {
-      // The whole subtree in ONE statement: NO ACTION checks the parent FK at
-      // statement end, when every child row is gone too. A top-down loop of
-      // single destroys would trip it on the first parent (design §8.2.0).
-      await CanvasGroup.destroy({
-        where: { id: removedGroupIds, canvas_id: canvasId },
+    for (const annotation of groupAnnotations) {
+      await annotation.update(
+        {
+          positionX: group.positionX + annotation.positionX,
+          positionY: group.positionY + annotation.positionY,
+          group_id: null,
+        },
+        { transaction: t },
+      );
+    }
+
+    // These cards stay on the canvas, so their Drafts must stop pointing at
+    // the series before we destroy it — versus_draft_id cascades, and would
+    // delete the very drafts keepDrafts exists to preserve. Mirrors how the
+    // series-creation path releases drafts it does not convert.
+    if (backingSeries) {
+      const seriesDraftIds = seriesDrafts.map((d) => d.id);
+
+      if (seriesDraftIds.length > 0) {
+        await Draft.update(
+          { versus_draft_id: null, seriesIndex: null },
+          { where: { id: seriesDraftIds }, transaction: t },
+        );
+        await CanvasDraft.update(
+          { source_type: "canvas" },
+          { where: { draft_id: seriesDraftIds }, transaction: t },
+        );
+      }
+    }
+  } else {
+    // Delete all CanvasDrafts in the removed Groups
+    await CanvasDraft.destroy({
+      where: { group_id: removedGroupIds, canvas_id: canvasId },
+      transaction: t,
+    });
+
+    // Cards a series does not own (drafts left loose inside the group) have
+    // no other owner, so destroying the join rows alone would strand them.
+    await destroyUnreferencedDrafts([...draftIdsToRemove], t);
+
+    // Annotation children must be gone before the Group FK target.
+    await CanvasAnnotation.destroy({
+      where: { group_id: removedGroupIds, canvas_id: canvasId },
+      transaction: t,
+    });
+  }
+
+  // Clean up endpoints from one pre-write snapshot. On remove-with-contents,
+  // Card endpoints and the Group endpoint are trimmed together.
+  for (const conn of allConnections) {
+    const filteredSources = (conn.source_draft_ids || []).filter(
+      (src) =>
+        !(!keepDrafts && draftIdsToRemove.has(src.draft_id)) &&
+        !(
+          !keepDrafts &&
+          src.type === "annotation" &&
+          annotationIdsToRemove.has(src.annotation_id)
+        ) &&
+        !(src.type === "group" && removedGroupIdSet.has(src.group_id)),
+    );
+    const filteredTargets = (conn.target_draft_ids || []).filter(
+      (tgt) =>
+        !(!keepDrafts && draftIdsToRemove.has(tgt.draft_id)) &&
+        !(
+          !keepDrafts &&
+          tgt.type === "annotation" &&
+          annotationIdsToRemove.has(tgt.annotation_id)
+        ) &&
+        !(tgt.type === "group" && removedGroupIdSet.has(tgt.group_id)),
+    );
+
+    if (filteredSources.length === 0 || filteredTargets.length === 0) {
+      await conn.destroy({ transaction: t });
+    } else if (
+      filteredSources.length !== conn.source_draft_ids.length ||
+      filteredTargets.length !== conn.target_draft_ids.length
+    ) {
+      conn.source_draft_ids = filteredSources;
+      conn.target_draft_ids = filteredTargets;
+      conn.changed("source_draft_ids", true);
+      conn.changed("target_draft_ids", true);
+      await conn.save({ transaction: t });
+    }
+  }
+
+  if (keepDrafts) {
+    // Promote direct child Groups before the destroy (design §8.2.0, plan
+    // A2). `parent_group_id` is declared with no `onDelete`, so Postgres
+    // applies NO ACTION: without this, deleting a container that holds a
+    // Group is a 500 and the container becomes undeletable. Groups store
+    // absolute world coordinates at every depth (ADR-0006), so a promotion
+    // writes no position.
+    await CanvasGroup.update(
+      { parent_group_id: group.parent_group_id ?? null },
+      {
+        where: { parent_group_id: groupId, canvas_id: canvasId },
         transaction: t,
-      });
-    }
+      },
+    );
 
-    // Then the manual series only the removed Groups referenced. On the
-    // delete-drafts path this also cascades away the game Drafts the join-row
-    // deletion left behind.
-    for (const series of backingSeriesList) {
-      await series.destroy({ transaction: t });
-    }
+    await group.destroy({ transaction: t });
+  } else {
+    // The whole subtree in ONE statement: NO ACTION checks the parent FK at
+    // statement end, when every child row is gone too. A top-down loop of
+    // single destroys would trip it on the first parent (design §8.2.0).
+    await CanvasGroup.destroy({
+      where: { id: removedGroupIds, canvas_id: canvasId },
+      transaction: t,
+    });
+  }
 
-    await t.commit();
-  } catch (error) {
-    if (!t.finished) await t.rollback();
-    throw error;
+  // Then the manual series only the removed Groups referenced. On the
+  // delete-drafts path this also cascades away the game Drafts the join-row
+  // deletion left behind.
+  for (const series of backingSeriesList) {
+    await series.destroy({ transaction: t });
   }
 }
 
-async function removeAnnotationFromCanvas({ canvasId, annotationId }) {
+async function removeAnnotationFromCanvas({ canvasId, annotationId }, transaction) {
   const annotation = await CanvasAnnotation.findOne({
     where: { id: annotationId, canvas_id: canvasId },
+    transaction,
   });
   if (!annotation) {
     throw new CanvasItemDeleteError(404, { error: "Annotation not found" });
@@ -502,6 +523,7 @@ async function removeAnnotationFromCanvas({ canvasId, annotationId }) {
   // this route correctly did nothing here.
   const allConnections = await CanvasConnection.findAll({
     where: { canvas_id: canvasId },
+    transaction,
   });
   for (const connection of allConnections) {
     const isThisNote = (endpoint) =>
@@ -514,7 +536,7 @@ async function removeAnnotationFromCanvas({ canvasId, annotationId }) {
     );
 
     if (filteredSources.length === 0 || filteredTargets.length === 0) {
-      await connection.destroy();
+      await connection.destroy({ transaction });
     } else if (
       filteredSources.length !== connection.source_draft_ids.length ||
       filteredTargets.length !== connection.target_draft_ids.length
@@ -523,17 +545,18 @@ async function removeAnnotationFromCanvas({ canvasId, annotationId }) {
       connection.target_draft_ids = filteredTargets;
       connection.changed("source_draft_ids", true);
       connection.changed("target_draft_ids", true);
-      await connection.save();
+      await connection.save({ transaction });
     }
   }
 
-  await annotation.destroy();
+  await annotation.destroy({ transaction });
 }
 
-async function removePoolFromCanvas({ canvasId, placementId }) {
+async function removePoolFromCanvas({ canvasId, placementId }, transaction) {
   const placement = await CanvasPoolPlacement.findOne({
     where: { id: placementId, canvas_id: canvasId },
     include: [{ model: Pool }],
+    transaction,
   });
   if (!placement) {
     throw new CanvasItemDeleteError(404, { error: "Pool not found" });
@@ -541,7 +564,7 @@ async function removePoolFromCanvas({ canvasId, placementId }) {
 
   // The Pool row is the unit of deletion (design §1.4); the placement dies
   // by CASCADE.
-  await placement.Pool.destroy();
+  await placement.Pool.destroy({ transaction });
 }
 
 module.exports = {

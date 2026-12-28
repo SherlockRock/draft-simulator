@@ -16,7 +16,8 @@ const {
 } = require("../models/Canvas");
 const Pool = require("../models/Pool");
 const Draft = require("../models/Draft");
-const { buildCanvasSnapshot } = require("./canvasProjections");
+const canvasProjections = require("./canvasProjections");
+const canvasVersion = require("../services/canvasVersion");
 const VersusDraft = require("../models/VersusDraft");
 const UserToken = require("../models/UserToken");
 const sequelize = require("../config/database");
@@ -36,7 +37,6 @@ const {
 } = require("../helpers");
 const { planCanvasGroupImport } = require("../services/canvasGroupImport");
 const { seriesCardOrigin } = require("../utils/seriesCardLayout");
-const { touchCanvasTimestamp } = require("../services/canvasWriteGuards");
 const {
   exportOwnedCanvases,
   exportVersusSeries,
@@ -314,10 +314,79 @@ function getImportedSeriesName(series) {
   );
 }
 
-async function broadcastCanvasUpdate(canvasId) {
-  const payload = await buildCanvasSnapshot(canvasId);
-  if (!payload.canvas) return;
-  socketService.emitToRoom(canvasId, "canvasUpdate", payload);
+/**
+ * What a JSON import writes into, collected as it goes so that every canvas
+ * whose payload it changed has its version bumped before the commit: the
+ * destination canvases, plus every canvas showing a Draft or a series the
+ * import overwrote (a Draft row and a series can sit on several canvases).
+ */
+function createImportTouches() {
+  return {
+    canvasIds: new Set(),
+    draftIds: new Set(),
+    seriesIds: new Set(),
+  };
+}
+
+/**
+ * Bump every canvas `touches` names, in id order, as the import transaction's
+ * last statements (services/canvasVersion): an import never commits a change
+ * to a canvas without advancing that canvas's version. Map<canvasId, version>.
+ */
+async function bumpImportedCanvases(touches, transaction) {
+  const ids = new Set(touches.canvasIds);
+  if (touches.draftIds.size > 0) {
+    const cards = await CanvasDraft.findAll({
+      where: { draft_id: [...touches.draftIds] },
+      attributes: ["canvas_id"],
+      raw: true,
+      transaction,
+    });
+    for (const row of cards) ids.add(row.canvas_id);
+  }
+  if (touches.seriesIds.size > 0) {
+    const seriesIds = [...touches.seriesIds];
+    const groups = await CanvasGroup.findAll({
+      where: { versus_draft_id: seriesIds },
+      attributes: ["canvas_id"],
+      raw: true,
+      transaction,
+    });
+    const cards = await CanvasDraft.findAll({
+      attributes: ["canvas_id"],
+      include: [
+        {
+          model: Draft,
+          attributes: [],
+          where: { versus_draft_id: seriesIds },
+          required: true,
+        },
+      ],
+      raw: true,
+      transaction,
+    });
+    for (const row of [...groups, ...cards]) ids.add(row.canvas_id);
+  }
+  return canvasVersion.bumpCanvasVersions([...ids], transaction);
+}
+
+/**
+ * The canvasUpdate broadcast for a canvas whose import has COMMITTED, with the
+ * version bumped inside that transaction. Never throws: a failed read only
+ * skips the broadcast, since the import is durable and versioned (clients
+ * pick it up from the version poll), and an error response would invite a
+ * retry that imports everything a second time.
+ */
+async function broadcastCanvasUpdates(versions) {
+  for (const [canvasId, version] of versions) {
+    const payload = await canvasProjections.buildCommittedCanvasSnapshot(
+      canvasId,
+      version,
+    );
+    if (payload && payload.canvas) {
+      socketService.emitToRoom(canvasId, "canvasUpdate", payload);
+    }
+  }
 }
 
 router.get("/", async (req, res) => {
@@ -497,6 +566,7 @@ router.post("/me/import", protect, async (req, res) => {
       seriesSkipped: 0,
     };
     const warnings = [];
+    const touches = createImportTouches();
 
     for (const importedCanvas of selectedCanvases) {
       let destinationCanvas = targetCanvas;
@@ -548,6 +618,7 @@ router.post("/me/import", protect, async (req, res) => {
           summary.canvasesUpdated += 1;
         }
       }
+      if (destinationCanvas) touches.canvasIds.add(destinationCanvas.id);
 
       // Containers before Cards: a Card's `group_id` needs the row to exist.
       // The tree is rebuilt in TWO PASSES rather than by creating parents
@@ -743,6 +814,7 @@ router.post("/me/import", protect, async (req, res) => {
           continue;
         }
 
+        touches.draftIds.add(existingCanvasDraft.Draft.id);
         await existingCanvasDraft.Draft.update(
           {
             picks: importedDraft.picks,
@@ -960,6 +1032,7 @@ router.post("/me/import", protect, async (req, res) => {
         );
         summary.seriesCreated += 1;
       } else {
+        touches.seriesIds.add(series.id);
         await series.update(
           {
             length: importedSeries.seriesLength,
@@ -1028,6 +1101,7 @@ router.post("/me/import", protect, async (req, res) => {
       }
     }
 
+    const versions = await bumpImportedCanvases(touches, transaction);
     await transaction.commit();
 
     res.json({
@@ -1035,6 +1109,7 @@ router.post("/me/import", protect, async (req, res) => {
       summary,
       warnings,
     });
+    await broadcastCanvasUpdates(versions);
   } catch (error) {
     if (transaction && !transaction.finished) await transaction.rollback();
     if (
@@ -1088,6 +1163,8 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
       seriesSkipped: 0,
     };
     const warnings = [];
+    const touches = createImportTouches();
+    touches.canvasIds.add(canvasId);
 
     // Overwrites must see earlier writes in this file (including pick
     // revisions). Skip and rename only need the names, in input order.
@@ -1112,6 +1189,7 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
         ? null
         : await findCanvasDraftByName(canvasId, name, transaction);
       if (existingCanvasDraft && dedupeStrategy === "overwrite") {
+        touches.draftIds.add(existingCanvasDraft.Draft.id);
         await existingCanvasDraft.Draft.update(
           {
             picks: importedDraft.picks,
@@ -1229,6 +1307,7 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
         );
         summary.seriesCreated += 1;
       } else {
+        touches.seriesIds.add(series.id);
         await series.update(
           {
             length: importedSeries.seriesLength,
@@ -1424,9 +1503,14 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
       }
     }
 
-    await touchCanvasTimestamp(targetCanvas.id, transaction);
+    // Last statements before commit: the import and its versions commit
+    // together (services/canvasVersion; a bump also moves updatedAt). This
+    // used to commit first and bump in the snapshot afterwards, so a failure
+    // in between left an imported canvas no version described, and the 500 it
+    // returned invited a retry that imported everything a second time.
+    const versions = await bumpImportedCanvases(touches, transaction);
     await transaction.commit();
-    await broadcastCanvasUpdate(targetCanvas.id);
+    await broadcastCanvasUpdates(versions);
 
     res.json({
       success: true,

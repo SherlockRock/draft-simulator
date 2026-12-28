@@ -386,6 +386,7 @@ describe("sendLeagueSeries", () => {
     existingGroups = [{ id: "g-old", VersusDraft: { league_series_id: sid(1) } }];
     const result = await run();
     expect(result).toEqual({
+      version: null,
       created: [],
       existing: [{ leagueSeriesId: sid(1), groupId: "g-old" }],
       skipped: [],

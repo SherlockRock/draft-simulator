@@ -36,7 +36,7 @@ describe("buildCanvasSnapshot", () => {
   // every remote client.
   it("always carries an annotations array, even when there are none", async () => {
     vi.spyOn(CanvasAnnotation, "findAll").mockResolvedValue([]);
-    const payload = await buildCanvasSnapshot("c1");
+    const payload = await buildCanvasSnapshot("c1", 1);
     expect(payload).toHaveProperty("annotations");
     expect(payload.annotations).toEqual([]);
   });
@@ -45,7 +45,7 @@ describe("buildCanvasSnapshot", () => {
     vi.spyOn(CanvasAnnotation, "findAll").mockResolvedValue([
       { toJSON: () => ({ id: "a1", text: "why we lost" }) },
     ]);
-    const payload = await buildCanvasSnapshot("c1");
+    const payload = await buildCanvasSnapshot("c1", 1);
     expect(payload.annotations).toEqual([{ id: "a1", text: "why we lost" }]);
   });
 
@@ -53,7 +53,7 @@ describe("buildCanvasSnapshot", () => {
     const findAll = vi
       .spyOn(CanvasAnnotation, "findAll")
       .mockResolvedValue([]);
-    await buildCanvasSnapshot("c1");
+    await buildCanvasSnapshot("c1", 1);
     expect(findAll).toHaveBeenCalledWith(
       expect.objectContaining({ where: { canvas_id: "c1" } }),
     );
@@ -64,7 +64,7 @@ describe("buildCanvasSnapshot", () => {
   it("always carries a pools array, even when there are none", async () => {
     vi.spyOn(CanvasAnnotation, "findAll").mockResolvedValue([]);
     vi.spyOn(CanvasPoolPlacement, "findAll").mockResolvedValue([]);
-    const payload = await buildCanvasSnapshot("c1");
+    const payload = await buildCanvasSnapshot("c1", 1);
     expect(payload).toHaveProperty("pools");
     expect(payload.pools).toEqual([]);
   });
@@ -83,7 +83,7 @@ describe("buildCanvasSnapshot", () => {
         }),
       },
     ]);
-    const payload = await buildCanvasSnapshot("c1");
+    const payload = await buildCanvasSnapshot("c1", 1);
     expect(payload.pools).toEqual([
       {
         id: "pp1",
@@ -101,7 +101,7 @@ describe("buildCanvasSnapshot", () => {
     const findAll = vi
       .spyOn(CanvasPoolPlacement, "findAll")
       .mockResolvedValue([]);
-    await buildCanvasSnapshot("c1");
+    await buildCanvasSnapshot("c1", 1);
     expect(findAll).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { canvas_id: "c1" },
@@ -238,16 +238,19 @@ function collectEmitToRoomCalls(program) {
   return calls;
 }
 
-// True if `node` is `await buildCanvasSnapshot(...)`.
+// True if `node` is `await buildCanvasSnapshot(...)` (or its post-commit
+// wrapper buildCommittedCanvasSnapshot, which routes call after bumping the
+// version inside their write transaction).
 // `buildCanvasSnapshot(...)` or `<module>.buildCanvasSnapshot(...)` (S3's
 // canvasLeague.js calls it through the module object so tests can spy on it).
+const BUILDER_NAMES = new Set(["buildCanvasSnapshot", "buildCommittedCanvasSnapshot"]);
 function isBuilderCallee(callee) {
-  if (callee.type === "Identifier") return callee.name === "buildCanvasSnapshot";
+  if (callee.type === "Identifier") return BUILDER_NAMES.has(callee.name);
   return (
     callee.type === "MemberExpression" &&
     !callee.computed &&
     callee.property.type === "Identifier" &&
-    callee.property.name === "buildCanvasSnapshot"
+    BUILDER_NAMES.has(callee.property.name)
   );
 }
 
@@ -401,6 +404,12 @@ describe("canvasUpdate guard: accepted builder call shapes", () => {
       findCanvasUpdateViolations(
         wrap(`const snapshot = await canvasProjections.buildCanvasSnapshot(id); s.emitToRoom(id, "canvasUpdate", snapshot);`),
         "member",
+      ),
+    ).toEqual([]);
+    expect(
+      findCanvasUpdateViolations(
+        wrap(`const snapshot = await buildCommittedCanvasSnapshot(id, v); if (snapshot) s.emitToRoom(id, "canvasUpdate", snapshot);`),
+        "committed",
       ),
     ).toEqual([]);
   });

@@ -23,7 +23,7 @@ const Draft = require("../../models/Draft");
 const VersusDraft = require("../../models/VersusDraft");
 const LeagueSeries = require("../../models/LeagueSeries");
 const LeagueGame = require("../../models/LeagueGame");
-const canvasWriteGuards = require("../../services/canvasWriteGuards");
+const canvasVersion = require("../../services/canvasVersion");
 const canvasProjections = require("../../routes/canvasProjections");
 const { nextSeriesCardOrigin } = require("../../utils/seriesCardLayout");
 
@@ -267,8 +267,10 @@ beforeEach(() => {
     return [1];
   });
   vi.spyOn(CanvasDraft, "update");
-  vi.spyOn(canvasWriteGuards, "touchCanvasTimestamp").mockImplementation(async () => {
-    calls.push("touch");
+  // The canvas version is bumped as the write transaction's last statement.
+  vi.spyOn(canvasVersion, "bumpCanvasVersion").mockImplementation(async () => {
+    calls.push("bump");
+    return 7;
   });
   // The snapshot as clients get it: the group with linked teams (rosters
   // allowed, Q5 A) and the cards with their Drafts.
@@ -397,10 +399,11 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
     expect(db.group).toEqual(groupBefore);
     expect(db.cards.slice(0, 2).map((c) => c.positionX)).toEqual([380, 0]);
 
-    expect(calls.slice(calls.indexOf("commit"))).toEqual(["commit", "touch", "snapshot", "emit"]);
-    expect(canvasWriteGuards.touchCanvasTimestamp).toHaveBeenCalledWith(CANVAS);
+    expect(calls.slice(calls.indexOf("commit"))).toEqual(["commit", "snapshot", "emit"]);
+    expect(calls[calls.indexOf("commit") - 1]).toBe("bump");
+    expect(canvasVersion.bumpCanvasVersion).toHaveBeenCalledExactlyOnceWith(CANVAS, expect.anything());
     expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledTimes(1);
-    expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledWith(CANVAS);
+    expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledWith(CANVAS, 7);
     expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
     const [room, event, payload] = socketService.emitToRoom.mock.calls[0];
     expect([room, event]).toEqual([CANVAS, "canvasUpdate"]);
@@ -511,11 +514,11 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
     expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
   });
 
-  it("nothing changed: 200, no timestamp touch, no snapshot, no broadcast", async () => {
+  it("nothing changed: 200, no version bump, no snapshot, no broadcast", async () => {
     const res = await press();
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ added: 0, updated: 0, series: { status: "finished", complete: true } });
-    expect(canvasWriteGuards.touchCanvasTimestamp).not.toHaveBeenCalled();
+    expect(canvasVersion.bumpCanvasVersion).not.toHaveBeenCalled();
     expect(canvasProjections.buildCanvasSnapshot).not.toHaveBeenCalled();
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
@@ -534,7 +537,7 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
     expect(second.status).toBe(200);
     expect(second.body).toEqual({ added: 0, updated: 0, series: { status: "finished", complete: true } });
     expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
-    expect(canvasWriteGuards.touchCanvasTimestamp).toHaveBeenCalledTimes(1);
+    expect(canvasVersion.bumpCanvasVersion).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(db.drafts)).toBe(draftsAfter);
     expect(JSON.stringify(db.cards)).toBe(cardsAfter);
   });

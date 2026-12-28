@@ -201,12 +201,12 @@ describe("canvas snapshot privacy (S3 D8)", () => {
   });
 
   it("carries no participant, player key, Riot ID or esclub user id", async () => {
-    const payload = await buildCanvasSnapshot("c-1");
+    const payload = await buildCanvasSnapshot("c-1", 1);
     expect(leaks(payload)).toEqual([]);
   });
 
   it("still carries the linked rosters and the LeagueImport view", async () => {
-    const payload = await buildCanvasSnapshot("c-1");
+    const payload = await buildCanvasSnapshot("c-1", 1);
     const [group] = payload.groups;
     expect(group.Team1.TeamPlayers[0]).toMatchObject({
       gameName: "Player01",

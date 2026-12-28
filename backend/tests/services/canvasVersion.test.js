@@ -90,25 +90,81 @@ describe("services/canvasVersion (real SQL)", () => {
 });
 
 describe("buildCanvasSnapshot version", () => {
-  it("bumps BEFORE reading the content and labels the payload with it", async () => {
-    const canvasVersion = require("../../services/canvasVersion");
-    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion").mockResolvedValue(12);
+  function mockSnapshotReads() {
     vi.spyOn(Canvas, "findByPk").mockResolvedValue({
       toJSON: () => ({ id: "c-1", name: "C", version: 13 }),
     });
-    const drafts = vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([]);
-    for (const model of [CanvasConnection, CanvasGroup, CanvasAnnotation, CanvasPoolPlacement]) {
+    for (const model of [
+      CanvasDraft,
+      CanvasConnection,
+      CanvasGroup,
+      CanvasAnnotation,
+      CanvasPoolPlacement,
+    ]) {
       vi.spyOn(model, "findAll").mockResolvedValue([]);
     }
+  }
+
+  it("reads only, labelled with the version the caller bumped in its transaction", async () => {
+    const canvasVersion = require("../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion");
+    mockSnapshotReads();
     const { buildCanvasSnapshot } = require("../../routes/canvasProjections");
 
-    const snapshot = await buildCanvasSnapshot("c-1");
+    const snapshot = await buildCanvasSnapshot("c-1", 12);
 
-    expect(bump).toHaveBeenCalledWith("c-1");
-    expect(bump.mock.invocationCallOrder[0]).toBeLessThan(drafts.mock.invocationCallOrder[0]);
+    // It used to bump on its own, after the caller's commit: a failure in
+    // between left a committed change with no version advance.
+    expect(bump).not.toHaveBeenCalled();
     expect(snapshot.version).toBe(12);
     // The label, not a newer value the row may have reached meanwhile.
     expect(snapshot.canvas.version).toBe(12);
+  });
+
+  it("refuses to build without a version", async () => {
+    const { buildCanvasSnapshot } = require("../../routes/canvasProjections");
+    await expect(buildCanvasSnapshot("c-1")).rejects.toThrow(TypeError);
+  });
+
+  it("after commit, a failed read resolves to null instead of throwing", async () => {
+    const projections = require("../../routes/canvasProjections");
+    vi.spyOn(projections, "buildCanvasSnapshot").mockRejectedValue(new Error("db down"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(projections.buildCommittedCanvasSnapshot("c-1", 3)).resolves.toBeNull();
+    await expect(projections.buildCommittedCanvasSnapshot("c-1", null)).resolves.toBeNull();
+  });
+});
+
+describe("commitWithCanvasVersion (real)", () => {
+  it("bumps after the work and before the post-bump read, in one transaction", async () => {
+    const order = [];
+    const transaction = { id: "t" };
+    vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => fn(transaction));
+    vi.spyOn(Canvas.sequelize, "query").mockImplementation(async (_sql, options) => {
+      order.push(["bump", options.transaction]);
+      return [{ version: 5 }];
+    });
+    const { commitWithCanvasVersion } = freshCanvasVersion();
+
+    const out = await commitWithCanvasVersion(
+      "c-1",
+      async (t) => order.push(["work", t]) && "written",
+      async (t) => order.push(["read", t]) && "list",
+    );
+
+    expect(out).toEqual({ result: "written", version: 5, read: "list" });
+    expect(order).toEqual([
+      ["work", transaction],
+      ["bump", transaction],
+      ["read", transaction],
+    ]);
+  });
+
+  it("a failed bump rejects the whole transaction (the write rolls back)", async () => {
+    vi.spyOn(Canvas.sequelize, "transaction").mockImplementation(async (fn) => fn({}));
+    vi.spyOn(Canvas.sequelize, "query").mockRejectedValue(new Error("bump failed"));
+    const { commitWithCanvasVersion } = freshCanvasVersion();
+    await expect(commitWithCanvasVersion("c-1", async () => "w")).rejects.toThrow("bump failed");
   });
 });
 

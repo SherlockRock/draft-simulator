@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url);
 const auth = require("../../middleware/auth");
 const sequelize = require("../../config/database");
 const socketService = require("../../middleware/socketService");
+const canvasVersion = require("../../services/canvasVersion");
 const canvasProjections = require("../../routes/canvasProjections");
 const {
   Canvas,
@@ -239,6 +240,12 @@ describe("imported draft pick revisions", () => {
         save: vi.fn(),
       });
       const update = vi.fn().mockResolvedValue(undefined);
+      // Which canvases show the overwritten Draft (each gets a version bump).
+      vi.spyOn(CanvasDraft, "findAll").mockResolvedValue([
+        { canvas_id: "destination-canvas" },
+        { canvas_id: "elsewhere" },
+      ]);
+      const bump = vi.spyOn(canvasVersion, "bumpCanvasVersions");
       vi.spyOn(CanvasDraft, "findOne").mockResolvedValue({
         Draft: { id: "existing-draft", firstPick: "blue", blueSideTeam: 1, update },
         update: vi.fn().mockResolvedValue(undefined),
@@ -273,6 +280,17 @@ describe("imported draft pick revisions", () => {
         { transaction },
       );
       expect(transaction.commit).toHaveBeenCalled();
+      // Every canvas showing the overwritten Draft advances, inside the
+      // import's transaction and before its commit.
+      expect(bump).toHaveBeenCalledOnce();
+      expect([...new Set(bump.mock.calls[0][0])].sort()).toEqual([
+        "destination-canvas",
+        "elsewhere",
+      ]);
+      expect(bump.mock.calls[0][1]).toBe(transaction);
+      expect(bump.mock.invocationCallOrder[0]).toBeLessThan(
+        transaction.commit.mock.invocationCallOrder[0],
+      );
     },
   );
 });

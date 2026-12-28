@@ -18,6 +18,7 @@ const {
 const Draft = require("../../models/Draft.js");
 const VersusDraft = require("../../models/VersusDraft.js");
 const sequelize = require("../../config/database");
+const canvasVersion = require("../../services/canvasVersion");
 
 function loadRouter() {
   const routePath = require.resolve("../../routes/canvas");
@@ -215,6 +216,32 @@ describe("PUT /:canvasId/draft-positions", () => {
     );
   });
 
+  // The whole move is one version, bumped LAST in its own transaction: a
+  // snapshot read before this commit then carries an older version, and the
+  // client's gate cannot let it overwrite the move.
+  it("bumps the canvas version inside the move's transaction, after its writes", async () => {
+    vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
+    const t = mockTransaction();
+    const cards = mockCanvasDrafts(["d1", "d2"]);
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion").mockResolvedValue(41);
+
+    const res = await request(buildApp())
+      .put("/api/canvas/c1/draft-positions")
+      .send(BODY);
+
+    expect(res.status).toBe(200);
+    expect(res.body.version).toBe(41);
+    expect(bump).toHaveBeenCalledExactlyOnceWith("c1", t);
+    const bumpAt = bump.mock.invocationCallOrder[0];
+    expect(cards.get("d2").update.mock.invocationCallOrder[0]).toBeLessThan(bumpAt);
+    expect(bumpAt).toBeLessThan(t.commit.mock.invocationCallOrder[0]);
+    expect(socketService.emitToRoom).toHaveBeenCalledExactlyOnceWith(
+      "c1",
+      "draftPositionsUpdated",
+      expect.objectContaining({ version: 41, canvasId: "c1" })
+    );
+  });
+
   it("batches changed placements by locked id and preserves group tri-state", async () => {
     vi.spyOn(UserCanvas, "findOne").mockResolvedValue({ permissions: "edit" });
     const t = mockTransaction();
@@ -388,7 +415,7 @@ describe("PUT /:canvasId/draft-positions — pools[]", () => {
     vi.spyOn(CanvasPoolPlacement, "findAll").mockResolvedValue(pools);
   }
 
-  it("accepts a pools-only commit in one transaction and broadcasts poolMoved without a snapshot", async () => {
+  it("accepts a pools-only commit in one transaction and broadcasts one versioned commit without a snapshot", async () => {
     const t = mockTransaction();
     const row = { id: pool.id, update: vi.fn().mockResolvedValue(undefined) };
     mockPools([row]);
@@ -403,9 +430,17 @@ describe("PUT /:canvasId/draft-positions — pools[]", () => {
     );
     expect(t.commit).toHaveBeenCalledOnce();
     expect(t.rollback).not.toHaveBeenCalled();
-    expect(socketService.emitToRoom).toHaveBeenCalledExactlyOnceWith("c1", "poolMoved", {
-      placementId: pool.id, positionX: pool.positionX, positionY: pool.positionY,
-    });
+    expect(socketService.emitToRoom).toHaveBeenCalledExactlyOnceWith(
+      "c1",
+      "draftPositionsUpdated",
+      expect.objectContaining({
+        version: expect.any(Number),
+        canvasId: "c1",
+        groups: [],
+        positions: [],
+        pools: [{ placementId: pool.id, positionX: pool.positionX, positionY: pool.positionY }],
+      }),
+    );
     expect(t.commit.mock.invocationCallOrder[0]).toBeLessThan(socketService.emitToRoom.mock.invocationCallOrder[0]);
   });
 
@@ -421,12 +456,19 @@ describe("PUT /:canvasId/draft-positions — pools[]", () => {
     expect(row.update).toHaveBeenCalledWith(expect.anything(), { transaction: t });
     expect(CanvasPoolPlacement.findAll.mock.invocationCallOrder[0]).toBeLessThan(card.update.mock.invocationCallOrder[0]);
     expect(socketService.emitToRoom.mock.calls).toEqual([
-      ["c1", "draftPositionsUpdated", { positions: [BODY.positions[0]], annotations: [], group: null }],
-      ["c1", "poolMoved", { placementId: pool.id, positionX: pool.positionX, positionY: pool.positionY }],
+      ["c1", "draftPositionsUpdated", {
+        version: expect.any(Number),
+        canvasId: "c1",
+        groups: [],
+        positions: [BODY.positions[0]],
+        annotations: [],
+        pools: [{ placementId: pool.id, positionX: pool.positionX, positionY: pool.positionY }],
+        group: null,
+      }],
     ]);
   });
 
-  it("preserves group, card and annotation events and emits one poolMoved per committed pool", async () => {
+  it("emits ONE versioned event carrying the group, card, note and pool parts", async () => {
     const t = mockTransaction();
     const pools = [pool, { id: "pl-2", positionX: 30, positionY: -40 }];
     mockPools(pools.map((p) => ({ id: p.id, update: vi.fn().mockResolvedValue(undefined) })));
@@ -442,12 +484,20 @@ describe("PUT /:canvasId/draft-positions — pools[]", () => {
       groups: [{ id: "g1", positionX: 10, positionY: 20 }],
     });
     expect(res.status).toBe(200);
+    // One packet, one version: several packets under one version would be
+    // dropped by the client's gate after the first.
     expect(socketService.emitToRoom.mock.calls).toEqual([
-      ["c1", "groupMoved", { groupId: "g1", positionX: 10, positionY: 20 }],
-      ["c1", "draftPositionsUpdated", { positions, annotations: [annotation], group: null }],
-      ...pools.map((p) => ["c1", "poolMoved", {
-        placementId: p.id, positionX: p.positionX, positionY: p.positionY,
-      }]),
+      ["c1", "draftPositionsUpdated", {
+        version: expect.any(Number),
+        canvasId: "c1",
+        groups: [{ groupId: "g1", positionX: 10, positionY: 20 }],
+        positions,
+        annotations: [annotation],
+        pools: pools.map((p) => ({
+          placementId: p.id, positionX: p.positionX, positionY: p.positionY,
+        })),
+        group: null,
+      }],
     ]);
     expect(t.commit.mock.invocationCallOrder[0]).toBeLessThan(socketService.emitToRoom.mock.invocationCallOrder[0]);
   });
@@ -557,15 +607,18 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
     );
   });
 
-  it("suppresses draftPositionsUpdated on a groups-only commit", async () => {
+  it("a groups-only commit is still one versioned draftPositionsUpdated (no groupMoved)", async () => {
     mockTransaction();
     mockCanvasGroups([groupRow("g1")]);
 
     await putGroups({ groups: [{ id: "g1", positionX: 5, positionY: 5 }] });
 
-    const events = socketService.emitToRoom.mock.calls.map((c) => c[1]);
-    expect(events).toContain("groupMoved");
-    expect(events).not.toContain("draftPositionsUpdated");
+    const calls = socketService.emitToRoom.mock.calls;
+    expect(calls.map((c) => c[1])).toEqual(["draftPositionsUpdated"]);
+    expect(calls[0][2]).toMatchObject({
+      groups: [{ groupId: "g1", positionX: 5, positionY: 5 }],
+      positions: [],
+    });
   });
 
   it("locks the canvas's groups in id order before writing", async () => {
@@ -681,7 +734,7 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
     );
   });
 
-  it("emits groupMoved for the container and every descendant it wrote", async () => {
+  it("carries a group entry for the container and every descendant it wrote", async () => {
     mockTransaction();
     mockCanvasGroups([
       groupRow("g-root", { x: 0, y: 0 }),
@@ -692,16 +745,13 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
       groups: [{ id: "g-root", positionX: 40, positionY: 0 }],
     });
 
-    expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "groupMoved", {
-      groupId: "g-root",
-      positionX: 40,
-      positionY: 0,
-    });
-    expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "groupMoved", {
-      groupId: "g-child",
-      positionX: 50,
-      positionY: 10,
-    });
+    const [event] = socketService.emitToRoom.mock.calls.map((c) => c[2]);
+    expect(event.groups).toEqual(
+      expect.arrayContaining([
+        { groupId: "g-root", positionX: 40, positionY: 0 },
+        { groupId: "g-child", positionX: 50, positionY: 10 },
+      ]),
+    );
   });
 
   // Cards render at container + relative offset, so a client applying the Card
@@ -710,7 +760,7 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
   // written row. A receiver that fanned out on these would move an explicitly
   // listed child twice — and for a multi-entry payload the child's event is
   // emitted before its parent's, so nothing would correct it (plan A3).
-  it("never marks a commit groupMoved as a subtree move", async () => {
+  it("never marks a committed group entry as a subtree move", async () => {
     mockTransaction();
     mockCanvasGroups([
       groupRow("g-root", { x: 0, y: 0 }),
@@ -719,13 +769,12 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
 
     await putGroups({ groups: [{ id: "g-root", positionX: 40, positionY: 0 }] });
 
-    for (const call of socketService.emitToRoom.mock.calls) {
-      if (call[1] !== "groupMoved") continue;
-      expect(call[2]).not.toHaveProperty("subtree");
-    }
+    const [event] = socketService.emitToRoom.mock.calls.map((c) => c[2]);
+    expect(event.groups.length).toBe(2);
+    for (const entry of event.groups) expect(entry).not.toHaveProperty("subtree");
   });
 
-  it("emits every groupMoved before draftPositionsUpdated", async () => {
+  it("emits no separate groupMoved for a mixed commit: one event, groups listed first", async () => {
     mockTransaction();
     mockCanvasGroups([groupRow("g1", { x: 0, y: 0 })]);
     mockCanvasDrafts(["d1", "d2"]);
@@ -735,9 +784,10 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
       groups: [{ id: "g1", positionX: 10, positionY: 10 }],
     });
 
-    const events = socketService.emitToRoom.mock.calls.map((c) => c[1]);
-    expect(events.indexOf("groupMoved")).toBeLessThan(
-      events.indexOf("draftPositionsUpdated")
+    const calls = socketService.emitToRoom.mock.calls;
+    expect(calls.map((c) => c[1])).toEqual(["draftPositionsUpdated"]);
+    expect(Object.keys(calls[0][2]).indexOf("groups")).toBeLessThan(
+      Object.keys(calls[0][2]).indexOf("positions")
     );
   });
 
@@ -914,7 +964,7 @@ describe("PUT /:canvasId/draft-positions — groups[]", () => {
         { positionX: 10, positionY: 10, parent_group_id: null },
         expect.anything()
       );
-      expect(socketService.emitToRoom).toHaveBeenCalledWith("c1", "groupMoved", {
+      expect(socketService.emitToRoom.mock.calls[0][2].groups).toContainEqual({
         groupId: "g-child",
         positionX: 10,
         positionY: 10,
@@ -1149,7 +1199,7 @@ describe("POST /:canvasId/draft/:draftId/copy grid placement", () => {
         positionY: 64,
         group_id: "g1",
       })
-    );
+    , expect.anything());
   });
 
   it("copy without a body falls back to offset placement", async () => {
@@ -1166,7 +1216,7 @@ describe("POST /:canvasId/draft/:draftId/copy grid placement", () => {
         positionY: 250,
         group_id: null,
       })
-    );
+    , expect.anything());
   });
 
   // d67ab28: a copy stays in its source's group. Copying a card out of a group
@@ -1185,7 +1235,7 @@ describe("POST /:canvasId/draft/:draftId/copy grid placement", () => {
     expect(res.status).toBe(201);
     expect(createCanvasDraft).toHaveBeenCalledWith(
       expect.objectContaining({ group_id: "g9" })
-    );
+    , expect.anything());
   });
 
   // The escape hatch from that inheritance: an explicit null means "loose",
@@ -1204,7 +1254,7 @@ describe("POST /:canvasId/draft/:draftId/copy grid placement", () => {
     expect(res.status).toBe(201);
     expect(createCanvasDraft).toHaveBeenCalledWith(
       expect.objectContaining({ group_id: null })
-    );
+    , expect.anything());
   });
 
   // Same container-reference rule as the batch endpoint: a Card may only be
