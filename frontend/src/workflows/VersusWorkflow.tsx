@@ -261,6 +261,11 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
             );
             if (!data) return;
             setVersusContext((prev) => {
+                // A late update from a series we just left is not about us.
+                const current = prev.versusDraft?.id ?? params.id;
+                if (data.versusDraftId && current && data.versusDraftId !== current) {
+                    return prev;
+                }
                 // Our captain seat went to another socket (a reclaim from a
                 // duplicated tab): stop offering captain controls here.
                 const mine = prev.myParticipant;

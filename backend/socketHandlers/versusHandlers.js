@@ -189,6 +189,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
               versusDraft.id,
             );
             io.to(`versus:${versusDraft.id}`).emit("versusParticipantsUpdate", {
+              versusDraftId: versusDraft.id,
               participants: updatedParticipants,
             });
           } else {
@@ -227,6 +228,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           versusDraft.id,
         );
         io.to(`versus:${versusDraft.id}`).emit("versusParticipantsUpdate", {
+          versusDraftId: versusDraft.id,
           participants: updatedParticipants,
         });
       }
@@ -345,6 +347,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       const updatedParticipants =
         versusSessionManager.getParticipants(versusDraftId);
       io.to(`versus:${versusDraftId}`).emit("versusParticipantsUpdate", {
+        versusDraftId: versusDraftId,
         participants: updatedParticipants,
       });
 
@@ -386,6 +389,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         const updatedParticipants =
           versusSessionManager.getParticipants(versusDraftId);
         io.to(`versus:${versusDraftId}`).emit("versusParticipantsUpdate", {
+          versusDraftId: versusDraftId,
           participants: updatedParticipants,
         });
 
@@ -424,6 +428,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         const updatedParticipants =
           versusSessionManager.getParticipants(versusDraftId);
         io.to(`versus:${versusDraftId}`).emit("versusParticipantsUpdate", {
+          versusDraftId: versusDraftId,
           participants: updatedParticipants,
         });
 
@@ -459,6 +464,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           const updatedParticipants =
             versusSessionManager.getParticipants(versusDraftId);
           io.to(`versus:${versusDraftId}`).emit("versusParticipantsUpdate", {
+            versusDraftId: versusDraftId,
             participants: updatedParticipants,
           });
 
@@ -580,6 +586,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       // Broadcast updated participants to everyone
       io.to(`versus:${versusDraftId}`).emit("versusParticipantsUpdate", {
+        versusDraftId: versusDraftId,
         participants,
       });
     } catch (error) {

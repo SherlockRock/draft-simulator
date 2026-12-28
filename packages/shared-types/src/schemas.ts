@@ -1216,6 +1216,9 @@ export const ShareCanvasVerifySchema = z.object({
 // =============================================================================
 
 export const VersusParticipantsUpdateSchema = z.object({
+  // Which series the list is for: a socket can still get a late update from
+  // a series it just left.
+  versusDraftId: z.string().optional(),
   participants: z.array(VersusParticipantSchema),
 });
 
