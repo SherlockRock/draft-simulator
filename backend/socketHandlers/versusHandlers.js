@@ -6,6 +6,8 @@ const {
   initializeState,
   getState,
   removeState,
+  withDraftWriteLock,
+  PICK_COUNT,
 } = require("../services/versusStateManager");
 const {
   getEffectivePickOrder,
@@ -622,7 +624,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       // Initialize or get draft state
       const draft = await Draft.findByPk(draftId);
       if (draft) {
-        const state = initializeState(draftId, draft.picks, draft.firstPick);
+        const state = initializeState(draftId, draft);
 
         // Send current state to joining client
         socket.emit("draftStateSync", {
@@ -684,12 +686,13 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         return socket.emit("error", { message: "Draft not found" });
       }
 
-      // Don't allow changes after draft has started
+      // Don't allow changes once a pick of an unfinished draft has locked:
+      // the order decides which slot each locked pick sits in. A draft
+      // rebuilt after a restart has no timer yet but keeps its locked picks.
       const state = getState(draftId);
       if (
-        state &&
-        state.timerStartedAt !== null &&
-        state.currentPickIndex > 0
+        !draft.completed &&
+        ((state?.currentPickIndex ?? 0) > 0 || draft.lockedPickCount > 0)
       ) {
         return socket.emit("error", {
           message: "Cannot change settings after draft has started",
@@ -745,8 +748,10 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       {
         const { team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
-        // Already running: a repeat ready must not restart the draft.
+        // Already running: a repeat ready must not restart the draft. Nor
+        // may readying a completed one.
         if (state.timerStartedAt !== null) return;
+        if (state.currentPickIndex >= PICK_COUNT) return;
         state.readyStatus[team] = true;
         // Broadcast ready update
         io.to(`draft:${draftId}`).emit("readyUpdate", {
@@ -755,10 +760,11 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           redReady: state.readyStatus.red,
         });
 
-        // If both ready, start draft
+        // If both ready, start draft. currentPickIndex stays where the
+        // locked picks left it: 0 for a new draft, the next pick for one
+        // rebuilt after a restart or a freed pause.
         if (state.readyStatus.blue && state.readyStatus.red) {
           state.timerStartedAt = Date.now();
-          state.currentPickIndex = 0;
 
           io.to(`draft:${draftId}`).emit("draftStarted", {
             draftId,
@@ -919,30 +925,47 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         }
       }
 
-      // The series lookup yielded: if the pick was locked (or the draft
-      // paused) meanwhile, this selection is for a slot that is now closed.
-      if (state.currentPickIndex !== pickIndex || state.isPaused) {
-        return callback?.({ success: false, message: "Pick already locked" });
-      }
+      // Write under the draft's pick-write lock, so this save cannot land
+      // in a slot a lock has read (or closed) meanwhile. Re-check there: the
+      // lookups above yielded, and a lock may have run while we queued.
+      const stillOpen = () =>
+        getState(draftId) === state &&
+        state.currentPickIndex === pickIndex &&
+        !state.isPaused;
+      const result = await withDraftWriteLock(draftId, async () => {
+        if (!stillOpen()) {
+          return { success: false, message: "Pick already locked" };
+        }
+        const fresh = await Draft.findByPk(draftId);
+        if (!fresh) return { success: false, message: "Draft not found" };
+        if (!stillOpen()) {
+          return { success: false, message: "Pick already locked" };
+        }
+        if (fresh.picks.some((p, idx) => idx !== picksIndex && p === champion)) {
+          return { success: false, message: "Champion already picked/banned" };
+        }
 
-      // Save the pending pick (do NOT advance currentPickIndex)
-      const updatedPicks = [...draft.picks];
-      updatedPicks[picksIndex] = champion;
+        // Save the pending pick (do NOT advance currentPickIndex)
+        const updatedPicks = [...fresh.picks];
+        updatedPicks[picksIndex] = champion;
 
-      draft.picks = updatedPicks;
-      Object.assign(draft, versusEditStamp(socket));
-      await draft.save();
+        fresh.picks = updatedPicks;
+        Object.assign(fresh, versusEditStamp(socket));
+        await fresh.save();
 
-      // Broadcast update (currentPickIndex stays the same)
-      io.to(`draft:${draftId}`).emit("draftUpdate", {
-        draftId,
-        picks: updatedPicks,
-        currentPickIndex: state.currentPickIndex,
-        timerStartedAt: state.timerStartedAt,
-        isPaused: state.isPaused,
-        completed: draft.completed,
-        completedAt: draft.completedAt,
+        // Broadcast update (currentPickIndex stays the same)
+        io.to(`draft:${draftId}`).emit("draftUpdate", {
+          draftId,
+          picks: updatedPicks,
+          currentPickIndex: state.currentPickIndex,
+          timerStartedAt: state.timerStartedAt,
+          isPaused: state.isPaused,
+          completed: fresh.completed,
+          completedAt: fresh.completedAt,
+        });
+        return { success: true };
       });
+      if (!result.success) return callback?.(result);
 
       callback?.({ success: true });
     } catch (error) {
@@ -1545,6 +1568,18 @@ async function processPickLock(io, draftId, team, expectedIndex) {
     state.timerStartedAt !== null;
   if (!stillLockable()) return;
 
+  // Under the draft's pick-write lock: a pending save still in flight lands
+  // before this reads the draft, and one queued behind sees the advance.
+  await withDraftWriteLock(draftId, () =>
+    lockPick(io, draftId, state, stillLockable),
+  );
+}
+
+async function lockPick(io, draftId, state, stillLockable) {
+  // Queued behind another write: it may have been this same lock, or the
+  // state may have been freed and rebuilt meanwhile.
+  if (getState(draftId) !== state || !stillLockable()) return;
+
   const draft = await Draft.findByPk(draftId);
   if (!draft) {
     // Deleted (series removed): drop the state so the timer stops asking.
@@ -1563,16 +1598,20 @@ async function processPickLock(io, draftId, team, expectedIndex) {
   // The lookup above yielded: someone may have advanced or paused meanwhile.
   if (!stillLockable()) return;
 
-  // Advance to next pick
+  // Advance to next pick, and record the lock: restart recovery rebuilds the
+  // current pick from lockedPickCount, never from the picks array.
   state.currentPickIndex++;
   state.timerStartedAt = Date.now();
+  draft.lockedPickCount = state.currentPickIndex;
 
-  if (state.currentPickIndex >= 20) {
+  if (state.currentPickIndex >= PICK_COUNT) {
     draft.completed = true;
     draft.completedAt = new Date();
     state.timerStartedAt = null;
-    await draft.save();
+  }
+  await draft.save();
 
+  if (draft.completed) {
     // Also broadcast to versus room so series overview updates
     if (draft.versus_draft_id) {
       // Update parent VersusDraft so it appears in recent activity

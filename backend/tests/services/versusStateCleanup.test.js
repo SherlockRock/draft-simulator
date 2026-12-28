@@ -20,7 +20,7 @@ const roomSize = (draftId) => occupancy.get(draftId) ?? 0;
 
 function newDraft() {
   const id = randomUUID();
-  vsm.initializeState(id, [], "blue");
+  vsm.initializeState(id, { firstPick: "blue" });
   return id;
 }
 
@@ -78,23 +78,48 @@ describe("sweepIdleStates", () => {
     expect(vsm.getState(id)).toBeNull();
   });
 
+  it("never frees a draft whose pick timer is running, even with an empty room", () => {
+    const id = newDraft();
+    vsm.getState(id).timerStartedAt = 1;
+    vsm.sweepIdleStates(roomSize, 0);
+    vsm.sweepIdleStates(roomSize, 1000 * vsm.STALLED_STATE_GRACE_MS);
+    expect(vsm.getState(id)).toMatchObject({ timerStartedAt: 1 });
+  });
+
   it.each([
-    ["timer running", { timerStartedAt: 1 }],
     [
       "paused mid-draft",
       { timerStartedAt: 1, isPaused: true, pausedTimeRemaining: 12000 },
     ],
-    ["resume countdown", { isCountingDown: true, countdownStartedAt: 1 }],
+    [
+      "resume countdown",
+      { timerStartedAt: 1, isPaused: true, isCountingDown: true, countdownStartedAt: 1 },
+    ],
   ])(
-    "never frees a started draft (%s) even with an empty room",
+    "frees a stalled draft (%s) only after the long empty-room grace",
     (_label, fields) => {
       const id = newDraft();
       Object.assign(vsm.getState(id), fields);
       vsm.sweepIdleStates(roomSize, 0);
-      vsm.sweepIdleStates(roomSize, 1000 * GRACE);
+      vsm.sweepIdleStates(roomSize, 10 * GRACE);
+      vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS - 1);
       expect(vsm.getState(id)).toMatchObject(fields);
+      vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS);
+      expect(vsm.getState(id)).toBeNull();
     },
   );
+
+  it("a rejoin inside the long grace keeps a paused draft", () => {
+    const id = newDraft();
+    Object.assign(vsm.getState(id), { timerStartedAt: 1, isPaused: true });
+    vsm.sweepIdleStates(roomSize, 0);
+    occupancy.set(id, 1);
+    vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS);
+    occupancy.set(id, 0);
+    vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS + 1);
+    vsm.sweepIdleStates(roomSize, 2 * vsm.STALLED_STATE_GRACE_MS);
+    expect(vsm.getState(id)?.isPaused).toBe(true);
+  });
 
   it("frees a completed draft once its room empties", () => {
     const id = newDraft();
@@ -122,16 +147,25 @@ describe("sweepIdleStates", () => {
     expect(vsm.getState(id)).toBeNull();
   });
 
-  it("a rejoin after the state was freed starts from the saved picks", () => {
+  it("a rejoin after the state was freed starts from the locked picks, not the saved ones", () => {
     const id = newDraft();
     vsm.sweepIdleStates(roomSize, 0);
     vsm.sweepIdleStates(roomSize, GRACE);
-    const picks = Array(20).fill("");
-    picks[0] = "Ahri";
-    picks[5] = "Zed";
-    const state = vsm.initializeState(id, picks, "blue");
-    expect(state.currentPickIndex).toBeGreaterThan(0);
+    const state = vsm.initializeState(id, {
+      lockedPickCount: 5,
+      completed: false,
+      firstPick: "blue",
+    });
+    expect(state.currentPickIndex).toBe(5);
     expect(state.timerStartedAt).toBeNull();
+  });
+
+  it("a completed draft rebuilds at the end whatever lockedPickCount says", () => {
+    const state = vsm.initializeState(randomUUID(), {
+      lockedPickCount: 0,
+      completed: true,
+    });
+    expect(state.currentPickIndex).toBe(vsm.PICK_COUNT);
   });
 });
 
@@ -224,5 +258,28 @@ describe("DELETE /api/versus-drafts/:id", () => {
     expect(vsm.getState(game1)).toBeNull();
     expect(vsm.getState(game2)).toBeNull();
     expect(vsm.getState(other)).not.toBeNull();
+  });
+});
+
+describe("withDraftWriteLock", () => {
+  it("runs one draft's writes in order, and a failed write does not stall the next", async () => {
+    const order = [];
+    let release;
+    const first = vsm.withDraftWriteLock("d1", async () => {
+      await new Promise((r) => (release = r));
+      order.push("first");
+      throw new Error("save failed");
+    });
+    const second = vsm.withDraftWriteLock("d1", async () => {
+      order.push("second");
+      return 2;
+    });
+    const other = vsm.withDraftWriteLock("d2", async () => order.push("other"));
+    await other;
+    expect(order).toEqual(["other"]);
+    release();
+    await expect(first).rejects.toThrow("save failed");
+    await expect(second).resolves.toBe(2);
+    expect(order).toEqual(["other", "first", "second"]);
   });
 });

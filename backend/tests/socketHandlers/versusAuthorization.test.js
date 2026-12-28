@@ -112,7 +112,7 @@ beforeEach(() => {
     await holds.series.shift()?.promise;
     return id === SERIES ? series : null;
   });
-  vsm.initializeState(draft.id, draft.picks, "blue");
+  vsm.initializeState(draft.id, draft);
   team1 = connect(fakeSocket("s-team1"), "team1_captain");
   team2 = connect(fakeSocket("s-team2"), "team2_captain");
   spectator = connect(fakeSocket("s-spec"), "spectator");
