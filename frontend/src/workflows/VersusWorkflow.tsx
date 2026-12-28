@@ -432,18 +432,19 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
                 socketWithListeners = undefined;
             }
 
-            // Clean up all listeners from this specific socket instance
+            // Remove only this workflow's handlers: VersusDraftView listens on
+            // the same socket for some of these events (versusWinnerUpdate).
             // Note: versusRoleSelectResponse is managed by a separate effect
-            sock.off("versusJoinResponse");
-            sock.off("versusParticipantsUpdate");
-            sock.off("versusDraftUpdate");
-            sock.off("versusSeriesUpdate");
-            sock.off("versusError");
-            sock.off("newVersusMessage");
-            sock.off("versusUserCountUpdate");
-            sock.off("versusWinnerUpdate");
-            sock.off("versusDraftStatusUpdate");
-            sock.off("versusSyncResponse");
+            sock.off("versusJoinResponse", handleJoinResponse);
+            sock.off("versusParticipantsUpdate", handleParticipantUpdate);
+            sock.off("versusDraftUpdate", handleVersusDraftUpdate);
+            sock.off("versusSeriesUpdate", handleVersusDraftUpdate);
+            sock.off("versusError", handleVersusError);
+            sock.off("newVersusMessage", handleNewVersusMessage);
+            sock.off("versusUserCountUpdate", handleVersusUserCountUpdate);
+            sock.off("versusWinnerUpdate", handleWinnerUpdate);
+            sock.off("versusDraftStatusUpdate", handleDraftStatusUpdate);
+            sock.off("versusSyncResponse", handleSyncResponse);
         });
 
         return currentRun;
@@ -527,7 +528,7 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
         };
         sock.on("versusRoleSelectResponse", handleRoleSelectResponse);
         onCleanup(() => {
-            sock.off("versusRoleSelectResponse");
+            sock.off("versusRoleSelectResponse", handleRoleSelectResponse);
         });
     });
 
