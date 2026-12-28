@@ -686,20 +686,50 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         });
       }
 
-      const draft = await Draft.findByPk(draftId);
-      // A captain or owner of one series must not edit another series' games.
-      if (!draft || draft.versus_draft_id !== versusDraftId) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
+      // Validate and write under the draft's pick-write lock: a lock in
+      // flight finishes first, so a change cannot reorder picks that locked
+      // meanwhile. Live state and clients see the change only once it is
+      // stored.
+      const result = await withDraftWriteLock(draftId, async () => {
+        const draft = await Draft.findByPk(draftId);
+        // A captain or owner of one series must not edit another series' games.
+        if (!draft || draft.versus_draft_id !== versusDraftId) {
+          return { error: "Draft not found" };
+        }
 
-      // Don't allow changes once a pick of an unfinished draft has locked:
-      // the order decides which slot each locked pick sits in. A draft
-      // rebuilt after a restart has no timer yet but keeps its locked picks.
-      const state = getState(draftId);
-      if (
-        !draft.completed &&
-        ((state?.currentPickIndex ?? 0) > 0 || draft.lockedPickCount > 0)
-      ) {
+        // Don't allow changes once the draft has started and is unfinished:
+        // the order decides which slot each pick sits in. A draft rebuilt
+        // after a restart has no timer yet but keeps its locked picks.
+        const state = getState(draftId);
+        if (
+          !draft.completed &&
+          ((state?.currentPickIndex ?? 0) > 0 ||
+            (state?.timerStartedAt ?? null) !== null ||
+            draft.lockedPickCount > 0)
+        ) {
+          return { started: draft };
+        }
+
+        if (firstPick !== undefined && ["blue", "red"].includes(firstPick)) {
+          draft.firstPick = firstPick;
+        }
+        if (blueSideTeam !== undefined && [1, 2].includes(blueSideTeam)) {
+          draft.blueSideTeam = blueSideTeam;
+        }
+
+        Object.assign(draft, versusEditStamp(socket));
+        await draft.save();
+        if (state && getState(draftId) === state) {
+          state.firstPick = draft.firstPick;
+        }
+        return { saved: draft };
+      });
+
+      if (result.error) {
+        return socket.emit("error", { message: result.error });
+      }
+      if (result.started) {
+        const draft = result.started;
         // The client applied the change optimistically: give it the stored
         // settings back, for the draft view and the series overview.
         socket.emit("gameSettingsUpdate", {
@@ -720,20 +750,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           message: "Cannot change settings after draft has started",
         });
       }
-
-      // Update fields
-      if (firstPick !== undefined && ["blue", "red"].includes(firstPick)) {
-        draft.firstPick = firstPick;
-        if (state) {
-          state.firstPick = firstPick;
-        }
-      }
-      if (blueSideTeam !== undefined && [1, 2].includes(blueSideTeam)) {
-        draft.blueSideTeam = blueSideTeam;
-      }
-
-      Object.assign(draft, versusEditStamp(socket));
-      await draft.save();
+      const draft = result.saved;
 
       // Broadcast to draft room
       io.to(`draft:${draftId}`).emit("gameSettingsUpdate", {
@@ -1023,43 +1040,16 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         return socket.emit("error", { message: "The draft is complete" });
       }
 
-      // Scrim mode: immediate pause/resume
+      // Scrim mode: immediate pause/resume, decided under the write lock
       if (!versusDraft.competitive) {
-        const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
-
-        if (!state.isPaused) {
-          // Pausing: calculate and store remaining time
-          if (state.timerStartedAt) {
-            const elapsed = Date.now() - state.timerStartedAt;
-            state.pausedTimeRemaining = Math.max(
-              0,
-              PICK_TIMER_DURATION - elapsed,
-            );
-          }
-          state.isPaused = true;
-        } else {
-          // Resuming: restore timer with remaining time
-          if (state.pausedTimeRemaining !== null) {
-            // Set timerStartedAt such that elapsed time = (30000 - pausedTimeRemaining)
-            state.timerStartedAt =
-              Date.now() - (PICK_TIMER_DURATION - state.pausedTimeRemaining);
-          } else {
-            // Fallback: start fresh
-            state.timerStartedAt = Date.now();
-          }
-          state.isPaused = false;
-          state.pausedTimeRemaining = null;
-        }
-
-        io.to(`draft:${draftId}`).emit("draftUpdate", {
-          draftId,
-          picks: draft.picks,
-          currentPickIndex: state.currentPickIndex,
-          timerStartedAt: state.timerStartedAt,
-          isPaused: state.isPaused,
-          completed: draft.completed,
-          completedAt: draft.completedAt,
+        const result = await runTimerTransition(draftId, state, () => {
+          if (!state.isPaused) pauseTimer(state);
+          else resumeTimer(state);
         });
+        if (result.error) {
+          return socket.emit("error", { message: result.error });
+        }
+        broadcastTimerState(io, draftId, result.draft, state);
       } else {
         // Competitive mode: request approval for both pause and resume
 
@@ -1106,35 +1096,30 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       // Only a pending request from the other side can be approved: with
       // none pending, null !== team let either captain pause on their own.
-      if (!state.pauseRequestedBy || state.isPaused) {
-        return socket.emit("error", { message: "No pause request is pending" });
-      }
-      if (state.pauseRequestedBy === team) {
-        return socket.emit("error", {
-          message: "Cannot approve your own pause request",
-        });
-      }
-
-      const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
-
-      // Calculate and store remaining time
-      if (state.timerStartedAt) {
-        const elapsed = Date.now() - state.timerStartedAt;
-        state.pausedTimeRemaining = Math.max(0, PICK_TIMER_DURATION - elapsed);
+      // Checked again under the write lock, where the pause is timed.
+      const pauseError = () => {
+        if (!state.pauseRequestedBy || state.isPaused) {
+          return "No pause request is pending";
+        }
+        if (state.pauseRequestedBy === team) {
+          return "Cannot approve your own pause request";
+        }
+        return null;
+      };
+      if (pauseError()) {
+        return socket.emit("error", { message: pauseError() });
       }
 
-      state.isPaused = true;
-      state.pauseRequestedBy = null;
-
-      io.to(`draft:${draftId}`).emit("draftUpdate", {
-        draftId,
-        picks: draft.picks,
-        currentPickIndex: state.currentPickIndex,
-        timerStartedAt: state.timerStartedAt,
-        isPaused: state.isPaused,
-        completed: draft.completed,
-        completedAt: draft.completedAt,
+      const result = await runTimerTransition(draftId, state, () => {
+        const error = pauseError();
+        if (error) return error;
+        pauseTimer(state);
+        state.pauseRequestedBy = null;
       });
+      if (result.error) {
+        return socket.emit("error", { message: result.error });
+      }
+      broadcastTimerState(io, draftId, result.draft, state);
     } catch (error) {
       console.error("Error approving pause:", error);
       socket.emit("error", { message: "Failed to approve pause" });
@@ -1160,21 +1145,31 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       // Only a pending request from the other side, while paused. Without
       // this check a captain could rerun the countdown at will and, with no
-      // paused time stored, restart their own pick timer each time.
-      if (!state.resumeRequestedBy || !state.isPaused || state.isCountingDown) {
-        return socket.emit("error", { message: "No resume request is pending" });
+      // paused time stored, restart their own pick timer each time. Checked
+      // again under the write lock.
+      const resumeError = () => {
+        if (!state.resumeRequestedBy || !state.isPaused || state.isCountingDown) {
+          return "No resume request is pending";
+        }
+        if (state.resumeRequestedBy === team) {
+          return "Cannot approve your own resume request";
+        }
+        return null;
+      };
+      if (resumeError()) {
+        return socket.emit("error", { message: resumeError() });
       }
-      if (state.resumeRequestedBy === team) {
-        return socket.emit("error", {
-          message: "Cannot approve your own resume request",
-        });
-      }
-      const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
 
-      // Clear resume request
-      state.resumeRequestedBy = null;
-      state.isCountingDown = true;
-      state.countdownStartedAt = Date.now();
+      const result = await runTimerTransition(draftId, state, () => {
+        const error = resumeError();
+        if (error) return error;
+        state.resumeRequestedBy = null;
+        state.isCountingDown = true;
+        state.countdownStartedAt = Date.now();
+      });
+      if (result.error) {
+        return socket.emit("error", { message: result.error });
+      }
 
       // Start 3-second countdown
       io.to(`draft:${draftId}`).emit("resumeCountdownStarted", {
@@ -1182,33 +1177,28 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         countdownStartedAt: state.countdownStartedAt,
       });
 
-      // Resume after 3 seconds
+      // Resume after 3 seconds, under the write lock, and only if this
+      // countdown still stands: the same state (not freed and rebuilt),
+      // still counting down from this approval, at the same pick, and the
+      // draft not over.
+      const countdownStartedAt = state.countdownStartedAt;
+      const pickIndex = state.currentPickIndex;
+      const stillCounting = () =>
+        getState(draftId) === state &&
+        state.isCountingDown &&
+        state.countdownStartedAt === countdownStartedAt &&
+        state.currentPickIndex === pickIndex;
       setTimeout(() => {
-        const currentState = getState(draftId);
-        if (!currentState || !currentState.isCountingDown) return;
-
-        // Restore timer with remaining time
-        if (currentState.pausedTimeRemaining !== null) {
-          currentState.timerStartedAt =
-            Date.now() -
-            (PICK_TIMER_DURATION - currentState.pausedTimeRemaining);
-        } else {
-          currentState.timerStartedAt = Date.now();
-        }
-
-        currentState.isPaused = false;
-        currentState.pausedTimeRemaining = null;
-        currentState.isCountingDown = false;
-        currentState.countdownStartedAt = null;
-
-        io.to(`draft:${draftId}`).emit("draftUpdate", {
-          draftId,
-          picks: draft.picks,
-          currentPickIndex: currentState.currentPickIndex,
-          timerStartedAt: currentState.timerStartedAt,
-          isPaused: currentState.isPaused,
-          completed: draft.completed,
-          completedAt: draft.completedAt,
+        withDraftWriteLock(draftId, async () => {
+          if (!stillCounting()) return;
+          const draft = await Draft.findByPk(draftId);
+          if (!draft || !stillCounting() || isDraftOver(draft, state)) return;
+          resumeTimer(state);
+          state.isCountingDown = false;
+          state.countdownStartedAt = null;
+          broadcastTimerState(io, draftId, draft, state);
+        }).catch((error) => {
+          console.error(`Resume countdown failed for draft ${draftId}`, error);
         });
       }, 3000);
     } catch (error) {
@@ -1620,6 +1610,57 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       ack({ error: "Failed to report winner" });
       socket.emit("versusError", { error: "Failed to report winner" });
     }
+  });
+}
+
+const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
+
+// A pause or resume, under the draft's pick-write lock like locks: a lock in
+// flight finishes first, so the remaining time is taken from the pick that
+// owns the timer when the transition runs, not from a pick that has just
+// locked. Re-reads the draft there for completion and the current picks.
+// `apply` changes `state` or returns an error message. Never call this while
+// holding the lock (it is not re-entrant).
+function runTimerTransition(draftId, state, apply) {
+  return withDraftWriteLock(draftId, async () => {
+    const gone = { error: "Draft state not found" };
+    if (getState(draftId) !== state) return gone;
+    const draft = await Draft.findByPk(draftId);
+    if (!draft) return { error: "Draft not found" };
+    if (getState(draftId) !== state) return gone;
+    if (isDraftOver(draft, state)) return { error: "The draft is complete" };
+    const error = apply();
+    return error ? { error } : { draft };
+  });
+}
+
+function pauseTimer(state) {
+  if (state.timerStartedAt) {
+    const elapsed = Date.now() - state.timerStartedAt;
+    state.pausedTimeRemaining = Math.max(0, PICK_TIMER_DURATION - elapsed);
+  }
+  state.isPaused = true;
+}
+
+function resumeTimer(state) {
+  // Set timerStartedAt so that elapsed = 30 s - the time left at the pause.
+  state.timerStartedAt =
+    state.pausedTimeRemaining !== null
+      ? Date.now() - (PICK_TIMER_DURATION - state.pausedTimeRemaining)
+      : Date.now();
+  state.isPaused = false;
+  state.pausedTimeRemaining = null;
+}
+
+function broadcastTimerState(io, draftId, draft, state) {
+  io.to(`draft:${draftId}`).emit("draftUpdate", {
+    draftId,
+    picks: draft.picks,
+    currentPickIndex: state.currentPickIndex,
+    timerStartedAt: state.timerStartedAt,
+    isPaused: state.isPaused,
+    completed: draft.completed,
+    completedAt: draft.completedAt,
   });
 }
 

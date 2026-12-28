@@ -40,9 +40,8 @@ import { validateSocketEvent } from "../utils/socketValidation";
 import { getEffectivePickOrder, getPicksArrayIndex } from "../utils/versusPickOrder";
 import {
     gameSettingsLocked,
-    rollbackSelection,
     shouldAutoAlternateSides,
-    startSelection
+    createSelectionTracker
 } from "../utils/versusDraftClient";
 import { VersusTimer } from "../components/VersusTimer";
 import { ReadyButton } from "../components/ReadyButton";
@@ -108,6 +107,18 @@ const VersusDraftView: Component = () => {
     }));
     // Gate panel registration on first socket sync to prevent stale/pre-sync data flash
     const [hasSynced, setHasSynced] = createSignal(false);
+
+    // Outstanding optimistic selections and the server's picks, per draft:
+    // a refused selection rolls back to what the server has.
+    let selectionTracker = createSelectionTracker();
+    let selectionTrackerDraftId = params.draftId;
+    const selections = () => {
+        if (selectionTrackerDraftId !== params.draftId) {
+            selectionTracker = createSelectionTracker();
+            selectionTrackerDraftId = params.draftId;
+        }
+        return selectionTracker;
+    };
 
     // Sync context's versusDraft (updated via sockets) to query cache
     createEffect(() => {
@@ -286,6 +297,7 @@ const VersusDraftView: Component = () => {
                 DraftStateSyncSchema
             );
             if (!data) return;
+            if (data.draftId === params.draftId) selections().serverPicks(data.picks);
             queryClient.setQueryData(
                 ["draft", params.draftId],
                 (prev: draft | undefined) =>
@@ -360,6 +372,7 @@ const VersusDraftView: Component = () => {
         socket.on("draftUpdate", (rawData: unknown) => {
             const data = validateSocketEvent("draftUpdate", rawData, DraftUpdateSchema);
             if (!data) return;
+            if (data.draftId === params.draftId) selections().serverPicks(data.picks);
             queryClient.setQueryData(
                 ["draft", params.draftId],
                 (prev: draft | undefined) =>
@@ -684,7 +697,8 @@ const VersusDraftView: Component = () => {
 
         const state = versusState();
         const cached = queryClient.getQueryData<draft>(["draft", params.draftId]);
-        const { selection, picks } = startSelection(
+        const tracker = selections();
+        const { selection, picks } = tracker.start(
             cached?.picks ?? [],
             state.currentPickIndex,
             state.firstPick || "blue",
@@ -709,15 +723,18 @@ const VersusDraftView: Component = () => {
                 pickIndex: selection.pickIndex
             },
             (response: { success: boolean; message?: string }) => {
-                if (!response.success) {
-                    // Rollback, unless an authoritative update replaced it
+                if (response.success) {
+                    tracker.accept(selection);
+                } else {
+                    // Roll back to an outstanding selection or the server's
+                    // value, unless an authoritative update replaced it
                     queryClient.setQueryData(
                         ["draft", params.draftId],
                         (prev: draft | undefined) =>
                             prev
                                 ? {
                                       ...prev,
-                                      picks: rollbackSelection(
+                                      picks: tracker.reject(
                                           prev.picks,
                                           selection,
                                           versusState().currentPickIndex

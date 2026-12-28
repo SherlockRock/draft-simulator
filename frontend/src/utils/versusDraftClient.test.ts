@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+    createSelectionTracker,
     gameSettingsLocked,
-    rollbackSelection,
     shouldAutoAlternateSides,
     startSelection
 } from "./versusDraftClient";
@@ -11,34 +11,88 @@ const empty = () => Array<string>(20).fill("");
 describe("optimistic selection", () => {
     it("records the pick it was made for and writes the slot", () => {
         const { selection, picks } = startSelection(empty(), 0, "blue", "Ahri");
-        expect(selection).toEqual({
-            pickIndex: 0,
-            picksIndex: 0,
-            champion: "Ahri",
-            previous: ""
-        });
+        expect(selection).toEqual({ pickIndex: 0, picksIndex: 0, champion: "Ahri" });
         expect(picks[0]).toBe("Ahri");
     });
 
     it("a rejection restores the slot while it still holds the selection", () => {
+        const tracker = createSelectionTracker();
         const before = empty();
         before[0] = "Lux"; // an earlier pending selection the server has
-        const { selection, picks } = startSelection(before, 0, "blue", "Ahri");
-        expect(rollbackSelection(picks, selection, 0)[0]).toBe("Lux");
+        tracker.serverPicks(before);
+        const { selection, picks } = tracker.start(before, 0, "blue", "Ahri");
+        expect(tracker.reject(picks, selection, 0)[0]).toBe("Lux");
     });
 
     it("a rejection after the authoritative update does not clear the locked champion", () => {
-        const { selection } = startSelection(empty(), 0, "blue", "Ahri");
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        const { selection } = tracker.start(empty(), 0, "blue", "Ahri");
         // draftUpdate arrived first: pick 0 locked with another champion.
         const authoritative = empty();
         authoritative[0] = "Zed";
-        expect(rollbackSelection(authoritative, selection, 1)).toEqual(authoritative);
+        tracker.serverPicks(authoritative);
+        expect(tracker.reject(authoritative, selection, 1)).toEqual(authoritative);
     });
 
     it("a rejection after the selection itself locked keeps it", () => {
-        const { selection, picks } = startSelection(empty(), 0, "blue", "Ahri");
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        const { selection, picks } = tracker.start(empty(), 0, "blue", "Ahri");
         // The same champion was locked (an earlier click won), the draft advanced.
-        expect(rollbackSelection(picks, selection, 1)[0]).toBe("Ahri");
+        tracker.serverPicks(picks);
+        expect(tracker.reject(picks, selection, 1)[0]).toBe("Ahri");
+    });
+});
+
+describe("consecutive rejected selections", () => {
+    it("two rejections from an empty slot leave it empty, not the first refused champion", () => {
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        const ahri = tracker.start(empty(), 0, "blue", "Ahri");
+        const lux = tracker.start(ahri.picks, 0, "blue", "Lux");
+
+        const afterAhri = tracker.reject(lux.picks, ahri.selection, 0);
+        expect(afterAhri[0]).toBe("Lux"); // Lux still outstanding
+        const afterLux = tracker.reject(afterAhri, lux.selection, 0);
+        expect(afterLux[0]).toBe(""); // what the server has
+    });
+
+    it("rejections in reverse order restore the outstanding selection, then the server's value", () => {
+        const tracker = createSelectionTracker();
+        const server = empty();
+        server[0] = "Zed"; // a pending selection the server stored
+        tracker.serverPicks(server);
+        const ahri = tracker.start(server, 0, "blue", "Ahri");
+        const lux = tracker.start(ahri.picks, 0, "blue", "Lux");
+
+        const afterLux = tracker.reject(lux.picks, lux.selection, 0);
+        expect(afterLux[0]).toBe("Ahri"); // still awaiting its answer
+        const afterAhri = tracker.reject(afterLux, ahri.selection, 0);
+        expect(afterAhri[0]).toBe("Zed");
+    });
+
+    it("an accepted selection is what a later rejection restores", () => {
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        const ahri = tracker.start(empty(), 0, "blue", "Ahri");
+        const stored = empty();
+        stored[0] = "Ahri"; // the server stored it and broadcast it
+        tracker.serverPicks(stored);
+        tracker.accept(ahri.selection);
+
+        const lux = tracker.start(stored, 0, "blue", "Lux");
+        expect(tracker.reject(lux.picks, lux.selection, 0)[0]).toBe("Ahri");
+    });
+
+    it("a rejection at another pick keeps the authoritative picks", () => {
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        const ahri = tracker.start(empty(), 0, "blue", "Ahri");
+        const locked = empty();
+        locked[0] = "Zed";
+        tracker.serverPicks(locked);
+        expect(tracker.reject(locked, ahri.selection, 1)).toEqual(locked);
     });
 });
 
