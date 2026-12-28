@@ -260,10 +260,27 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
                 VersusParticipantsUpdateSchema
             );
             if (!data) return;
-            setVersusContext((prev) => ({
-                ...prev,
-                participants: data.participants
-            }));
+            setVersusContext((prev) => {
+                // A late update from a series we just left is not about us.
+                const current = prev.versusDraft?.id ?? params.id;
+                if (data.versusDraftId && current && data.versusDraftId !== current) {
+                    return prev;
+                }
+                // Our captain seat went to another socket (a reclaim from a
+                // duplicated tab): stop offering captain controls here.
+                const mine = prev.myParticipant;
+                const lostSeat =
+                    !!mine?.socketId &&
+                    mine.role !== "spectator" &&
+                    !data.participants.some(
+                        (p) => p.socketId === mine.socketId && p.role === mine.role
+                    );
+                return {
+                    ...prev,
+                    participants: data.participants,
+                    myParticipant: lostSeat ? null : mine
+                };
+            });
         };
 
         // Versus draft updated handler
@@ -372,7 +389,11 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
                 ...prev,
                 versusDraft: data.versusDraft,
                 participants: data.participants,
-                myParticipant: data.myParticipant ?? prev.myParticipant
+                // A failed reclaim returns null: keep a spectator as is, but
+                // don't leave captain controls up for a seat we don't hold.
+                myParticipant:
+                    data.myParticipant ??
+                    (prev.myParticipant?.role === "spectator" ? prev.myParticipant : null)
             }));
 
             // Save updated role data with new reclaim token

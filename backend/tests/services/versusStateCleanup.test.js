@@ -165,7 +165,7 @@ describe("processPickLock", () => {
     vsm.getState(id).timerStartedAt = Date.now() - 31000;
     const findByPk = vi.spyOn(Draft, "findByPk").mockResolvedValue(null);
 
-    await processPickLock(fakeIo(), id, "blue");
+    await processPickLock(fakeIo(), id, "blue", 0);
 
     expect(vsm.getState(id)).toBeNull();
     expect(findByPk).toHaveBeenCalledTimes(1);
