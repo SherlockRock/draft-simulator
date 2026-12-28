@@ -105,6 +105,9 @@ importers:
       sequelize-cli:
         specifier: ^6.6.5
         version: 6.6.5
+      socket.io-client:
+        specifier: 4.8.3
+        version: 4.8.3
       supertest:
         specifier: ^7.2.2
         version: 7.2.2

@@ -14,6 +14,7 @@ const { existsSync } = require("node:fs");
 const path = require("path");
 const os = require("os");
 const { Server } = require("socket.io");
+const { socketServerOptions } = require("./socketServerOptions");
 const cors = require("cors");
 const draftRoutes = require("./routes/drafts");
 const userRoutes = require("./routes/users");
@@ -129,16 +130,10 @@ async function main() {
   } else {
     server = http.createServer(app);
   }
-  const io = new Server(server, {
-    connectionStateRecovery: {},
-    cors: {
-      origin: process.env.FRONTEND_ORIGIN,
-      methods: ["GET", "POST"],
-      credentials: true,
-    },
-    pingInterval: 25000, // Send a ping every 25 seconds
-    pingTimeout: 5000, // If no pong received within 5 seconds, consider the connection dead
-  });
+  const io = new Server(
+    server,
+    socketServerOptions({ frontendOrigin: process.env.FRONTEND_ORIGIN }),
+  );
 
   socketService.init(io);
 
