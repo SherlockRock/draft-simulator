@@ -19,6 +19,7 @@ import {
 import { sortedSeriesDrafts } from "../utils/canvasWorldPosition";
 import { VertexComponent } from "./Vertex";
 import type { CardLayout } from "../utils/canvasCardLayout";
+import { arrowheadPaths } from "../utils/connectionArrowheads";
 
 /*
  * Connections render in WORLD coordinates. The SVG they live in sits inside the
@@ -216,40 +217,14 @@ export const ConnectionComponent = (props: {
     });
 
     // Calculate arrowheads for each target
-    const arrowheads = createMemo(() => {
-        const targets = targetPositions();
-        const vertices = vertexPositions();
-        const sources = sourcePositions();
-
-        if (targets.length === 0) return [];
-        const holdTargets = targets.filter((tgt) => tgt !== null);
-        const holdSources = sources.filter((tgt) => tgt !== null);
-        return holdTargets
-            .map((tgt) => {
-                // Find the point before this target
-                let prevPoint;
-                if (vertices.length > 0) {
-                    prevPoint = vertices[vertices.length - 1];
-                } else {
-                    prevPoint = holdSources[0];
-                }
-
-                const dx = tgt.x - prevPoint.x;
-                const dy = tgt.y - prevPoint.y;
-                const angle = Math.atan2(dy, dx);
-
-                // 12 screen px, expressed in world units
-                const arrowLength = 12 / props.zoom();
-
-                const x1 = tgt.x - arrowLength * Math.cos(angle - Math.PI / 6);
-                const y1 = tgt.y - arrowLength * Math.sin(angle - Math.PI / 6);
-                const x2 = tgt.x - arrowLength * Math.cos(angle + Math.PI / 6);
-                const y2 = tgt.y - arrowLength * Math.sin(angle + Math.PI / 6);
-
-                return `M ${tgt.x} ${tgt.y} L ${x1} ${y1} L ${x2} ${y2} Z`;
-            })
-            .filter(Boolean);
-    });
+    const arrowheads = createMemo(() =>
+        arrowheadPaths(
+            sourcePositions(),
+            targetPositions(),
+            vertexPositions(),
+            props.zoom()
+        )
+    );
 
     // Dash patterns are screen-px lengths, so they scale down with zoom
     const strokeDasharray = () => {

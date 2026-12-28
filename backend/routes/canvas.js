@@ -3268,14 +3268,17 @@ router.post("/:canvasId/connections", protect, async (req, res) => {
 
     await touchCanvasTimestamp(canvasId);
 
-    res.status(201).json({
-      success: true,
-      connection: connection.toJSON(),
-    });
-
+    // Read before responding: a failure after res.json would reach the
+    // catch's res.status(500) on a sent response and throw
+    // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
     const connections = await CanvasConnection.findAll({
       where: { canvas_id: canvasId },
       raw: true,
+    });
+
+    res.status(201).json({
+      success: true,
+      connection: connection.toJSON(),
     });
 
     socketService.emitToRoom(canvasId, "connectionCreated", {
@@ -3443,14 +3446,17 @@ router.patch(
       await connection.save();
       await touchCanvasTimestamp(canvasId);
 
-      res.status(200).json({
-        success: true,
-        connection: connection.toJSON(),
-      });
-
+      // Read before responding: a failure after res.json would reach the
+      // catch's res.status(500) on a sent response and throw
+      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
       const connections = await CanvasConnection.findAll({
         where: { canvas_id: canvasId },
         raw: true,
+      });
+
+      res.status(200).json({
+        success: true,
+        connection: connection.toJSON(),
       });
 
       socketService.emitToRoom(canvasId, "connectionUpdated", {
@@ -3494,14 +3500,17 @@ router.delete(
       if (affectedRows > 0) {
         await touchCanvasTimestamp(canvasId);
 
-        res.status(200).json({
-          success: true,
-          message: "Connection deleted",
-        });
-
+        // Read before responding: a failure after res.json would reach the
+        // catch's res.status(500) on a sent response and throw
+        // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
         const connections = await CanvasConnection.findAll({
           where: { canvas_id: canvasId },
           raw: true,
+        });
+
+        res.status(200).json({
+          success: true,
+          message: "Connection deleted",
         });
 
         socketService.emitToRoom(canvasId, "connectionDeleted", {
@@ -3581,15 +3590,18 @@ router.post(
       await connection.save();
       await touchCanvasTimestamp(canvasId);
 
+      // Read before responding: a failure after res.json would reach the
+      // catch's res.status(500) on a sent response and throw
+      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
+      const connections = await CanvasConnection.findAll({
+        where: { canvas_id: canvasId },
+        raw: true,
+      });
+
       res.status(201).json({
         success: true,
         vertex: newVertex,
         connection: connection.toJSON(),
-      });
-
-      const connections = await CanvasConnection.findAll({
-        where: { canvas_id: canvasId },
-        raw: true,
       });
 
       socketService.emitToRoom(canvasId, "vertexCreated", {
