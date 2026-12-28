@@ -120,7 +120,7 @@ describe("annotation connection endpoints", () => {
     vi.spyOn(CanvasConnection, "findOne").mockResolvedValue(connection);
 
     const res = await request(buildApp())
-      .patch("/api/canvas/c1/connections/connection-1")
+      .patch("/api/canvas/c1/connections/22222222-2222-4222-8222-222222222222")
       .send({ addTarget: { annotationId: "a1", anchorType: "left" } });
 
     expect(res.status).toBe(200);
@@ -137,7 +137,7 @@ describe("annotation connection endpoints", () => {
     CanvasAnnotation.findAll.mockResolvedValue([]);
 
     const res = await request(buildApp())
-      .patch("/api/canvas/c1/connections/connection-1")
+      .patch("/api/canvas/c1/connections/22222222-2222-4222-8222-222222222222")
       .send({ addTarget: { annotationId: "foreign" } });
 
     expect(res.status).toBe(400);

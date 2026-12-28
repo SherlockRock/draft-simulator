@@ -49,6 +49,7 @@ function connectionRow(overrides = {}) {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(auth, "protect").mockImplementation((req, _res, next) => {
     req.user = { id: "u1" };
     next();
@@ -68,13 +69,15 @@ beforeEach(() => {
 // The connection routes broadcast the canvas's full connection list. They
 // used to read it after res.json, so a failure there reached the catch's
 // res.status(500) on a sent response: ERR_HTTP_HEADERS_SENT thrown out of the
-// handler, which exits the process. Now the read happens first and a failure
-// is one clean 500 with no broadcast.
+// handler, which exits the process. Then the read moved first and a failure
+// became a 500, but the write had already committed, so a client retry made a
+// duplicate. Now the write answers success and the broadcast is skipped
+// (clients replace their list with allConnections, so it cannot go without).
 describe("connection routes when the connection list read fails", () => {
   const readFails = () =>
     CanvasConnection.findAll.mockRejectedValue(new Error("db down"));
 
-  it("POST /connections answers 500 once and does not broadcast", async () => {
+  it("POST /connections answers 201 and does not broadcast", async () => {
     vi.spyOn(CanvasConnection, "create").mockResolvedValue(connectionRow());
     readFails();
     const res = await request(buildApp())
@@ -83,12 +86,12 @@ describe("connection routes when the connection list read fails", () => {
         sourceDraftIds: [{ draftId: "d1" }],
         targetDraftIds: [{ draftId: "d1" }],
       });
-    expect(res.status).toBe(500);
-    expect(res.body.error).toBe("Failed to create connection");
+    expect(res.status).toBe(201);
+    expect(res.body.success).toBe(true);
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 
-  it("PATCH /connections/:id answers 500 once and does not broadcast", async () => {
+  it("PATCH /connections/:id answers 200 and does not broadcast", async () => {
     vi.spyOn(CanvasConnection, "findOne").mockResolvedValue(
       connectionRow({
         source_draft_ids: [
@@ -98,32 +101,32 @@ describe("connection routes when the connection list read fails", () => {
     );
     readFails();
     const res = await request(buildApp())
-      .patch("/api/canvas/c1/connections/connection-1")
+      .patch("/api/canvas/c1/connections/22222222-2222-4222-8222-222222222222")
       .send({ addTarget: { draftId: "d1" } });
-    expect(res.status).toBe(500);
-    expect(res.body.error).toBe("Failed to update connection");
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 
-  it("DELETE /connections/:id answers 500 once and does not broadcast", async () => {
+  it("DELETE /connections/:id answers 200 and does not broadcast", async () => {
     vi.spyOn(CanvasConnection, "destroy").mockResolvedValue(1);
     readFails();
     const res = await request(buildApp()).delete(
-      "/api/canvas/c1/connections/connection-1",
+      "/api/canvas/c1/connections/22222222-2222-4222-8222-222222222222",
     );
-    expect(res.status).toBe(500);
-    expect(res.body.error).toBe("Failed to delete connection");
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 
-  it("POST /connections/:id/vertices answers 500 once and does not broadcast", async () => {
+  it("POST /connections/:id/vertices answers 201 and does not broadcast", async () => {
     vi.spyOn(CanvasConnection, "findOne").mockResolvedValue(connectionRow());
     readFails();
     const res = await request(buildApp())
-      .post("/api/canvas/c1/connections/connection-1/vertices")
+      .post("/api/canvas/c1/connections/22222222-2222-4222-8222-222222222222/vertices")
       .send({ x: 10, y: 20 });
-    expect(res.status).toBe(500);
-    expect(res.body.error).toBe("Failed to create vertex");
+    expect(res.status).toBe(201);
+    expect(res.body.success).toBe(true);
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 

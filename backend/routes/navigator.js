@@ -21,6 +21,44 @@ async function findSessionForUser(sessionId, userId, options = {}) {
   return { session };
 }
 
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+// Mirrors the NavigatorSession model's constraints so bad input is a 400
+// rather than a not-null or validation error surfacing as a 500.
+const CREATE_ENUMS = {
+  draft_mode: ["standard", "fearless", "ironman"],
+  series_length: [1, 3, 5, 7],
+  side_swap_mode: ["auto", "manual"],
+};
+
+function validateCreateSession(body) {
+  if (!isPlainObject(body)) return "Request body must be a JSON object";
+  if (body.our_side === undefined || body.our_side === null) {
+    return "our_side is required";
+  }
+  if (body.our_side !== "blue" && body.our_side !== "red") {
+    return 'our_side must be "blue" or "red"';
+  }
+  if (body.name != null && typeof body.name !== "string") {
+    return "name must be a string";
+  }
+  for (const [field, allowed] of Object.entries(CREATE_ENUMS)) {
+    if (body[field] !== undefined && !allowed.includes(body[field])) {
+      return `${field} must be one of ${allowed.join(", ")}`;
+    }
+  }
+  for (const field of ["blue_pool", "red_pool"]) {
+    if (body[field] !== undefined && !isPlainObject(body[field])) {
+      return `${field} must be an object`;
+    }
+  }
+  if (body.opponent_pool != null && !isPlainObject(body.opponent_pool)) {
+    return "opponent_pool must be an object or null";
+  }
+  return null;
+}
+
 router.get("/", protect, async (req, res) => {
   try {
     const sessions = await NavigatorSession.findAll({
@@ -53,6 +91,11 @@ router.post("/", protect, async (req, res) => {
       series_length,
       side_swap_mode,
     } = req.body;
+
+    const invalid = validateCreateSession(req.body);
+    if (invalid) {
+      return res.status(400).json({ error: invalid });
+    }
 
     // A session is only meaningful with its game-1 draft, so create both in one
     // transaction. Without it, a failure after the session insert committed left
