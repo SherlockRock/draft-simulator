@@ -326,64 +326,114 @@ fn transposition_cache_correct_under_side_values() {
     );
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(40))]
+/// Counts every node in a tree (root included).
+fn tree_size(node: &engine_core::search::TreeNode) -> usize {
+    1 + node.children.iter().map(tree_size).sum::<usize>()
+}
 
-    /// Property: under MINIMAX selection, alpha-beta cutoffs cannot change the
-    /// back-propagated root score. Phase 2 of the role-parity plan shifts
-    /// selection to self-optimization, under which alpha-beta is approximate
-    /// — this test no longer holds. Kept as regression scaffolding against any
-    /// future re-introduction of the minimax model.
+/// Ten champions, two per role, so feasibility holds through a few plies.
+const TEN: [&str; 10] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+
+fn params(max_depth: usize, disable_alpha_beta: bool) -> SearchParams {
+    SearchParams {
+        branch_width: 5,
+        pair_branch_width: 5,
+        max_depth,
+        disable_alpha_beta,
+        single_pair_top_k: 32,
+        forced_branches: vec![],
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// The incumbent's alpha-beta is inert on finite scores. Under
+    /// self-optimization `alpha` holds the request side's best value and
+    /// `beta` is only raised past +inf, which a finite score never does, so
+    /// `alpha >= beta` cannot hold and `disable_alpha_beta` changes nothing:
+    /// the same tree, bit for bit, and the same node counts. Every
+    /// `nodes_pruned` is a feasibility reject. This replaces an `#[ignore]`d
+    /// minimax property that no longer described the engine. A change that
+    /// revives a cutoff must replace this test with a soundness check, not
+    /// relax it. Decision record: vault note `draft-simulator-alpha-beta-decision`.
     #[test]
-    #[ignore]
-    fn alpha_beta_preserves_root_score_under_minimax(
-        slot in 6usize..14,
-        pattern_idx in 0usize..4,
+    fn alpha_beta_is_inert_on_finite_scores(
+        slot in 0usize..20,
         max_depth in 1usize..4,
+        blue_side in any::<bool>(),
+        win_rates in prop::collection::vec(0.0f64..1.0, 10),
     ) {
         let mut state = DraftState::default();
         fast_forward_to_slot(&mut state, slot);
 
-        let mut ctx = ctx_with_pool(&["A", "B", "C", "D", "E"]);
-        let patterns = [
-            [0.9_f64, 0.6, 0.5, 0.3, 0.1],
-            [0.5,     0.5, 0.5, 0.5, 0.5],
-            [0.1,     0.8, 0.4, 0.7, 0.2],
-            [0.95,    0.05, 0.6, 0.55, 0.5],
-        ];
-        let pat = patterns[pattern_idx];
-        for (id, w) in ["A", "B", "C", "D", "E"].iter().zip(pat.iter()) {
+        let mut ctx = ctx_with_pool(&TEN);
+        ctx.side = if blue_side { Side::Blue } else { Side::Red };
+        for (id, w) in TEN.iter().zip(win_rates.iter()) {
             Arc::make_mut(&mut ctx.meta).win_rates.insert((*id).into(), *w);
         }
 
         let cancel = CancelHandle::new();
-        let params_ab = SearchParams {
-            branch_width: 5,
-            pair_branch_width: 5,
-            max_depth,
-            disable_alpha_beta: false,
-            single_pair_top_k: 32,
-            forced_branches: vec![],
-        };
-        let params_no_ab = SearchParams {
-            branch_width: 5,
-            pair_branch_width: 5,
-            max_depth,
-            disable_alpha_beta: true,
-            single_pair_top_k: 32,
-            forced_branches: vec![],
-        };
+        let (tree_ab, stats_ab) =
+            search_with_stats(&state, &params(max_depth, false), &ctx, &cancel).unwrap();
+        let (tree_no_ab, stats_no_ab) =
+            search_with_stats(&state, &params(max_depth, true), &ctx, &cancel).unwrap();
 
-        let tree_ab = search(&state, &params_ab, &ctx, &cancel).unwrap();
-        let tree_no_ab = search(&state, &params_no_ab, &ctx, &cancel).unwrap();
-
-        prop_assert!(
-            (tree_ab.scores.composite - tree_no_ab.scores.composite).abs() < 1e-6,
-            "αβ root score must equal full-search at slot={} pat={} depth={}: ab={}, full={}",
-            slot, pattern_idx, max_depth,
-            tree_ab.scores.composite, tree_no_ab.scores.composite
-        );
+        prop_assert_eq!(format!("{tree_ab:?}"), format!("{tree_no_ab:?}"));
+        prop_assert_eq!(stats_ab.nodes_evaluated, stats_no_ab.nodes_evaluated);
+        prop_assert_eq!(stats_ab.nodes_pruned, stats_no_ab.nodes_pruned);
+        prop_assert_eq!(stats_ab.leaf_evaluations, stats_no_ab.leaf_evaluations);
     }
+}
+
+/// The one input on which the dormant cutoff fires: a +inf composite. The request
+/// side's best value reaches +inf, `alpha >= beta` holds (+inf >= +inf), and
+/// because `alpha` is passed down, every node searched after that keeps only
+/// its first child. JSON cannot carry inf, so production meta can't trigger
+/// it, but nothing on the engine path checks finiteness. This pins the hazard
+/// down so that a change to it, or to the cutoff, is deliberate.
+#[test]
+fn alpha_beta_cutoff_fires_only_on_a_non_finite_score() {
+    let mut state = DraftState::default();
+    fast_forward_to_slot(&mut state, 6); // slot 6: Blue's first pick
+    assert_eq!(TURN_SEQUENCE[6].side, Side::Blue);
+
+    let mut ctx = ctx_with_pool(&TEN);
+    ctx.side = Side::Blue;
+    for (i, id) in TEN.iter().enumerate() {
+        Arc::make_mut(&mut ctx.meta).win_rates.insert((*id).into(), 0.9 - 0.05 * i as f64);
+    }
+    let cancel = CancelHandle::new();
+
+    // Finite control: identical with and without the flag.
+    let finite_ab = search(&state, &params(3, false), &ctx, &cancel).unwrap();
+    let finite_no_ab = search(&state, &params(3, true), &ctx, &cancel).unwrap();
+    assert_eq!(format!("{finite_ab:?}"), format!("{finite_no_ab:?}"));
+    assert!(finite_ab.children.len() > 1, "fixture must branch at the root");
+
+    // Blue's composites become +inf. Win rates are clamped to [0, 1], so the
+    // unclamped phase weight is the way in; every win rate here is > 0, so no
+    // term is inf * 0.
+    for w in [
+        &mut ctx.phase_weights_blue.ban1,
+        &mut ctx.phase_weights_blue.pick1,
+        &mut ctx.phase_weights_blue.ban2,
+        &mut ctx.phase_weights_blue.pick2,
+    ] {
+        w.comp = f64::INFINITY;
+    }
+    let inf_ab = search(&state, &params(3, false), &ctx, &cancel).unwrap();
+    let inf_no_ab = search(&state, &params(3, true), &ctx, &cancel).unwrap();
+
+    assert_eq!(inf_ab.scores.composite, f64::INFINITY);
+    assert_eq!(inf_ab.children.len(), 1, "the cutoff drops every root sibling after the first +inf child");
+    assert_eq!(inf_no_ab.children.len(), finite_no_ab.children.len());
+    assert!(
+        tree_size(&inf_ab) < tree_size(&inf_no_ab),
+        "with the flag on, the +inf search is smaller: {} vs {}",
+        tree_size(&inf_ab),
+        tree_size(&inf_no_ab)
+    );
 }
 
 #[test]
