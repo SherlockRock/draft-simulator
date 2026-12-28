@@ -12,6 +12,12 @@ describe("arrowheadPaths", () => {
         expect(arrowheadPaths([null, undefined], [b], [], 1)).toEqual([]);
     });
 
+    it("draws nothing when no source resolves, even with vertices", () => {
+        // The path builder draws no line without a source, so there is nothing
+        // to cap (main drew a lone arrowhead off the last vertex here).
+        expect(arrowheadPaths([], [b], [{ x: 50, y: 50 }], 1)).toEqual([]);
+    });
+
     it("draws nothing without a resolved target", () => {
         expect(arrowheadPaths([a], [], [], 1)).toEqual([]);
         expect(arrowheadPaths([a], [null], [], 1)).toEqual([]);
