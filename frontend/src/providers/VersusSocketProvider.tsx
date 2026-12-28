@@ -71,13 +71,20 @@ export function VersusSocketProvider(props: { children: JSX.Element }) {
             setConnectionStatus("disconnected");
         });
 
-        newSocket.io.on("reconnect", () => {
-            // This fires for auto-reconnects by the Manager
-            // The connect handler above also handles manual reconnects
-            setConnectionStatus("connected");
-            setReconnectAttempts(0);
-            setJustReconnected(true);
+        // The namespace refused us (auth rejected) after the transport came
+        // up. The Manager will not retry on its own here, so the status must
+        // leave "connecting" or the banner stays stuck.
+        newSocket.on("connect_error", () => {
+            if (!newSocket.active) setConnectionStatus("error");
         });
+
+        // Only namespace connect marks us connected and requests a resync.
+        // The Manager's "reconnect" fires earlier, while socket.connected is
+        // still false: reporting "connected" then made the workflow's listener
+        // effect run too early and skip registration, and the namespace
+        // connect that followed set the same status, so the effect never ran
+        // again and the listeners were never re-attached (CanvasSocketProvider
+        // dropped the same handler for the same reason).
 
         newSocket.io.on("reconnect_attempt", (attemptNumber) => {
             setConnectionStatus("connecting");
@@ -94,7 +101,7 @@ export function VersusSocketProvider(props: { children: JSX.Element }) {
             newSocket.disconnect();
             newSocket.off("connect");
             newSocket.off("disconnect");
-            newSocket.io.off("reconnect");
+            newSocket.off("connect_error");
             newSocket.io.off("reconnect_attempt");
             newSocket.io.off("reconnect_failed");
         });
