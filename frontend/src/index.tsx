@@ -1,5 +1,4 @@
 /* @refresh reload */
-import { lazy } from "solid-js";
 import { render } from "solid-js/web";
 import { Router, Route } from "@solidjs/router";
 import { MetaProvider } from "@solidjs/meta";
@@ -10,29 +9,29 @@ import App from "./App";
 import { UserWrapper } from "./UserWrapper";
 import AuthCallback from "./AuthCallback";
 import CanvasEntryRedirect from "./components/CanvasEntryRedirect";
-import DraftWorkflow from "./workflows/DraftWorkflow";
 import CanvasWorkflow from "./workflows/CanvasWorkflow";
-import VersusWorkflow from "./workflows/VersusWorkflow";
-import NavigatorWorkflow from "./workflows/NavigatorWorkflow";
-import ScoutView from "./components/scouting/ScoutView";
+import {
+    CanvasDetailView,
+    CanvasFlowDashboard,
+    DraftDetailView,
+    DraftWorkflow,
+    HomePage,
+    NavigatorDashboard,
+    NavigatorSessionView,
+    NavigatorWorkflow,
+    ScoutView,
+    SettingsPage,
+    ShareCanvasPage,
+    TeamsPage,
+    VersusDraftView,
+    VersusFlowDashboard,
+    VersusRoleSelection,
+    VersusSeriesOverview,
+    VersusWorkflow
+} from "./routeComponents";
 import { initAnalytics } from "./utils/analytics";
 
-// Lazy-loaded page components for code splitting
-const ShareCanvasPage = lazy(() => import("./ShareCanvasPage"));
-const HomePage = lazy(() => import("./pages/HomePage"));
-const SettingsPage = lazy(() => import("./pages/SettingsPage"));
-const TeamsPage = lazy(() => import("./pages/TeamsPage"));
-const CanvasFlowDashboard = lazy(() => import("./pages/CanvasFlowDashboard"));
-const VersusFlowDashboard = lazy(() => import("./pages/VersusFlowDashboard"));
-const DraftDetailView = lazy(() => import("./pages/DraftDetailView"));
-const CanvasDetailView = lazy(() => import("./pages/CanvasDetailView"));
-const VersusSeriesOverview = lazy(() => import("./pages/VersusSeriesOverview"));
-const VersusRoleSelection = lazy(() => import("./pages/VersusRoleSelection"));
-const VersusDraftView = lazy(() => import("./pages/VersusDraftView"));
-const NavigatorDashboard = lazy(() => import("./pages/NavigatorDashboard"));
-const NavigatorSessionView = lazy(() => import("./pages/NavigatorSessionView"));
-
-initAnalytics();
+void initAnalytics();
 
 const root = document.getElementById("root");
 
