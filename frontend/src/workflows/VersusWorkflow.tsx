@@ -372,7 +372,13 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
                 ...prev,
                 versusDraft: data.versusDraft,
                 participants: data.participants,
-                myParticipant: data.myParticipant ?? prev.myParticipant
+                // A failed reclaim returns null: keep a spectator as is, but
+                // don't leave captain controls up for a seat we don't hold.
+                myParticipant:
+                    data.myParticipant ??
+                    (prev.myParticipant?.role === "spectator"
+                        ? prev.myParticipant
+                        : null)
             }));
 
             // Save updated role data with new reclaim token
