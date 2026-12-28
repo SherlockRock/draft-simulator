@@ -391,6 +391,27 @@ describe("races across an await", () => {
     expect(state().currentPickIndex).toBe(0);
   });
 
+  it("a pick whose captain lookup lags does not land on the next pick", async () => {
+    start();
+    const release = holdNext("draft");
+    const ack = vi.fn();
+    const pick = send(
+      team1,
+      "versusPick",
+      { draftId: draft.id, champion: "Ahri" },
+      ack,
+    );
+    await flush();
+    state().currentPickIndex = 2; // blue's next ban, after red's
+    release();
+    await pick;
+    expect(ack).toHaveBeenCalledWith({
+      success: false,
+      message: "Pick already locked",
+    });
+    expect(draft.save).not.toHaveBeenCalled();
+  });
+
   it("a pick whose series lookup outlives the lock does not write the closed slot", async () => {
     start();
     const release = holdNext("series");
@@ -424,12 +445,16 @@ describe("ready state once the draft is running", () => {
     expect(broadcasts("draftStarted")).toHaveLength(0);
   });
 
-  it("starting keeps the index derived from saved picks", async () => {
-    state().currentPickIndex = 4; // e.g. re-readied after a server restart
-    await send(team1, "captainReady", { draftId: draft.id });
+  it("an unready whose lookup lags does not land after the draft starts", async () => {
+    state().readyStatus.blue = true;
+    const release = holdNext("draft");
+    const unready = send(team1, "captainUnready", { draftId: draft.id });
+    await flush();
     await send(team2, "captainReady", { draftId: draft.id });
-    expect(state().currentPickIndex).toBe(4);
     expect(state().timerStartedAt).not.toBeNull();
+    release();
+    await unready;
+    expect(state().readyStatus.blue).toBe(true);
   });
 
   it("cannot unready during the first pick", async () => {
@@ -460,7 +485,39 @@ describe("respondPickChange", () => {
     expect(draft.save).not.toHaveBeenCalled();
   });
 
-  it("loads the series with its games for the newer-game lock", async () => {
+  it("a reject during an approve's save finds nothing pending", async () => {
+    state().pickChangeRequests = [
+      {
+        requestId: "r1",
+        team: "blue",
+        pickIndex: 0,
+        newChampion: "Ahri",
+        status: "pending",
+      },
+    ];
+    let finishSave;
+    draft.save.mockImplementationOnce(
+      () => new Promise((r) => (finishSave = r)),
+    );
+    const approve = send(team2, "respondPickChange", {
+      draftId: draft.id,
+      requestId: "r1",
+      approved: true,
+    });
+    await flush();
+    await send(team2, "respondPickChange", {
+      draftId: draft.id,
+      requestId: "r1",
+      approved: false,
+    });
+    finishSave();
+    await approve;
+    expect(errors(team2)).toContain("Request not found");
+    expect(broadcasts("pickChangeRejected")).toHaveLength(0);
+    expect(broadcasts("pickChangeApproved")).toHaveLength(1);
+  });
+
+  it("loads the series' games in order for the newer-game lock", async () => {
     await send(team2, "respondPickChange", {
       draftId: draft.id,
       requestId: "none",
@@ -468,16 +525,19 @@ describe("respondPickChange", () => {
     });
     expect(VersusDraft.findByPk).toHaveBeenCalledWith(
       SERIES,
-      expect.objectContaining({ include: expect.any(Array) }),
+      expect.objectContaining({
+        include: expect.any(Array),
+        order: [[expect.anything(), "seriesIndex", "ASC"]],
+      }),
     );
   });
 });
 
 describe("reclaim when the old socket has not dropped yet", () => {
-  const reclaim = (socket) =>
+  const reclaim = (socket, reclaimToken) =>
     send(socket, "versusRequestSync", {
       versusDraftId: SERIES,
-      storedRole: { reclaimToken: "current-token" },
+      storedRole: { reclaimToken },
     });
 
   it("the reconnected socket takes the seat with the current token", async () => {
@@ -490,7 +550,7 @@ describe("reclaim when the old socket has not dropped yet", () => {
     vi.spyOn(VersusParticipant, "findOne").mockResolvedValue(row);
     const fresh = connect(fakeSocket("s-team1-new"), null);
 
-    await reclaim(fresh);
+    await reclaim(fresh, seat.reclaimToken);
 
     expect(sessions.getParticipantBySocket(SERIES, fresh.id)?.role).toBe(
       "team1_captain",
@@ -506,12 +566,35 @@ describe("reclaim when the old socket has not dropped yet", () => {
     const row = { id: "someone-else", role: "team1_captain", update: vi.fn() };
     vi.spyOn(VersusParticipant, "findOne").mockResolvedValue(row);
     const fresh = connect(fakeSocket("s-intruder"), null);
+    const seat = sessions.getParticipantBySocket(SERIES, team1.id);
 
-    await reclaim(fresh);
+    await reclaim(fresh, seat.reclaimToken);
 
     expect(sessions.getParticipantBySocket(SERIES, team1.id)?.role).toBe(
       "team1_captain",
     );
     expect(sessions.getParticipantBySocket(SERIES, fresh.id)).toBeFalsy();
+  });
+
+  it("a second tab racing with the same old token cannot take the seat back", async () => {
+    const seat = sessions.getParticipantBySocket(SERIES, team1.id);
+    const oldToken = seat.reclaimToken;
+    const row = {
+      id: seat.participantId,
+      role: "team1_captain",
+      update: vi.fn(),
+    };
+    // Both tabs' token lookups match: the DB has not rotated yet.
+    vi.spyOn(VersusParticipant, "findOne").mockResolvedValue(row);
+    const tabA = connect(fakeSocket("s-tab-a"), null);
+    const tabB = connect(fakeSocket("s-tab-b"), null);
+
+    await reclaim(tabA, oldToken);
+    await reclaim(tabB, oldToken);
+
+    expect(sessions.getParticipantBySocket(SERIES, tabA.id)?.role).toBe(
+      "team1_captain",
+    );
+    expect(sessions.getParticipantBySocket(SERIES, tabB.id)).toBeFalsy();
   });
 });

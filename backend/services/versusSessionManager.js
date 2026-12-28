@@ -99,16 +99,26 @@ class VersusSessionManager {
   /**
    * Release a role still held by another socket of the same DB participant:
    * the old socket of a client that reconnected (or refreshed) before the
-   * server saw it disconnect. Callers have already matched the reclaim token.
+   * server saw it disconnect. Only the holder given `reclaimToken` is
+   * released: once a reclaim rotates the token, a second tab presenting the
+   * old one (and racing the DB rotation) cannot take the seat back.
    */
-  releaseStaleHolder(versusDraftId, role, participantId, socketId) {
+  releaseStaleHolder(
+    versusDraftId,
+    role,
+    participantId,
+    socketId,
+    reclaimToken,
+  ) {
     const session = this.sessions.get(versusDraftId);
     if (!session || !participantId) return null;
     for (const p of session.participants.values()) {
       if (
         p.role === role &&
         p.participantId === participantId &&
-        p.socketId !== socketId
+        p.socketId !== socketId &&
+        reclaimToken &&
+        p.reclaimToken === reclaimToken
       ) {
         return this.removeParticipant(versusDraftId, p.socketId);
       }
