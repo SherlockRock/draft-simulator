@@ -297,11 +297,20 @@ router.put("/:id", authenticate, async (req, res) => {
   } catch (error) {
     // Only an open transaction can roll back: after commit (or an early
     // return's rollback) a second rollback throws and escapes the handler.
+    // A failing rollback is logged, not rethrown: a rejection here is
+    // unhandled and exits the process.
     if (transaction && !transaction.finished) {
-      await transaction.rollback();
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Error rolling back versus draft update:", rollbackError);
+      }
     }
     console.error("Error updating versus draft:", error);
-    res.status(500).json({ error: "Failed to update versus draft" });
+    // A throw after the response went out must not answer twice.
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to update versus draft" });
+    }
   }
 });
 

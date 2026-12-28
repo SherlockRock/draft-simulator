@@ -17,13 +17,14 @@ const socketService = require("../../middleware/socketService");
  *   and every early return rolls back exactly once.
  */
 
-function buildApp() {
+function buildApp(before) {
   // The route destructures the middleware at load, so re-require it after
   // the spies are installed.
   const routePath = require.resolve("../../routes/versus");
   delete require.cache[routePath];
   const app = express();
   app.use(express.json());
+  if (before) app.use(before);
   app.use("/api/versus-drafts", require("../../routes/versus"));
   return app;
 }
@@ -194,6 +195,60 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     expect(res.status).toBe(500);
     expect(tx.commit).not.toHaveBeenCalled();
     expect(tx.rollback).toHaveBeenCalledTimes(1);
+  });
+
+  // Review of #32: a rejecting rollback must not escape the catch.
+  it("answers 500 without an unhandled rejection when rollback itself fails", async () => {
+    const tx = fakeTransaction();
+    tx.rollback.mockRejectedValue(new Error("connection lost"));
+    vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
+    vi.spyOn(VersusDraft, "findByPk").mockResolvedValueOnce(
+      fakeVersusDraft({
+        update: vi.fn(async () => {
+          throw new Error("update failed");
+        }),
+      }),
+    );
+
+    const res = await request(buildApp())
+      .put("/api/versus-drafts/vd-1")
+      .send({ name: "Renamed" })
+      .timeout(PUT_TIMEOUT_MS);
+
+    expect(res.status).toBe(500);
+    expect(tx.rollback).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled).toEqual([]);
+  });
+
+  // Review of #32: a throw after the response went out must not make the
+  // catch answer twice (ERR_HTTP_HEADERS_SENT escapes the handler).
+  it("does not answer twice when a throw follows a sent response", async () => {
+    const tx = fakeTransaction();
+    vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
+    vi.spyOn(VersusDraft, "findByPk").mockResolvedValueOnce(null);
+    // Send the 404, then throw, as if code after res.json failed.
+    const throwAfterFirstSend = (_req, res, next) => {
+      const json = res.json.bind(res);
+      let sent = false;
+      res.json = (body) => {
+        if (sent) return json(body);
+        sent = true;
+        json(body);
+        throw new Error("after send");
+      };
+      next();
+    };
+
+    const res = await request(buildApp(throwAfterFirstSend))
+      .put("/api/versus-drafts/vd-1")
+      .send({})
+      .timeout(PUT_TIMEOUT_MS);
+
+    expect(res.status).toBe(404);
+    expect(tx.rollback).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled).toEqual([]);
   });
 
   const started = { seriesIndex: 1, picks: ["Ahri"] };
