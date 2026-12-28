@@ -433,15 +433,16 @@ fn compute_reports_feasibility_pruning_rate_and_alpha_beta_prunes_nothing() {
     // replace these equalities with a soundness check, not relax them to `>=`.
     // Decision record: vault note `draft-simulator-alpha-beta-decision`.
     //
-    // Role-diverse pool (2 champs per role, 10 total) so that early search
-    // levels don't trip the feasibility prune; it still fires deeper, where
-    // the per-side pool tightens, which is what makes the rate non-zero.
+    // Role-diverse pool (2 champs per role, 10 total). Feasibility still
+    // fires, which is what makes the rate non-zero: from the second ply, a
+    // pick pair of two same-role champions is a genuine reject, and deeper
+    // the per-side pool tightens.
     let mut state = DraftState::default();
     fast_forward_to_slot(&mut state, 6);
 
     // A/B = TOP, C/D = JG, E/F = MID, G/H = ADC, I/J = SUP.
-    // Both blue and red get all 10. With 10 per side, remaining picks stay
-    // satisfiable through the full 4-pick Pick1 sequence explored at depth=4.
+    // Both blue and red get all 10. Depth 4 from slot 6 is four decision
+    // plies (B pick, R pair, B pair, R pick) covering six pick slots.
     let champs = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
     let meta = MetaData {
         win_rates: HashMap::from([
@@ -481,8 +482,8 @@ fn compute_reports_feasibility_pruning_rate_and_alpha_beta_prunes_nothing() {
         .collect();
 
     // max_depth 4 is the bound being compared; the budget is set far above it so a slow
-    // (debug, loaded) machine cannot cut the no-ab search early and report fewer nodes than
-    // the ab search, which failed the >= below once in the 2026-12-24 baseline.
+    // (debug, loaded) machine cannot cut either arm early (it did once, in the
+    // 2026-12-24 baseline); the depth asserts below check that neither was cut.
     let mut req_ab = default_request(state.clone());
     req_ab.our_pool = pool_with(&champs);
     req_ab.opp_pool = pool_with(&champs);

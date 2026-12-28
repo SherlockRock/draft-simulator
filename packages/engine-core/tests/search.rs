@@ -334,10 +334,50 @@ fn tree_size(node: &engine_core::search::TreeNode) -> usize {
 /// Ten champions, two per role, so feasibility holds through a few plies.
 const TEN: [&str; 10] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
 
+/// Like `fast_forward_to_slot`, but the locked picks are real champions, so a
+/// prefix never makes feasibility reject every candidate (`fillerN` picks
+/// have no metadata and match no role). Each side's k-th pick plays role k,
+/// so a side's picks always take distinct roles and the pool (`TEN`, two per
+/// role) can complete either comp. Bans stay fillers: they need no role.
+fn role_valid_prefix(slot: usize, ctx: &mut EvalContext) -> DraftState {
+    let roles = [Role::Top, Role::Jungle, Role::Middle, Role::Adc, Role::Support];
+    let mut state = DraftState::default();
+    for i in 0..slot {
+        match (TURN_SEQUENCE[i].action_type, TURN_SEQUENCE[i].side) {
+            (ActionType::Ban, Side::Blue) => state.blue_bans.push(format!("filler{i}")),
+            (ActionType::Ban, Side::Red) => state.red_bans.push(format!("filler{i}")),
+            (ActionType::Pick, side) => {
+                let picks = if side == Side::Blue { &mut state.blue_picks } else { &mut state.red_picks };
+                let id = format!("{}{}", if side == Side::Blue { "BP" } else { "RP" }, picks.len());
+                Arc::make_mut(&mut ctx.champion_meta).insert(
+                    id.clone(),
+                    ChampionMeta { id: id.clone(), positions: vec![roles[picks.len()]], ..Default::default() },
+                );
+                picks.push(id);
+            }
+        }
+    }
+    state
+}
+
+/// Every composite in the tree is finite (the inert property's premise; a NaN
+/// would also compare equal as a Debug string).
+fn all_finite(node: &engine_core::search::TreeNode) -> bool {
+    node.scores.composite.is_finite()
+        && node.scores.composite_per_side.blue.is_finite()
+        && node.scores.composite_per_side.red.is_finite()
+        && node.children.iter().all(all_finite)
+}
+
 fn params(max_depth: usize, disable_alpha_beta: bool) -> SearchParams {
     SearchParams {
-        branch_width: 5,
-        pair_branch_width: 5,
+        // Wide enough for all of `TEN` (10 singles, 45 pairs). Both widths
+        // truncate by value BEFORE the feasibility filter, so a narrow width
+        // with tied scores can keep only infeasible candidates (same-role
+        // pairs, or no champion for the last missing role) and leave the
+        // node with no children, which would make the property vacuous there.
+        branch_width: 10,
+        pair_branch_width: 50,
         max_depth,
         disable_alpha_beta,
         single_pair_top_k: 32,
@@ -352,7 +392,8 @@ proptest! {
     /// self-optimization `alpha` holds the request side's best value and
     /// `beta` is only raised past +inf, which a finite score never does, so
     /// `alpha >= beta` cannot hold and `disable_alpha_beta` changes nothing:
-    /// the same tree, bit for bit, and the same node counts. Every
+    /// the same tree (equal Debug output, every score finite) and the same
+    /// node counts. Every
     /// `nodes_pruned` is a feasibility reject. This replaces an `#[ignore]`d
     /// minimax property that no longer described the engine. A change that
     /// revives a cutoff must replace this test with a soundness check, not
@@ -364,11 +405,9 @@ proptest! {
         blue_side in any::<bool>(),
         win_rates in prop::collection::vec(0.0f64..1.0, 10),
     ) {
-        let mut state = DraftState::default();
-        fast_forward_to_slot(&mut state, slot);
-
         let mut ctx = ctx_with_pool(&TEN);
         ctx.side = if blue_side { Side::Blue } else { Side::Red };
+        let state = role_valid_prefix(slot, &mut ctx);
         for (id, w) in TEN.iter().zip(win_rates.iter()) {
             Arc::make_mut(&mut ctx.meta).win_rates.insert((*id).into(), *w);
         }
@@ -379,6 +418,10 @@ proptest! {
         let (tree_no_ab, stats_no_ab) =
             search_with_stats(&state, &params(max_depth, true), &ctx, &cancel).unwrap();
 
+        // Not vacuous: the root branches at every slot (with the request side
+        // to move at the root in about half the cases), and scores are finite.
+        prop_assert!(tree_no_ab.children.len() >= 2, "root must branch at slot {}", slot);
+        prop_assert!(all_finite(&tree_no_ab));
         prop_assert_eq!(format!("{tree_ab:?}"), format!("{tree_no_ab:?}"));
         prop_assert_eq!(stats_ab.nodes_evaluated, stats_no_ab.nodes_evaluated);
         prop_assert_eq!(stats_ab.nodes_pruned, stats_no_ab.nodes_pruned);
@@ -386,12 +429,15 @@ proptest! {
     }
 }
 
-/// The one input on which the dormant cutoff fires: a +inf composite. The request
-/// side's best value reaches +inf, `alpha >= beta` holds (+inf >= +inf), and
-/// because `alpha` is passed down, every node searched after that keeps only
-/// its first child. JSON cannot carry inf, so production meta can't trigger
-/// it, but nothing on the engine path checks finiteness. This pins the hazard
-/// down so that a change to it, or to the cutoff, is deliberate.
+/// The one input on which the dormant cutoff fires: a +inf composite. Once the
+/// request side's best value at one of its nodes reaches +inf, `alpha >= beta`
+/// holds (+inf >= +inf) and that node drops its remaining children. `alpha`
+/// is passed by value, so an opponent node above keeps branching, but each of
+/// the request side's nodes under it cuts after its first +inf child. JSON
+/// cannot carry inf directly; nothing on the engine path checks finiteness,
+/// though, and weights near `f64::MAX` could overflow to it. This pins both
+/// cutoffs (the single loop at the root, the pair loop below) so that a
+/// change to them, or to the hazard, is deliberate.
 #[test]
 fn alpha_beta_cutoff_fires_only_on_a_non_finite_score() {
     let mut state = DraftState::default();
@@ -428,6 +474,18 @@ fn alpha_beta_cutoff_fires_only_on_a_non_finite_score() {
     assert_eq!(inf_ab.scores.composite, f64::INFINITY);
     assert_eq!(inf_ab.children.len(), 1, "the cutoff drops every root sibling after the first +inf child");
     assert_eq!(inf_no_ab.children.len(), finite_no_ab.children.len());
+    // Pair loop: under the root's first child, Red's pair options (slots 7-8)
+    // each lead to a Blue pair node (slots 9-10) whose first pair is +inf.
+    // With the flag on, each of those Blue pair nodes keeps one child.
+    let red_options_ab = &inf_ab.children[0].children;
+    let red_options_no_ab = &inf_no_ab.children[0].children;
+    assert!(red_options_ab.len() > 1, "Red (opponent) keeps branching: alpha is passed by value");
+    assert_eq!(red_options_ab.len(), red_options_no_ab.len());
+    for (ab, no_ab) in red_options_ab.iter().zip(red_options_no_ab) {
+        assert_eq!(ab.slots, vec![7, 8]);
+        assert_eq!(ab.children.len(), 1, "the pair cutoff drops Blue's pairs after the first +inf one");
+        assert!(no_ab.children.len() > 1, "without the flag, Blue's pair node branches");
+    }
     assert!(
         tree_size(&inf_ab) < tree_size(&inf_no_ab),
         "with the flag on, the +inf search is smaller: {} vs {}",
