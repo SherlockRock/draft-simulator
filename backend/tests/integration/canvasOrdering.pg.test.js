@@ -22,6 +22,7 @@ const auth = require("../../middleware/auth");
 const socketService = require("../../middleware/socketService");
 const canvasMutations = require("../../services/canvasMutations");
 const canvasVersion = require("../../services/canvasVersion");
+const draftPlacements = require("../../services/draftPlacements");
 
 /**
  * Canvas broadcast ordering against a real Postgres: the races the model
@@ -39,8 +40,8 @@ const run = TEST_PG_URL ? describe : describe.skip;
 // tests/setup/canvasVersionStub.js swaps services/canvasVersion for an
 // in-memory counter; these tests need the real SQL, so they load a fresh copy
 // and patch it over the shared module object for their duration.
-function realCanvasVersion() {
-  const modulePath = require.resolve("../../services/canvasVersion");
+function realModule(relativePath) {
+  const modulePath = require.resolve(relativePath);
   const stubbed = require.cache[modulePath];
   delete require.cache[modulePath];
   const fresh = require(modulePath);
@@ -50,16 +51,22 @@ function realCanvasVersion() {
 
 const USER_ID = randomUUID();
 let stubbedVersion;
+let stubbedPlacements;
 let events;
 
 function buildApp() {
-  for (const route of ["../../routes/canvas", "../../routes/users"]) {
+  for (const route of [
+    "../../routes/canvas",
+    "../../routes/users",
+    "../../routes/drafts",
+  ]) {
     delete require.cache[require.resolve(route)];
   }
   const app = express();
   app.use(express.json());
   app.use("/api/canvas", require("../../routes/canvas"));
   app.use("/api/users", require("../../routes/users"));
+  app.use("/api/drafts", require("../../routes/drafts"));
   return app;
 }
 
@@ -85,10 +92,18 @@ const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
  * The refetch reads the real database, like the editor's GET.
  */
 function createClient(canvasId) {
-  const state = { cards: new Map(), name: null, description: null };
+  const state = {
+    cards: new Map(),
+    winners: new Map(),
+    name: null,
+    description: null,
+  };
   let refetches = 0;
   const applySnapshot = (snapshot) => {
     state.cards = new Map(snapshot.drafts.map((d) => [d.draft_id, d.positionX]));
+    state.winners = new Map(
+      snapshot.drafts.map((d) => [d.draft_id, d.Draft?.winner ?? null]),
+    );
     if (snapshot.canvas) {
       state.name = snapshot.canvas.name;
       state.description = snapshot.canvas.description ?? null;
@@ -97,7 +112,13 @@ function createClient(canvasId) {
   const readDatabase = async () => {
     const [canvas, cards] = await Promise.all([
       Canvas.findByPk(canvasId, { raw: true }),
-      CanvasDraft.findAll({ where: { canvas_id: canvasId }, raw: true }),
+      CanvasDraft.findAll({
+        where: { canvas_id: canvasId },
+        include: [{ model: Draft, attributes: ["winner"] }],
+        order: [["draft_id", "ASC"]],
+        raw: true,
+        nest: true,
+      }),
     ]);
     return { canvas, cards };
   };
@@ -118,6 +139,15 @@ function createClient(canvasId) {
     draftPositionsUpdated: (data) =>
       versionGate.offer(data.version, "delta", () => {
         for (const p of data.positions) state.cards.set(p.draft_id, p.positionX);
+      }),
+    canvasDraftUpdated: (data) =>
+      versionGate.offer(data.version, "delta", () => {
+        if (data.draft?.winner !== undefined) {
+          state.winners.set(data.draftId, data.draft.winner);
+        }
+        if (data.placement?.positionX !== undefined) {
+          state.cards.set(data.draftId, data.placement.positionX);
+        }
       }),
     canvasMetaUpdated: (data) =>
       versionGate.offer(data.version, "delta", () => {
@@ -160,7 +190,9 @@ run("canvas broadcast ordering (real Postgres)", () => {
     if (!CanvasDraft.associations.Draft) setupAssociations(sequelize);
     await migrate(sequelize);
     stubbedVersion = { ...canvasVersion };
-    Object.assign(canvasVersion, realCanvasVersion());
+    Object.assign(canvasVersion, realModule("../../services/canvasVersion"));
+    stubbedPlacements = { ...draftPlacements };
+    Object.assign(draftPlacements, realModule("../../services/draftPlacements"));
     await User.create({
       id: USER_ID,
       name: "ordering-test",
@@ -170,6 +202,7 @@ run("canvas broadcast ordering (real Postgres)", () => {
 
   afterAll(async () => {
     if (stubbedVersion) Object.assign(canvasVersion, stubbedVersion);
+    if (stubbedPlacements) Object.assign(draftPlacements, stubbedPlacements);
     await sequelize.close();
   });
 
@@ -187,9 +220,9 @@ run("canvas broadcast ordering (real Postgres)", () => {
     });
   });
 
-  async function canvasWithCards(count) {
+  async function canvasWithCards(count, name = "Board") {
     const canvasId = randomUUID();
-    await Canvas.create({ id: canvasId, name: "Board", description: "old" });
+    await Canvas.create({ id: canvasId, name, description: "old" });
     await UserCanvas.create({ user_id: USER_ID, canvas_id: canvasId, permissions: "admin" });
     const draftIds = [];
     for (let i = 0; i < count; i += 1) {
@@ -383,6 +416,9 @@ run("canvas broadcast ordering (real Postgres)", () => {
   it("a canvas JSON import whose snapshot read fails after commit answers 200, versioned", async () => {
     const { canvasId } = await canvasWithCards(0);
     const before = await versionOf(canvasId);
+    // An editor already open on the canvas: it must catch up on its own.
+    const client = createClient(canvasId);
+    await client.seed();
     // Before buildApp, so a route that destructured it gets the failing one.
     vi.spyOn(canvasProjections, "buildCanvasSnapshot").mockRejectedValue(
       new Error("read failed"),
@@ -402,9 +438,13 @@ run("canvas broadcast ordering (real Postgres)", () => {
     expect(await CanvasDraft.count({ where: { canvas_id: canvasId } })).toBe(1);
     expect(await versionOf(canvasId)).toBe(before + 1);
 
-    const client = createClient(canvasId);
-    await client.seed();
+    // No snapshot went out; the open editor's version poll finds the advance
+    // and refetches.
+    expect(events.filter((e) => e.room === canvasId)).toEqual([]);
+    expect(client.state.cards.size).toBe(0);
+    await client.poll();
     expect(client.state.cards.size).toBe(1);
+    expect(client.refetches()).toBe(1);
     client.dispose();
   });
 
@@ -452,5 +492,182 @@ run("canvas broadcast ordering (real Postgres)", () => {
     ]);
     const updates = events.filter((e) => e.event === "vertexUpdated");
     expect(updates.map((e) => typeof e.payload.version)).toEqual(["number", "number"]);
+  });
+
+  // ---- Round 2 ----
+
+  /** Park the first CanvasDraft.findAll matching `match`, after it returned. */
+  function parkFindAll(match) {
+    const parked = gate();
+    const release = gate();
+    const realFindAll = CanvasDraft.findAll.bind(CanvasDraft);
+    let armed = true;
+    vi.spyOn(CanvasDraft, "findAll").mockImplementation(async (options) => {
+      const rows = await realFindAll(options);
+      if (armed && match(options ?? {})) {
+        armed = false;
+        parked.open();
+        await release.opened;
+      }
+      return rows;
+    });
+    return { parked, release };
+  }
+
+  function overwriteImportOf(name) {
+    return {
+      exportData: {
+        exportedAt: "2026-12-27T00:00:00.000Z",
+        canvases: [{ id: "source-canvas", name, drafts: [], groups: [] }],
+        versusSeries: [],
+      },
+      options: {
+        canvasIds: ["source-canvas"],
+        versusSeriesIds: [],
+        dedupeStrategy: "overwrite",
+        canvasImportMode: "new_canvases",
+      },
+    };
+  }
+
+  async function expectConverged(client, canvasId) {
+    client.deliver(events.filter((e) => e.room === canvasId));
+    await client.poll();
+    const { cards } = await client.readDatabase();
+    expect(client.state.cards).toEqual(
+      new Map(cards.map((c) => [c.draft_id, c.positionX])),
+    );
+    expect(client.state.winners).toEqual(
+      new Map(cards.map((c) => [c.draft_id, c.Draft?.winner ?? null])),
+    );
+  }
+
+  it("an edit to a shared Draft cannot miss a canvas the Draft is being imported onto", async () => {
+    const app = buildApp();
+    const { canvasId: canvasA, draftIds } = await canvasWithCards(1);
+    const { canvasId: canvasB } = await canvasWithCards(0);
+    const [draftId] = draftIds;
+    const clientB = createClient(canvasB);
+    await clientB.seed();
+
+    // Park the edit right after it discovered the Draft's placements (only A).
+    const { parked, release } = parkFindAll(
+      (o) =>
+        [].concat(o.where?.draft_id).includes(draftId) &&
+        o.attributes?.includes("canvas_id"),
+    );
+    const editing = request(app)
+      .put(`/api/canvas/${canvasA}/draft/${draftId}`)
+      .send({ winner: "blue" })
+      .then((r) => r);
+    await parked.opened;
+
+    // Meanwhile the same Draft is imported onto B. Either it commits now (and
+    // its snapshot must not miss the edit), or it waits for the edit.
+    const importing = request(app)
+      .post(`/api/canvas/${canvasB}/import/draft`)
+      .send({ draftId })
+      .then((r) => r);
+    await Promise.race([importing, waitForLockWait()]);
+    release.open();
+    const [edited, imported] = await Promise.all([editing, importing]);
+    expect(edited.status).toBe(200);
+    expect(imported.status).toBe(201);
+
+    await expectConverged(clientB, canvasB);
+    expect(clientB.state.winners.get(draftId)).toBe("blue");
+    clientB.dispose();
+  });
+
+  it("deleting a Draft re-versions and re-broadcasts every canvas it was on", async () => {
+    const app = buildApp();
+    const { canvasId, draftIds } = await canvasWithCards(2);
+    const client = createClient(canvasId);
+    await client.seed();
+    const before = await versionOf(canvasId);
+
+    const res = await request(app).delete(`/api/drafts/${draftIds[0]}`);
+    expect(res.status).toBe(200);
+    expect(await versionOf(canvasId)).toBe(before + 1);
+
+    await expectConverged(client, canvasId);
+    expect(client.state.cards.has(draftIds[0])).toBe(false);
+    client.dispose();
+  });
+
+  it("an overwrite import re-versions other canvases its destroyed Drafts were on", async () => {
+    const app = buildApp();
+    const name = `Board ${randomUUID()}`;
+    const { draftIds } = await canvasWithCards(1, name);
+    const { canvasId: other } = await canvasWithCards(1);
+    // The overwritten canvas's Draft also sits on another canvas.
+    await CanvasDraft.create({
+      canvas_id: other,
+      draft_id: draftIds[0],
+      positionX: 5,
+      positionY: 5,
+    });
+    const client = createClient(other);
+    await client.seed();
+    expect(client.state.cards.size).toBe(2);
+
+    const res = await request(app).post("/api/users/me/import").send(overwriteImportOf(name));
+    expect(res.status).toBe(200);
+
+    await expectConverged(client, other);
+    expect(client.state.cards.size).toBe(1);
+    client.dispose();
+  });
+
+  it("a move and an overwrite import of the same canvas cannot deadlock", async () => {
+    const app = buildApp();
+    const name = `Board ${randomUUID()}`;
+    const { canvasId, draftIds } = await canvasWithCards(2, name);
+
+    // Park the move holding its Card row locks, before its Canvas bump.
+    const { parked, release } = parkFindAll(
+      (o) => o.lock && o.where?.canvas_id === canvasId,
+    );
+    const moving = request(app)
+      .put(`/api/canvas/${canvasId}/draft-positions`)
+      .send({
+        positions: draftIds.map((draftId, i) => ({
+          draft_id: draftId,
+          positionX: 100,
+          positionY: i * 10,
+        })),
+      })
+      .then((r) => r);
+    await parked.opened;
+
+    const importing = request(app)
+      .post("/api/users/me/import")
+      .send(overwriteImportOf(name))
+      .then((r) => r);
+    expect(await waitForLockWait()).toBe(true);
+    release.open();
+    const [moved, imported] = await Promise.all([moving, importing]);
+    expect(imported.status).toBe(200);
+    expect([200, 404]).toContain(moved.status);
+    expect(await CanvasDraft.count({ where: { canvas_id: canvasId } })).toBe(0);
+  }, 15000);
+
+  it("GET /version reports the pick revisions, so a dropped last pick event is detectable", async () => {
+    // Before buildApp: the route destructures it at require time.
+    vi.spyOn(auth, "getUserFromRequest").mockResolvedValue({ id: USER_ID });
+    const app = buildApp();
+    const { canvasId, draftIds } = await canvasWithCards(2);
+    const first = await request(app).get(`/api/canvas/${canvasId}/version`);
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ poolsRevision: 0 });
+
+    // A pick commit moves the Draft's own revision, not the canvas version.
+    await Draft.update(
+      { picksVersion: sequelize.literal('"picksVersion" + 1') },
+      { where: { id: draftIds[0] } },
+    );
+    const second = await request(app).get(`/api/canvas/${canvasId}/version`);
+    expect(second.body.version).toBe(first.body.version);
+    expect(second.body.picksRevision).toBe(first.body.picksRevision + 1);
   });
 });
