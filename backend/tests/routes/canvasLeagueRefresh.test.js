@@ -224,6 +224,13 @@ beforeEach(() => {
     return db.drafts.filter((d) => d.versus_draft_id === where.versus_draft_id).map((d) => ({ ...d }));
   });
   vi.spyOn(CanvasDraft, "findAll").mockImplementation(async ({ where }) => {
+    if (where.draft_id) {
+      // Which canvases show an updated game.
+      const ids = [].concat(where.draft_id);
+      return db.cards
+        .filter((c) => ids.includes(c.draft_id))
+        .map((c) => ({ canvas_id: c.canvas_id }));
+    }
     calls.push("CanvasDraft.findAll");
     return db.cards
       .filter((c) => c.canvas_id === where.canvas_id && c.group_id === where.group_id)
@@ -268,9 +275,15 @@ beforeEach(() => {
   });
   vi.spyOn(CanvasDraft, "update");
   // The canvas version is bumped as the write transaction's last statement.
-  vi.spyOn(canvasVersion, "bumpCanvasVersion").mockImplementation(async () => {
+  // Every canvas showing a changed game or the series, in one call.
+  vi.spyOn(CanvasGroup, "findAll").mockImplementation(async ({ where }) =>
+    db.group.versus_draft_id === where.versus_draft_id
+      ? [{ canvas_id: db.group.canvas_id }]
+      : [],
+  );
+  vi.spyOn(canvasVersion, "bumpCanvasVersions").mockImplementation(async (ids) => {
     calls.push("bump");
-    return 7;
+    return new Map([...new Set(ids)].map((id) => [id, 7]));
   });
   // The snapshot as clients get it: the group with linked teams (rosters
   // allowed, Q5 A) and the cards with their Drafts.
@@ -401,7 +414,8 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
 
     expect(calls.slice(calls.indexOf("commit"))).toEqual(["commit", "snapshot", "emit"]);
     expect(calls[calls.indexOf("commit") - 1]).toBe("bump");
-    expect(canvasVersion.bumpCanvasVersion).toHaveBeenCalledExactlyOnceWith(CANVAS, expect.anything());
+    expect(canvasVersion.bumpCanvasVersions).toHaveBeenCalledTimes(1);
+    expect(new Set(canvasVersion.bumpCanvasVersions.mock.calls[0][0])).toEqual(new Set([CANVAS]));
     expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledTimes(1);
     expect(canvasProjections.buildCanvasSnapshot).toHaveBeenCalledWith(CANVAS, 7);
     expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
@@ -490,6 +504,24 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
     expect(db.drafts[0]).toMatchObject({ picks: picks("Live"), picksVersion: 5, lastPickMutationId: null, winner: null });
   });
 
+  it("a game updated in place also re-broadcasts every other canvas it is linked onto", async () => {
+    db.drafts = [draftRow(D0, 0, { winner: null, completed: false, picksVersion: 4 })];
+    db.games = [gameRow(0, { picks: picks("Live"), winner: null, complete: false })];
+    db.series = { ...db.series, status: "in_progress", complete: false };
+    // The same game Draft, linked onto another canvas by an import.
+    db.cards.push({ id: "cd-elsewhere", canvas_id: "other-canvas", group_id: null, draft_id: D0 });
+    const res = await press();
+    expect(res.status).toBe(200);
+    expect(new Set(canvasVersion.bumpCanvasVersions.mock.calls[0][0])).toEqual(
+      new Set([CANVAS, "other-canvas"]),
+    );
+    const rooms = socketService.emitToRoom.mock.calls.map(([room, event]) => [room, event]);
+    expect(rooms).toEqual([
+      [CANVAS, "canvasUpdate"],
+      ["other-canvas", "canvasUpdate"],
+    ]);
+  });
+
   it("names rewritten from the linked teams on group and VersusDraft; gameType and group name kept", async () => {
     db.series = {
       ...db.series,
@@ -518,7 +550,7 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
     const res = await press();
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ added: 0, updated: 0, series: { status: "finished", complete: true } });
-    expect(canvasVersion.bumpCanvasVersion).not.toHaveBeenCalled();
+    expect(canvasVersion.bumpCanvasVersions).not.toHaveBeenCalled();
     expect(canvasProjections.buildCanvasSnapshot).not.toHaveBeenCalled();
     expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
@@ -537,7 +569,7 @@ describe("POST /api/canvas/:canvasId/group/:groupId/league-refresh", () => {
     expect(second.status).toBe(200);
     expect(second.body).toEqual({ added: 0, updated: 0, series: { status: "finished", complete: true } });
     expect(socketService.emitToRoom).toHaveBeenCalledTimes(1);
-    expect(canvasVersion.bumpCanvasVersion).toHaveBeenCalledTimes(1);
+    expect(canvasVersion.bumpCanvasVersions).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(db.drafts)).toBe(draftsAfter);
     expect(JSON.stringify(db.cards)).toBe(cardsAfter);
   });

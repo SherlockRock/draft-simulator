@@ -106,22 +106,33 @@ router.post(
         level: "edit",
       });
 
-      const { changed, result, version } = await refresh.refreshLeagueGroup({
-        canvasId,
-        groupId,
-      });
+      const { changed, result, version, versions } =
+        await refresh.refreshLeagueGroup({
+          canvasId,
+          groupId,
+        });
 
       if (!changed) {
         return res.status(200).json(result);
       }
 
-      // Bumped inside the refresh's transaction, last (services/canvasVersion).
+      // Bumped inside the refresh's transaction, last (services/canvasVersion):
+      // this canvas, plus every other canvas showing an updated game or the
+      // renamed series.
       const snapshot = await canvasProjections.buildCommittedCanvasSnapshot(
         canvasId,
         version,
       );
       res.status(200).json(result);
       if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+      for (const [otherId, otherVersion] of versions ?? []) {
+        if (otherId === canvasId) continue;
+        const other = await canvasProjections.buildCommittedCanvasSnapshot(
+          otherId,
+          otherVersion,
+        );
+        if (other) socketService.emitToRoom(otherId, "canvasUpdate", other);
+      }
     } catch (error) {
       if (
         respondCanvasMutationError(res, error, {

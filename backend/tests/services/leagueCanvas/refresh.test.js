@@ -106,6 +106,8 @@ let groupRow;
 let versusDraftRow;
 let drafts;
 let cards;
+let placements;
+let seriesGroups;
 let games;
 let seriesState;
 let ids;
@@ -148,6 +150,8 @@ beforeEach(() => {
   };
   drafts = [draftRow(D0, 0)];
   cards = [{ id: "cd-0", draft_id: D0, positionX: 0, positionY: FIRST_Y }];
+  placements = [{ canvas_id: CANVAS }];
+  seriesGroups = [{ canvas_id: CANVAS }];
   games = [gameRow(0)];
   seriesState = {
     id: SERIES,
@@ -175,9 +179,19 @@ beforeEach(() => {
     calls.push("Draft.findAll");
     return drafts;
   });
-  vi.spyOn(CanvasDraft, "findAll").mockImplementation(async () => {
+  vi.spyOn(CanvasDraft, "findAll").mockImplementation(async (options) => {
+    // The placements read (which canvases show an updated game) vs the
+    // group's cards read.
+    if (options?.where?.draft_id) {
+      calls.push("CanvasDraft.findAll(placements)");
+      return placements;
+    }
     calls.push("CanvasDraft.findAll");
     return cards;
+  });
+  vi.spyOn(CanvasGroup, "findAll").mockImplementation(async () => {
+    calls.push("CanvasGroup.findAll(series groups)");
+    return seriesGroups;
   });
   vi.spyOn(LeagueGame, "findAll").mockImplementation(async () => {
     calls.push("LeagueGame.findAll");
@@ -454,6 +468,39 @@ describe("refreshLeagueGroup: updates (Q2 B, Q3 A)", () => {
     expect(values.picksVersion.val).toBe('"picksVersion" + 1');
   });
 
+  it("a game updated in place re-versions every OTHER canvas showing it, in the same transaction", async () => {
+    const canvasVersion = require("../../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersions");
+    games = [gameRow(0, { picks: picks("New"), complete: false, winner: null })];
+    drafts = [draftRow(D0, 0, { winner: null, completed: false })];
+    // The game's Draft is also linked onto another canvas.
+    placements = [{ canvas_id: CANVAS }, { canvas_id: "other-canvas" }];
+    const out = await run();
+    const placementsRead = CanvasDraft.findAll.mock.calls.find(([o]) => o?.where?.draft_id);
+    expect(placementsRead[0]).toMatchObject({ where: { draft_id: [D0] }, transaction });
+    expect(bump).toHaveBeenCalledTimes(1);
+    expect(new Set(bump.mock.calls[0][0])).toEqual(new Set([CANVAS, "other-canvas"]));
+    expect(bump.mock.calls[0][1]).toBe(transaction);
+    expect(bump.mock.invocationCallOrder[0]).toBeLessThan(
+      transaction.commit.mock.invocationCallOrder[0],
+    );
+    expect([...out.versions.keys()].sort()).toEqual([CANVAS, "other-canvas"].sort());
+    expect(out.version).toBe(out.versions.get(CANVAS));
+  });
+
+  it("a renamed series re-versions every canvas that shows the series", async () => {
+    const canvasVersion = require("../../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersions");
+    seriesState = { ...seriesState, Team1: { id: T2, name: "Zeta Wolves Renamed" } };
+    seriesGroups = [{ canvas_id: CANVAS }, { canvas_id: "series-elsewhere" }];
+    await run();
+    expect(CanvasGroup.findAll.mock.calls[0][0]).toMatchObject({
+      where: { versus_draft_id: VD },
+      transaction,
+    });
+    expect(new Set(bump.mock.calls[0][0])).toEqual(new Set([CANVAS, "series-elsewhere"]));
+  });
+
   it("sides and first pick follow the mirror without a picksVersion bump", async () => {
     drafts = [draftRow(D0, 0, { firstPick: "red", blueSideTeam: 1 })];
     await run();
@@ -506,6 +553,7 @@ describe("refreshLeagueGroup: nothing to do, idempotence, privacy", () => {
     const out = await run();
     expect(out).toEqual({
       version: null,
+      versions: new Map(),
       changed: false,
       result: { added: 0, updated: 0, series: { status: "finished", complete: true } },
     });

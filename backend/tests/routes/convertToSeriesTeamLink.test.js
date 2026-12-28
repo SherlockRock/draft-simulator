@@ -224,6 +224,21 @@ describe("POST convert-to-series team linking", () => {
     expect(res.body.group.team1_id).toBe(T_BLUE);
     expect(res.body.group.Team1).toMatchObject({ id: T_BLUE, name: "MEOW" });
   });
+
+  it("returns its version, with the response row read after the bump, before the commit", async () => {
+    const canvasVersion = require("../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion").mockResolvedValue(31);
+    const res = await convert({});
+    expect(res.status).toBe(201);
+    expect(res.body.version).toBe(31);
+    const hydrate = CanvasGroup.findOne.mock.calls.findIndex(([o]) => o?.include);
+    expect(hydrate).toBeGreaterThan(-1);
+    const readOrder = CanvasGroup.findOne.mock.invocationCallOrder[hydrate];
+    // A move of this group committed between an earlier read and the bump
+    // would otherwise ride out under this newer version, stale.
+    expect(bump.mock.invocationCallOrder[0]).toBeLessThan(readOrder);
+    expect(readOrder).toBeLessThan(transaction.commit.mock.invocationCallOrder[0]);
+  });
 });
 
 // Teams T3 Task 5 (Q2 A): a team already linked on a group of this canvas may be

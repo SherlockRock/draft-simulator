@@ -97,6 +97,30 @@ beforeEach(() => {
 const emittedEvents = () =>
   socketService.emitToRoom.mock.calls.map((call) => call[1]);
 
+describe("PUT /:canvasId/group/:groupId response version", () => {
+  it("returns the version the write committed at, with the row read before the commit", async () => {
+    const canvasVersion = require("../../services/canvasVersion");
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersion").mockResolvedValue(57);
+    const res = await request(buildCanvasApp())
+      .put("/api/canvas/c-1/group/g-1")
+      .send({ positionX: 60, width: 640, height: 400 });
+    expect(res.status).toBe(200);
+    expect(res.body.version).toBe(57);
+    expect(socketService.emitToRoom.mock.calls[0][2].version).toBe(57);
+    // The response row: read inside the write transaction, AFTER the bump
+    // and BEFORE the commit, so it is exactly the state at that version.
+    const transaction = CanvasGroup.findOne.mock.calls[0][0].transaction;
+    const responseRead = CanvasGroup.findOne.mock.calls.findIndex(
+      ([options]) => options.include !== undefined,
+    );
+    expect(responseRead).toBeGreaterThan(0);
+    expect(CanvasGroup.findOne.mock.calls[responseRead][0].transaction).toBe(transaction);
+    const readOrder = CanvasGroup.findOne.mock.invocationCallOrder[responseRead];
+    expect(bump.mock.invocationCallOrder[0]).toBeLessThan(readOrder);
+    expect(readOrder).toBeLessThan(transaction.commit.mock.invocationCallOrder[0]);
+  });
+});
+
 describe("PUT /:canvasId/group/:groupId broadcast selection", () => {
   // This is the RESIZE route. The container drag — the only caller that ever
   // sent a bare position — commits through `PUT /draft-positions` since 5a-2,

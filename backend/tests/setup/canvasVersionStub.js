@@ -10,6 +10,13 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const canvasVersion = require("../../services/canvasVersion");
 const { Canvas } = require("../../models/Canvas");
+const draftPlacements = require("../../services/draftPlacements");
+
+// The Draft row lock (services/draftPlacements) is a FOR UPDATE with nothing
+// to assert without a database; the placement read after it stays real, so
+// the route tests' CanvasDraft.findAll stubs still drive the fan-out. The
+// real-Postgres tests put the real lock back.
+draftPlacements.lockDrafts = async () => {};
 
 let next = 0;
 canvasVersion.bumpCanvasVersion = async () => {
@@ -25,6 +32,10 @@ canvasVersion.bumpCanvasVersions = async (canvasIds) => {
   return versions;
 };
 canvasVersion.readCanvasVersion = async () => next;
+canvasVersion.readRowRevisions = async () => ({
+  picksRevision: 0,
+  poolsRevision: 0,
+});
 // The write runs, then takes the next version, as the real one bumps last
 // before commit. When the test has mocked sequelize.transaction, the work runs
 // inside the test's transaction (managed: `fn => fn(t)`; unmanaged:

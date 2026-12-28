@@ -362,15 +362,40 @@ async function refreshOnce({ canvasId, groupId }) {
 
     const changed =
       appends.length > 0 || updates.length > 0 || renamedGroup || renamedSeries;
-    // Last statement before commit, only for a real change: the refresh and
-    // its canvas version commit together (services/canvasVersion).
-    const version = changed
-      ? await canvasVersion.bumpCanvasVersion(canvasId, transaction)
-      : null;
+    // The updated games and the renamed series can sit on OTHER canvases too
+    // (imports link a Draft or a series elsewhere), and each of those changed
+    // with this commit. Their Draft rows and the VersusDraft are locked above
+    // (FOR UPDATE), so no canvas can gain one of them before this commit and
+    // these reads are complete.
+    const affected = [canvasId];
+    if (updates.length > 0) {
+      const placements = await CanvasDraft.findAll({
+        where: { draft_id: updates.map((update) => update.id) },
+        attributes: ["canvas_id"],
+        raw: true,
+        transaction,
+      });
+      affected.push(...placements.map((row) => row.canvas_id));
+    }
+    if (renamedSeries) {
+      const groups = await CanvasGroup.findAll({
+        where: { versus_draft_id: versusDraft.id },
+        attributes: ["canvas_id"],
+        raw: true,
+        transaction,
+      });
+      affected.push(...groups.map((row) => row.canvas_id));
+    }
+    // Last statements before commit, only for a real change: the refresh and
+    // every affected canvas's version commit together (services/canvasVersion).
+    const versions = changed
+      ? await canvasVersion.bumpCanvasVersions(affected, transaction)
+      : new Map();
     await transaction.commit();
     return {
       changed,
-      version,
+      version: versions.get(canvasId) ?? null,
+      versions,
       result: {
         added: appends.length,
         updated: updates.length,

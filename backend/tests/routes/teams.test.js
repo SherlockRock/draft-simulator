@@ -337,15 +337,34 @@ describe("teams CRUD routes", () => {
     expect(res.status).toBe(404);
   });
 
-  it("DELETE /:id destroys an owned team", async () => {
-    const destroy = vi.fn();
-    vi.spyOn(Team, "findByPk").mockResolvedValue(pickup({ destroy }));
+  it("DELETE /:id destroys an owned team and re-versions the canvases it was linked on", async () => {
+    const sequelize = require("../../config/database");
+    const canvasVersion = require("../../services/canvasVersion");
+    const canvasProjections = require("../../routes/canvasProjections");
+    const socketService = require("../../middleware/socketService");
+    const tx = { tx: true };
+    vi.spyOn(sequelize, "transaction").mockImplementation(async (fn) => fn(tx));
+    vi.spyOn(Team, "findByPk").mockResolvedValue(pickup({ id: "t1" }));
+    const lock = vi.spyOn(Team, "findAll").mockResolvedValue([{ id: "t1" }]);
+    const destroy = vi.spyOn(Team, "destroy").mockResolvedValue(1);
+    vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([{ canvas_id: "c1" }]);
+    const bump = vi
+      .spyOn(canvasVersion, "bumpCanvasVersions")
+      .mockResolvedValue(new Map([["c1", 3]]));
+    vi.spyOn(canvasProjections, "buildCommittedCanvasSnapshot").mockResolvedValue({
+      canvas: { id: "c1" },
+      version: 3,
+    });
+    const emit = vi.spyOn(socketService, "emitToRoom").mockImplementation(() => {});
 
     const res = await request(buildApp()).delete("/api/teams/t1");
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true });
-    expect(destroy).toHaveBeenCalled();
+    expect(lock).toHaveBeenCalledWith(expect.objectContaining({ lock: true, transaction: tx }));
+    expect(destroy).toHaveBeenCalledWith({ where: { id: ["t1"] }, transaction: tx });
+    expect(bump).toHaveBeenCalledWith(["c1"], tx);
+    expect(emit).toHaveBeenCalledWith("c1", "canvasUpdate", { canvas: { id: "c1" }, version: 3 });
   });
 
   it("DELETE /:id is 404 for another user's unlinked pickup, 403 when seen through a canvas, 403 for imported", async () => {

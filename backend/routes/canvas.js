@@ -11,6 +11,7 @@ const {
   CanvasPoolPlacement,
 } = require("../models/Canvas.js");
 const Draft = require("../models/Draft.js");
+const draftPlacements = require("../services/draftPlacements");
 const {
   CANVAS_DRAFT_ATTRIBUTES,
   CANVAS_DRAFT_DRAFT_INCLUDE,
@@ -509,7 +510,11 @@ router.get("/:canvasId/version", async (req, res) => {
     if (version === null) {
       return res.status(404).json({ error: "Canvas not found" });
     }
-    res.json({ version });
+    // Picks and pool champions keep their own revisions (not the canvas
+    // version); their sums let the poll catch a dropped last event of those
+    // streams too (services/canvasVersion readRowRevisions).
+    const revisions = await canvasVersion.readRowRevisions(req.params.canvasId);
+    res.json({ version, ...revisions });
   } catch (error) {
     console.error("Error loading canvas version:", error);
     res.status(500).json({ error: "Failed to load canvas version" });
@@ -793,7 +798,20 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
     // sit on several canvases (imports link it), so a Draft-field write is
     // versioned and broadcast on each of them, as the lane route does; the
     // other canvases hear only the Draft's fields, not this card's placement.
+    //
+    // The Draft row is locked FIRST, before its placements are read
+    // (services/draftPlacements): otherwise an import placing this Draft on
+    // another canvas between that read and the commit would snapshot the old
+    // content there at a version this edit never bumps.
     const deltas = await Canvas.sequelize.transaction(async (transaction) => {
+      const otherCanvasIds = contentEdited
+        ? (
+            await draftPlacements.lockDraftsAndFindCanvases(
+              [draftId],
+              transaction,
+            )
+          ).filter((id) => id !== canvasId)
+        : [];
       if (Object.keys(canvasDraftUpdates).length > 0) {
         await canvasDraft.update(canvasDraftUpdates, { transaction });
       }
@@ -803,18 +821,6 @@ router.put("/:canvasId/draft/:draftId", protect, async (req, res) => {
           { where: { id: draftId }, transaction },
         );
       }
-      const otherCanvasIds = contentEdited
-        ? (
-            await CanvasDraft.findAll({
-              where: { draft_id: draftId },
-              attributes: ["canvas_id"],
-              raw: true,
-              transaction,
-            })
-          )
-            .map((row) => row.canvas_id)
-            .filter((id) => id !== canvasId)
-        : [];
       const versions = await canvasVersion.bumpCanvasVersions(
         [canvasId, ...otherCanvasIds],
         transaction,
@@ -2270,19 +2276,21 @@ router.post(
         { transaction: t },
       );
 
+      // Last write before commit: the conversion and its version commit
+      // together (services/canvasVersion).
+      const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
+
       // Hydrate the linked teams (with rosters) onto the response so the client
       // store gets Team1/Team2 immediately — the Scout button keys on them and
-      // must not wait for the next full canvas GET. Read inside the transaction:
-      // it sees our own write, and a failure here still rolls the conversion
-      // back rather than stranding a converted group behind a 500.
+      // must not wait for the next full canvas GET. Read inside the transaction
+      // and AFTER the bump, so it is exactly the state at `version` (the editor
+      // applies it through its version gate); a failure here still rolls the
+      // conversion back rather than stranding a converted group behind a 500.
       const groupWithTeams = await CanvasGroup.findOne({
         where: { id: groupId },
         include: GROUP_INCLUDE,
         transaction: t,
       });
-
-      // Last statement before commit: the import and its version commit together.
-      const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
       await t.commit();
 
       const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
@@ -2296,6 +2304,7 @@ router.post(
             Draft: cd.Draft.toJSON(),
           })),
         },
+        version,
       });
 
       if (snapshot) {
@@ -2766,11 +2775,16 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
     // series length change labels its snapshot with it too, so its game Cards
     // never commit without a version advance.
     const version = await canvasVersion.bumpCanvasVersion(canvasId, t);
-    await t.commit();
 
+    // The response row is read AFTER the bump and BEFORE the commit, so it is
+    // exactly the state at `version`: the editor applies it through its
+    // version gate, and a row read after the commit could carry a later
+    // commit's position under this older label. (Reading after the commit
+    // could also find the row deleted, and answer 500 for a durable save.)
     const groupWithTeams = await CanvasGroup.findOne({
       where: { id: groupId },
       include: GROUP_INCLUDE,
+      transaction: t,
     });
 
     // A length change creates or destroys game Cards server-side. The saving
@@ -2788,6 +2802,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
           ["positionY", "ASC"],
           ["createdAt", "ASC"],
         ],
+        transaction: t,
       });
       responseGroup = {
         ...responseGroup,
@@ -2797,6 +2812,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
         })),
       };
     }
+    await t.commit();
     // Which socket event this update gets depends only on `updates` and
     // `lengthChanged`, both decided before the response. Only a series length
     // change needs a snapshot (it creates/destroys Cards server-side); the
@@ -2825,7 +2841,7 @@ router.put("/:canvasId/group/:groupId", protect, async (req, res) => {
       ? await buildCommittedCanvasSnapshot(canvasId, version)
       : null;
 
-    res.status(200).json({ success: true, group: responseGroup });
+    res.status(200).json({ success: true, group: responseGroup, version });
 
     // Emit appropriate socket event.
     //

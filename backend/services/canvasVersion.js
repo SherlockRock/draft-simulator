@@ -1,7 +1,13 @@
 "use strict";
 
 const { QueryTypes } = require("sequelize");
-const { Canvas } = require("../models/Canvas");
+const {
+  Canvas,
+  CanvasDraft,
+  CanvasPoolPlacement,
+} = require("../models/Canvas");
+const Draft = require("../models/Draft");
+const Pool = require("../models/Pool");
 
 /**
  * Per-canvas broadcast versions.
@@ -107,9 +113,44 @@ async function readCanvasVersion(canvasId) {
   return row ? row.version : null;
 }
 
+/**
+ * The two row streams that keep their OWN revisions instead of the canvas
+ * version: draft picks (Drafts.picksVersion, `draftUpdate`) and pool
+ * champions (Pools.version, `poolUpdate`). Each is summed over the rows on
+ * this canvas. GET /:canvasId/version returns them so the editor's poll can
+ * catch a dropped LAST pick/pool event, which no later canvas version would
+ * reveal: at an equal canvas version the client holds the same rows as the
+ * server, every revision only ever grows, so a larger server sum means some
+ * row is behind, and the client refetches.
+ *
+ * @param {string} canvasId
+ * @returns {Promise<{ picksRevision: number, poolsRevision: number }>}
+ */
+async function readRowRevisions(canvasId) {
+  const cards = CanvasDraft.getTableName();
+  const drafts = Draft.getTableName();
+  const placements = CanvasPoolPlacement.getTableName();
+  const pools = Pool.getTableName();
+  const [row] = await Canvas.sequelize.query(
+    `SELECT
+       COALESCE((SELECT SUM(d."picksVersion") FROM "${cards}" c
+                   JOIN "${drafts}" d ON d."id" = c."draft_id"
+                  WHERE c."canvas_id" = :canvasId), 0)::bigint AS "picksRevision",
+       COALESCE((SELECT SUM(p."version") FROM "${placements}" pp
+                   JOIN "${pools}" p ON p."id" = pp."pool_id"
+                  WHERE pp."canvas_id" = :canvasId), 0)::bigint AS "poolsRevision"`,
+    { replacements: { canvasId }, type: QueryTypes.SELECT },
+  );
+  return {
+    picksRevision: Number(row?.picksRevision ?? 0),
+    poolsRevision: Number(row?.poolsRevision ?? 0),
+  };
+}
+
 module.exports = {
   bumpCanvasVersion,
   bumpCanvasVersions,
   commitWithCanvasVersion,
   readCanvasVersion,
+  readRowRevisions,
 };

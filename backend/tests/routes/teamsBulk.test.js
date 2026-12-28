@@ -8,6 +8,9 @@ const auth = require("../../middleware/auth");
 const Team = require("../../models/Team");
 const sequelize = require("../../config/database");
 const { CanvasGroup } = require("../../models/Canvas.js");
+const canvasVersion = require("../../services/canvasVersion");
+const canvasProjections = require("../../routes/canvasProjections");
+const socketService = require("../../middleware/socketService");
 
 function loadRouter() {
   const routePath = require.resolve("../../routes/teams");
@@ -46,6 +49,7 @@ let destroy;
 let findAll;
 let transaction;
 let canvasLookup;
+let linkedGroups;
 
 function loaded(rows) {
   findAll.mockResolvedValue(rows);
@@ -65,6 +69,12 @@ beforeEach(() => {
     .mockImplementation(async (fn) => fn(TX));
   // canSeeTeam's canvas path: by default no canvas links the team for me.
   canvasLookup = vi.spyOn(CanvasGroup, "findOne").mockResolvedValue(null);
+  // Groups linked to a deleted team (their links are SET NULL by the FK).
+  linkedGroups = vi.spyOn(CanvasGroup, "findAll").mockResolvedValue([]);
+  vi.spyOn(socketService, "emitToRoom").mockImplementation(() => {});
+  vi.spyOn(canvasProjections, "buildCommittedCanvasSnapshot").mockImplementation(
+    async (canvasId, version) => ({ canvas: { id: canvasId }, version }),
+  );
 });
 
 const post = (body) => request(buildApp()).post("/api/teams/bulk").send(body);
@@ -243,6 +253,42 @@ describe("POST /bulk writes", () => {
       transaction: TX,
     });
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it("delete re-versions and re-broadcasts every canvas a deleted team was linked on", async () => {
+    loaded([team(A), team(B)]);
+    linkedGroups.mockResolvedValue([{ canvas_id: "c2" }, { canvas_id: "c1" }]);
+    const bump = vi
+      .spyOn(canvasVersion, "bumpCanvasVersions")
+      .mockResolvedValue(new Map([["c1", 4], ["c2", 9]]));
+
+    const res = await post({ action: "delete", ids: [A, B] });
+    expect(res.status).toBe(200);
+    // The Teams are locked before the linked Groups are read, and the bump
+    // runs in the delete's transaction, after the destroy.
+    expect(findAll).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: [A, B] }, lock: true, transaction: TX }),
+    );
+    expect(findAll.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      linkedGroups.mock.invocationCallOrder[0],
+    );
+    expect(bump).toHaveBeenCalledWith(["c2", "c1"], TX);
+    expect(destroy.mock.invocationCallOrder[0]).toBeLessThan(
+      bump.mock.invocationCallOrder[0],
+    );
+    expect(socketService.emitToRoom.mock.calls).toEqual([
+      ["c1", "canvasUpdate", { canvas: { id: "c1" }, version: 4 }],
+      ["c2", "canvasUpdate", { canvas: { id: "c2" }, version: 9 }],
+    ]);
+  });
+
+  it("archive touches no canvas version", async () => {
+    loaded([team(A)]);
+    const bump = vi.spyOn(canvasVersion, "bumpCanvasVersions");
+    const res = await post({ action: "archive", ids: [A] });
+    expect(res.status).toBe(200);
+    expect(bump).not.toHaveBeenCalled();
+    expect(socketService.emitToRoom).not.toHaveBeenCalled();
   });
 
   it("500 through sendError when the write fails", async () => {

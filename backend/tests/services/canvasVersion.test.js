@@ -190,7 +190,7 @@ describe("GET /canvas/:canvasId/version", () => {
     const res = await request(buildApp()).get("/api/canvas/c-1/version");
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ version: 42 });
+    expect(res.body).toEqual({ version: 42, picksRevision: 0, poolsRevision: 0 });
     expect(UserCanvas.findOne).toHaveBeenCalledWith(
       expect.objectContaining({ where: { canvas_id: "c-1", user_id: "u1" } }),
     );

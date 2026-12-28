@@ -7,6 +7,7 @@ const router = express.Router();
 const Draft = require("../models/Draft");
 const { buildCommittedCanvasSnapshot } = require("./canvasProjections");
 const canvasVersion = require("../services/canvasVersion");
+const draftPlacements = require("../services/draftPlacements");
 const { CanvasDraft, Canvas, UserCanvas } = require("../models/Canvas.js");
 const { protect, getUserFromRequest } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
@@ -208,13 +209,34 @@ router.post("/", protect, async (req, res) => {
 router.delete("/:id", protect, async (req, res) => {
   try {
     const draft = await Draft.findByPk(req.params.id);
+    if (!draft) {
+      return res.status(404).json({ error: "Draft not found" });
+    }
     if (draft.owner_id !== req.user.id) {
       return res
         .status(403)
         .json({ error: "Not authorized to delete this draft" });
     }
-    await draft.destroy();
+    // The Draft's placements cascade away with it (CanvasDrafts.draft_id ON
+    // DELETE CASCADE), which changes every canvas it was on. Those canvases
+    // are read BEFORE the destroy, under the Draft row lock so none can be
+    // added meanwhile (services/draftPlacements), and each is bumped in the
+    // same transaction, then sent a snapshot: a change with no version
+    // advance is one no client's poll can ever notice.
+    const versions = await Draft.sequelize.transaction(async (transaction) => {
+      const canvasIds = await draftPlacements.lockDraftsAndFindCanvases(
+        [draft.id],
+        transaction,
+      );
+      await draft.destroy({ transaction });
+      return canvasVersion.bumpCanvasVersions(canvasIds, transaction);
+    });
     res.json(req.params.id);
+    for (const [canvasId, version] of versions) {
+      const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
+      if (snapshot)
+        socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+    }
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server Error" });
@@ -333,24 +355,27 @@ router.put("/:id", protect, async (req, res) => {
     // on every one of them (the lane route does the same).
     const broadcasts = await Draft.sequelize.transaction(
       async (transaction) => {
+        // Lock the Draft and read its placements BEFORE the write, so no
+        // canvas can gain this Draft between the read and the commit
+        // (services/draftPlacements).
+        const canvasIds = contentEdited
+          ? await draftPlacements.lockDraftsAndFindCanvases(
+              [draft.id],
+              transaction,
+            )
+          : [];
         await draft.save({ transaction });
         if (!contentEdited) return [];
-        // The content stamp was just written, so this transaction holds the
-        // Draft's row lock: the name read back is the committed one plus this
-        // write, never a stale copy a concurrent rename already replaced.
+        // This transaction holds the Draft's row lock: the name read back is
+        // the committed one plus this write, never a stale copy a concurrent
+        // rename already replaced.
         const written = await Draft.findByPk(draft.id, {
           attributes: ["name", "last_edited_at", "last_edited_by"],
           transaction,
           raw: true,
         });
-        const placements = await CanvasDraft.findAll({
-          where: { draft_id: draft.id },
-          attributes: ["canvas_id"],
-          raw: true,
-          transaction,
-        });
         const versions = await canvasVersion.bumpCanvasVersions(
-          placements.map((row) => row.canvas_id),
+          canvasIds,
           transaction,
         );
         return [...versions].map(([canvasId, version]) => ({

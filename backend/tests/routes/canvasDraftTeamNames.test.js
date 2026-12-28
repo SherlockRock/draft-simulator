@@ -172,7 +172,7 @@ describe("PUT /canvas/:canvasId/draft/:draftId team names", () => {
     expect(CanvasGroup.findAll).not.toHaveBeenCalled();
     expect(CanvasConnection.findAll).not.toHaveBeenCalled();
     for (const [query] of CanvasDraft.findAll.mock.calls) {
-      expect(query).toMatchObject({ where: { draft_id: DRAFT_ID }, attributes: ["canvas_id"] });
+      expect(query).toMatchObject({ where: { draft_id: [DRAFT_ID] }, attributes: ["canvas_id"] });
     }
   });
 

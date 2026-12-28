@@ -18,6 +18,7 @@ const Pool = require("../models/Pool");
 const Draft = require("../models/Draft");
 const canvasProjections = require("./canvasProjections");
 const canvasVersion = require("../services/canvasVersion");
+const draftPlacements = require("../services/draftPlacements");
 const VersusDraft = require("../models/VersusDraft");
 const UserToken = require("../models/UserToken");
 const sequelize = require("../config/database");
@@ -256,13 +257,23 @@ async function createOwnedCanvas(userId, canvasData, transaction) {
   return canvas;
 }
 
-async function clearCanvasContents(canvasId, transaction) {
+async function clearCanvasContents(canvasId, transaction, touches) {
   const canvasDrafts = await CanvasDraft.findAll({
     where: { canvas_id: canvasId },
     attributes: ["draft_id"],
     transaction,
   });
   const draftIds = canvasDrafts.map((canvasDraft) => canvasDraft.draft_id);
+  // These Drafts are destroyed below, and their placements on OTHER canvases
+  // cascade away with them: every such canvas changes, so it is bumped with
+  // the import. Read under the Draft row locks, before the destroy, so no
+  // placement can be added in between (services/draftPlacements).
+  for (const id of await draftPlacements.lockDraftsAndFindCanvases(
+    draftIds,
+    transaction,
+  )) {
+    touches.canvasIds.add(id);
+  }
 
   await CanvasConnection.destroy({
     where: { canvas_id: canvasId },
@@ -368,6 +379,19 @@ async function bumpImportedCanvases(touches, transaction) {
     for (const row of [...groups, ...cards]) ids.add(row.canvas_id);
   }
   return canvasVersion.bumpCanvasVersions([...ids], transaction);
+}
+
+/**
+ * Write the overwritten canvases' own rows last, in id order, right before
+ * their version bumps: Canvas row locks are the LAST locks every canvas writer
+ * takes (services/canvasVersion), and an import that took one early, then
+ * waited on a Card a position commit held, deadlocked with it.
+ */
+async function applyDeferredCanvasUpdates(deferred, transaction) {
+  for (const id of [...deferred.keys()].sort()) {
+    const { canvas, values } = deferred.get(id);
+    await canvas.update(values, { transaction });
+  }
 }
 
 /**
@@ -567,6 +591,7 @@ router.post("/me/import", protect, async (req, res) => {
     };
     const warnings = [];
     const touches = createImportTouches();
+    const deferredCanvasUpdates = new Map();
 
     for (const importedCanvas of selectedCanvases) {
       let destinationCanvas = targetCanvas;
@@ -607,14 +632,18 @@ router.post("/me/import", protect, async (req, res) => {
           summary.canvasesCreated += 1;
         } else {
           destinationCanvas = existingCanvas;
-          await destinationCanvas.update(
-            {
+          // The Canvas row is written at the END, with the version bumps
+          // (applyDeferredCanvasUpdates): taking its lock here, before the
+          // Card deletes below, inverted the Card → Canvas order every
+          // position commit takes, and the two deadlocked (40P01).
+          deferredCanvasUpdates.set(destinationCanvas.id, {
+            canvas: destinationCanvas,
+            values: {
               description: importedCanvas.description || "",
               icon: importedCanvas.icon || "",
             },
-            { transaction },
-          );
-          await clearCanvasContents(destinationCanvas.id, transaction);
+          });
+          await clearCanvasContents(destinationCanvas.id, transaction, touches);
           summary.canvasesUpdated += 1;
         }
       }
@@ -815,6 +844,12 @@ router.post("/me/import", protect, async (req, res) => {
         }
 
         touches.draftIds.add(existingCanvasDraft.Draft.id);
+        // Locked before the write so no canvas can gain this Draft before
+        // the bump reads its placements (services/draftPlacements).
+        await draftPlacements.lockDrafts(
+          [existingCanvasDraft.Draft.id],
+          transaction,
+        );
         await existingCanvasDraft.Draft.update(
           {
             picks: importedDraft.picks,
@@ -1049,6 +1084,13 @@ router.post("/me/import", protect, async (req, res) => {
       const existingDraftsByIndex = new Map(
         (series.Drafts || []).map((draft) => [draft.seriesIndex ?? 0, draft]),
       );
+      // Overwritten in place below: locked first, so no canvas can gain one
+      // of these games before the bump reads their placements
+      // (services/draftPlacements).
+      await draftPlacements.lockDrafts(
+        (series.Drafts || []).map((draft) => draft.id),
+        transaction,
+      );
 
       for (let i = 0; i < importedSeries.drafts.length; i += 1) {
         const importedDraft = importedSeries.drafts[i];
@@ -1094,13 +1136,24 @@ router.post("/me/import", protect, async (req, res) => {
           d.gameNumber != null ? d.gameNumber - 1 : i,
         ),
       );
-      for (const [idx, draft] of existingDraftsByIndex) {
-        if (!importedIndices.has(idx)) {
-          await draft.destroy({ transaction });
-        }
+      const removedDrafts = [...existingDraftsByIndex]
+        .filter(([idx]) => !importedIndices.has(idx))
+        .map(([, draft]) => draft);
+      // Their placements cascade away, and a game Card can sit on a canvas
+      // the series group is not on: read every canvas showing one before the
+      // destroy, so each is bumped with the import.
+      for (const id of await draftPlacements.lockDraftsAndFindCanvases(
+        removedDrafts.map((draft) => draft.id),
+        transaction,
+      )) {
+        touches.canvasIds.add(id);
+      }
+      for (const draft of removedDrafts) {
+        await draft.destroy({ transaction });
       }
     }
 
+    await applyDeferredCanvasUpdates(deferredCanvasUpdates, transaction);
     const versions = await bumpImportedCanvases(touches, transaction);
     await transaction.commit();
 
@@ -1190,6 +1243,12 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
         : await findCanvasDraftByName(canvasId, name, transaction);
       if (existingCanvasDraft && dedupeStrategy === "overwrite") {
         touches.draftIds.add(existingCanvasDraft.Draft.id);
+        // Locked before the write so no canvas can gain this Draft before
+        // the bump reads its placements (services/draftPlacements).
+        await draftPlacements.lockDrafts(
+          [existingCanvasDraft.Draft.id],
+          transaction,
+        );
         await existingCanvasDraft.Draft.update(
           {
             picks: importedDraft.picks,
@@ -1326,6 +1385,13 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
       const existingDraftsByIndex = new Map(
         (series.Drafts || []).map((draft) => [draft.seriesIndex ?? 0, draft]),
       );
+      // Overwritten in place below: locked first, so no canvas can gain one
+      // of these games before the bump reads their placements
+      // (services/draftPlacements).
+      await draftPlacements.lockDrafts(
+        (series.Drafts || []).map((draft) => draft.id),
+        transaction,
+      );
 
       for (
         let draftIndex = 0;
@@ -1386,10 +1452,20 @@ router.post("/me/import/canvas/:canvasId", protect, async (req, res) => {
           draft.gameNumber != null ? draft.gameNumber - 1 : draftIndex,
         ),
       );
-      for (const [idx, draft] of existingDraftsByIndex) {
-        if (!importedIndices.has(idx)) {
-          await draft.destroy({ transaction });
-        }
+      const removedDrafts = [...existingDraftsByIndex]
+        .filter(([idx]) => !importedIndices.has(idx))
+        .map(([, draft]) => draft);
+      // Their placements cascade away, and a game Card can sit on a canvas
+      // the series group is not on: read every canvas showing one before the
+      // destroy, so each is bumped with the import.
+      for (const id of await draftPlacements.lockDraftsAndFindCanvases(
+        removedDrafts.map((draft) => draft.id),
+        transaction,
+      )) {
+        touches.canvasIds.add(id);
+      }
+      for (const draft of removedDrafts) {
+        await draft.destroy({ transaction });
       }
 
       const syncedDrafts = await Draft.findAll({

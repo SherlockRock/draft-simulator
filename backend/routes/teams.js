@@ -7,6 +7,10 @@ const TeamPlayer = require("../models/TeamPlayer");
 const Tournament = require("../models/Tournament");
 const UserTournament = require("../models/UserTournament");
 const sequelize = require("../config/database");
+const { CanvasGroup } = require("../models/Canvas");
+const canvasVersion = require("../services/canvasVersion");
+const { buildCommittedCanvasSnapshot } = require("./canvasProjections");
+const socketService = require("../middleware/socketService");
 const {
   TeamInvariantError,
   visibleTeamsWhere,
@@ -253,6 +257,48 @@ function validateBulkBody(body) {
 // transaction. Declared before any /:id route. Delete relies on the database
 // (TeamPlayers ON DELETE CASCADE, CanvasGroups team ids ON DELETE SET NULL),
 // exactly as DELETE /:id does.
+/**
+ * Destroy Teams. A canvas Group linked to one loses the link (team1_id /
+ * team2_id are ON DELETE SET NULL), which changes that canvas's payload, so
+ * every such canvas is bumped in the same transaction and sent a snapshot
+ * after the commit: a change with no version advance is one no client's poll
+ * can ever notice.
+ *
+ * The Teams are locked FIRST: linking a Group writes a foreign key, which
+ * takes FOR KEY SHARE on the Team row and so waits for this lock. The linked
+ * Groups read next are therefore every Group the SET NULL will touch.
+ *
+ * @returns {Promise<Map<string, number>>} canvasId → version, to broadcast
+ */
+async function destroyTeams(ids, transaction) {
+  await Team.findAll({
+    where: { id: ids },
+    attributes: ["id"],
+    order: [["id", "ASC"]],
+    lock: true,
+    transaction,
+  });
+  const linkedGroups = await CanvasGroup.findAll({
+    where: { [Op.or]: [{ team1_id: ids }, { team2_id: ids }] },
+    attributes: ["canvas_id"],
+    raw: true,
+    transaction,
+  });
+  await Team.destroy({ where: { id: ids }, transaction });
+  return canvasVersion.bumpCanvasVersions(
+    linkedGroups.map((row) => row.canvas_id),
+    transaction,
+  );
+}
+
+/** After the commit: one snapshot per canvas `destroyTeams` bumped. */
+async function broadcastCanvases(versions) {
+  for (const [canvasId, version] of versions) {
+    const snapshot = await buildCommittedCanvasSnapshot(canvasId, version);
+    if (snapshot) socketService.emitToRoom(canvasId, "canvasUpdate", snapshot);
+  }
+}
+
 router.post("/bulk", protect, async (req, res) => {
   try {
     const userId = req.user.id;
@@ -274,9 +320,9 @@ router.post("/bulk", protect, async (req, res) => {
       return res.status(403).json({ error: "Not authorized" });
     }
 
-    await sequelize.transaction(async (transaction) => {
+    const versions = await sequelize.transaction(async (transaction) => {
       if (action === "delete") {
-        await Team.destroy({ where: { id: ids }, transaction });
+        return destroyTeams(ids, transaction);
       } else if (action === "archive") {
         // Don't re-stamp teams that are already archived.
         await Team.update(
@@ -289,8 +335,10 @@ router.post("/bulk", protect, async (req, res) => {
           { where: { id: ids }, transaction },
         );
       }
+      return new Map();
     });
     res.json({ action, ids });
+    await broadcastCanvases(versions);
   } catch (error) {
     sendError(res, error, "Error in bulk team action:", "Failed to update teams");
   }
@@ -400,8 +448,11 @@ router.delete("/:id", protect, async (req, res) => {
   try {
     const result = await findEditableTeam(req.params.id, req.user.id);
     if (!result.team) return res.status(result.status).json(result.payload);
-    await result.team.destroy();
+    const versions = await sequelize.transaction((transaction) =>
+      destroyTeams([result.team.id], transaction),
+    );
     res.json({ success: true });
+    await broadcastCanvases(versions);
   } catch (error) {
     sendError(res, error, "Error deleting team:", "Failed to delete team");
   }
