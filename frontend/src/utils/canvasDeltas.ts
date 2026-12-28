@@ -9,7 +9,8 @@ import type {
     CanvasMetaUpdated,
     CanvasPoolPlacement,
     CanvasResponse,
-    DraftPositionsUpdated
+    DraftPositionsUpdated,
+    GroupResized
 } from "./schemas";
 
 /**
@@ -209,4 +210,64 @@ export function applyPositionsCommit(
             target.setCanvasGroups((g) => g.id === group.id, group);
         }
     });
+}
+
+export type GroupResizedTarget = {
+    canvasGroups: readonly CanvasGroup[];
+    setCanvasGroups: SetStoreFunction<CanvasGroup[]>;
+    setCanvasDrafts: SetStoreFunction<CanvasDraft[]>;
+    /** A node is settled again (a commit ends a remote drag). */
+    clearRelayedDrag: (id: string) => void;
+};
+
+/**
+ * `groupResized`: a live resize frame (no version) or the committed resize
+ * (PUT /group, versioned).
+ *
+ * A left-edge resize moves the frame's edge, not world space, so the Cards in
+ * it (relative to their container, ADR-0006) must shift by the opposite of
+ * the edge delta to stay put. Only the LIVE frame derives that shift. The
+ * committed resize writes the frame alone: the editor persists each child
+ * Card's rebased position itself (PUT …/draft/:id), and those commits
+ * broadcast absolute positions under their own versions. Deriving the shift
+ * here as well moved a Card twice whenever its correction committed before
+ * the resize (the delta is relative to whatever this client holds).
+ *
+ * CARDS ONLY, never child Groups: a Group's coordinates are absolute world at
+ * every depth, so a child Group must NOT move when its parent's edge does.
+ */
+export function applyGroupResized(target: GroupResizedTarget, data: GroupResized): void {
+    batch(() => {
+        target.clearRelayedDrag(data.groupId);
+        const group = target.canvasGroups.find((g) => g.id === data.groupId);
+        const draftPositionDelta =
+            data.version === undefined &&
+            group?.type === "custom" &&
+            data.positionX !== undefined
+                ? data.positionX - group.positionX
+                : undefined;
+        target.setCanvasGroups((g) => g.id === data.groupId, {
+            ...(data.positionX === undefined ? {} : { positionX: data.positionX }),
+            width: data.width,
+            height: data.height
+        });
+        if (draftPositionDelta !== undefined && draftPositionDelta !== 0) {
+            target.setCanvasDrafts(
+                (draft) => draft.group_id === data.groupId,
+                (draft) => ({ ...draft, positionX: draft.positionX - draftPositionDelta })
+            );
+        }
+    });
+}
+
+/**
+ * A create's (or copy's) own REST response, for a row keyed by `id`: append
+ * it unless the route's snapshot already brought it in. Two rows with one id
+ * mount two editors for the same note (focusing one blurs the other).
+ */
+export function appendIfAbsent<T extends { id: string }>(
+    rows: readonly T[],
+    row: T
+): T[] {
+    return rows.some((existing) => existing.id === row.id) ? [...rows] : [...rows, row];
 }

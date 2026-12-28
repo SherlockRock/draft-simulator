@@ -1139,6 +1139,11 @@ export const CanvasResponseSchema = z.object({
 /** GET /canvas/:id/version: the canvas's current broadcast version. */
 export const CanvasVersionResponseSchema = z.object({
   version: z.number().int(),
+  // Sums of the per-row revisions that are NOT the canvas version (draft
+  // picksVersion, Pool.version) over the rows on the canvas, so the poll can
+  // catch a dropped last pick/pool event too. Optional: an older backend.
+  picksRevision: z.number().int().optional(),
+  poolsRevision: z.number().int().optional(),
 });
 
 export const ShareLinkResponseSchema = z.object({

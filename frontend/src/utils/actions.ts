@@ -393,7 +393,13 @@ export const convertGroupToSeries = async (data: {
             ...(data.team1_id !== undefined ? { team1_id: data.team1_id } : {}),
             ...(data.team2_id !== undefined ? { team2_id: data.team2_id } : {})
         },
-        z.object({ success: z.boolean(), group: CanvasGroupSchema })
+        z.object({
+            success: z.boolean(),
+            group: CanvasGroupSchema,
+            // The canvas version the write committed at: the editor applies
+            // this response through its version gate (newest wins).
+            version: z.number().int().optional()
+        })
     );
     track("group_converted_to_series");
     return result;
@@ -619,7 +625,13 @@ export const updateCanvasGroup = async (data: {
             ...(data.team1_id !== undefined ? { team1_id: data.team1_id } : {}),
             ...(data.team2_id !== undefined ? { team2_id: data.team2_id } : {})
         },
-        z.object({ success: z.boolean(), group: CanvasGroupSchema })
+        z.object({
+            success: z.boolean(),
+            group: CanvasGroupSchema,
+            // The canvas version the write committed at: the editor applies
+            // this response through its version gate (newest wins).
+            version: z.number().int().optional()
+        })
     );
 };
 

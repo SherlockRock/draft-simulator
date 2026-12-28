@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createVersionedResponseApplier } from "./canvasResponseVersions";
+import {
+    createVersionedResponseApplier,
+    offerCanvasResponse
+} from "./canvasResponseVersions";
 import { createCanvasVersionGate } from "./canvasVersionGate";
 
 // The editor's own rename responses: a late, older response must not put the
@@ -77,5 +80,57 @@ describe("versioned REST responses", () => {
             applier.apply("c1", 2, () => (name = "two"));
             expect(name).toBe("three");
         });
+    });
+});
+
+// A group update's own response (PUT /group) and a conversion's: the editor
+// offers them to the gate like the broadcast of the same write.
+describe("offerCanvasResponse (group update / conversion responses)", () => {
+    function editor() {
+        const gate = createCanvasVersionGate({ refetch: async () => null });
+        gate.reset(10);
+        const group = { positionX: 0, width: 100 };
+        // Another editor's committed move of the same group, as a delta.
+        const move = (version: number, positionX: number) =>
+            gate.offer(version, "delta", () => (group.positionX = positionX));
+        // This editor's resize response: the whole row, as of its version.
+        const response = (version: number, row: typeof group) =>
+            offerCanvasResponse(gate, "c1", "c1", version, () =>
+                Object.assign(group, row)
+            );
+        return { gate, group, move, response };
+    }
+
+    it("a response for version N arriving after a move at N+1 cannot regress the group", () => {
+        const { group, move, response } = editor();
+        move(11, 0); // the editor's own resize broadcast (N)
+        move(12, 500); // another editor's move (N+1)
+        response(11, { positionX: 0, width: 300 });
+        expect(group).toEqual({ positionX: 500, width: 100 });
+    });
+
+    it("a response that arrives before its own broadcast applies once, in order", () => {
+        const { group, move, response } = editor();
+        response(11, { positionX: 0, width: 300 });
+        move(11, 0); // the same version's broadcast: a duplicate, dropped
+        move(12, 500);
+        expect(group).toEqual({ positionX: 500, width: 300 });
+    });
+
+    it("a response that skips ahead waits for the missing version", () => {
+        const { group, move, response } = editor();
+        response(12, { positionX: 0, width: 300 });
+        expect(group.width).toBe(100);
+        move(11, 40);
+        expect(group).toEqual({ positionX: 0, width: 300 });
+    });
+
+    it("applies directly for another canvas or an unversioned response", () => {
+        const gate = { offer: vi.fn() };
+        const apply = vi.fn();
+        offerCanvasResponse(gate, "c1", "c2", 5, apply);
+        offerCanvasResponse(gate, "c1", "c1", undefined, apply);
+        expect(apply).toHaveBeenCalledTimes(2);
+        expect(gate.offer).not.toHaveBeenCalled();
     });
 });

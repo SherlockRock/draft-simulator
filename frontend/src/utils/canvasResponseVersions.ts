@@ -13,6 +13,8 @@
  * Pure and framework-free so it is unit-tested directly.
  */
 
+import type { CanvasVersionGate } from "./canvasVersionGate";
+
 export type CanvasDeltaSink = (
     canvasId: string,
     version: number,
@@ -44,4 +46,29 @@ export function createVersionedResponseApplier(): VersionedResponseApplier {
             else apply();
         }
     };
+}
+
+/**
+ * Apply the editor's own REST response for a versioned canvas write (a group
+ * update or conversion) through the canvas view's version gate, like the
+ * broadcast of the same write: the gate drops it when that version (or a
+ * newer one, e.g. another editor's move) already applied, so a late response
+ * can never put an older row back; polling would never repair that, because
+ * the client's version is already current.
+ *
+ * A response for a canvas that is not the one shown, or from a backend that
+ * sends no version, applies directly, as before.
+ */
+export function offerCanvasResponse(
+    gate: Pick<CanvasVersionGate, "offer">,
+    currentCanvasId: string | null | undefined,
+    responseCanvasId: string,
+    version: number | undefined,
+    apply: () => void
+): void {
+    if (version === undefined || responseCanvasId !== currentCanvasId) {
+        apply();
+        return;
+    }
+    gate.offer(version, "delta", apply);
 }

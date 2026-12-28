@@ -109,9 +109,14 @@ import {
     applyCanvasMetaDelta,
     applyPositionsCommit,
     patchCanvasDraftStore,
-    patchCanvasGroupStore
+    patchCanvasGroupStore,
+    applyGroupResized,
+    appendIfAbsent
 } from "./utils/canvasDeltas";
 import { createCanvasVersionGate } from "./utils/canvasVersionGate";
+import { offerCanvasResponse } from "./utils/canvasResponseVersions";
+import { stepCanvasBoard } from "./utils/canvasBoardLoad";
+import { rowRevisionsBehind, sumRowRevisions } from "./utils/canvasRowRevisions";
 import { CanvasCard } from "./components/CanvasCard";
 import { CanvasSelectionOverlay } from "./components/CanvasSelectionOverlay";
 import { useCanvasSelection } from "./hooks/useCanvasSelection";
@@ -1441,6 +1446,20 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         });
     };
 
+    /**
+     * A CREATE's own response: add the row unless it is already here. The
+     * route's snapshot can land first, and anything already in the store for
+     * that id is at least as new as the create (a move made since included),
+     * so the response must not overwrite it.
+     */
+    const insertCanvasGroupIfAbsent = (group: CanvasGroup) => {
+        if (!canvasGroups.some((g) => g.id === group.id)) upsertCanvasGroup(group);
+    };
+    const insertCanvasDraftsIfAbsent = (drafts: CanvasDraft[]) => {
+        const present = new Set(canvasDrafts.map((d) => d.Draft.id));
+        upsertCanvasDrafts(drafts.filter((d) => !present.has(d.Draft.id)));
+    };
+
     const upsertCanvasDrafts = (drafts: CanvasDraft[]) => {
         if (drafts.length === 0) return;
         const returnedIds = new Set(drafts.map((d) => d.Draft.id));
@@ -2581,7 +2600,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const copyDraftMutation = useMutation(() => ({
         mutationFn: copyDraftInCanvas,
         onSuccess: (result) => {
-            upsertCanvasDrafts([result.canvasDraft]);
+            insertCanvasDraftsIfAbsent([result.canvasDraft]);
             selectCreated({ kind: "draft", id: result.canvasDraft.Draft.id });
             toast.success("Draft copied successfully");
         },
@@ -2601,9 +2620,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             // The live snapshot can arrive before this response. Two rows with
             // the same id mount two editors; focusing the second blurs the
             // first and clears editingAnnotationId for both.
-            if (!annotations.some((annotation) => annotation.id === data.annotation.id)) {
-                setAnnotations([...annotations, data.annotation]);
-            }
+            setAnnotations(appendIfAbsent(annotations, data.annotation));
             // Symmetric with the local branch: select and open the new note.
             setSelectedAnnotationId(data.annotation.id);
             setEditingAnnotationId(data.annotation.id);
@@ -2630,7 +2647,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
 
     const copyAnnotationMutation = useMutation(() => ({
         mutationFn: copyAnnotation,
-        onSuccess: (data) => setAnnotations([...annotations, data.annotation]),
+        // Guarded like create: the route's snapshot can land before this
+        // response, and appending again would mount the copy twice.
+        onSuccess: (data) => setAnnotations(appendIfAbsent(annotations, data.annotation)),
         onError: (error: Error) =>
             toast.error(`Failed to duplicate note: ${error.message}`)
     }));
@@ -2962,30 +2981,43 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const updateGroupMutation = useMutation(() => ({
         mutationFn: updateCanvasGroup,
         onSuccess: (data, variables) => {
-            setCanvasGroups((g) => g.id === variables.groupId, data.group);
-            // A manual series' length change returns its Cards (5a-6). Absorb
-            // them BEFORE reflowing: footprintOf derives a series' span from the
-            // Cards in the store, so reflowing first would use the old count.
+            // The whole row as of the response's version, through the gate:
+            // applied only if nothing newer (another editor's move of this
+            // group, say) already landed.
+            offerResponse(variables.canvasId, data.version, () => {
+                batch(() => {
+                    setCanvasGroups((g) => g.id === variables.groupId, data.group);
+                    // A manual series' length change returns its Cards (5a-6).
+                    // Absorbed BEFORE the reflow below: footprintOf derives a
+                    // series' span from the Cards in the store.
+                    if (data.group.CanvasDrafts?.length) {
+                        const returnedDrafts = data.group.CanvasDrafts;
+                        const returnedIds = new Set(
+                            returnedDrafts.map((d) => d.Draft.id)
+                        );
+                        setCanvasDrafts([
+                            ...canvasDrafts.filter((d) => !returnedIds.has(d.Draft.id)),
+                            ...returnedDrafts
+                        ]);
+                    }
+                });
+                canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) => {
+                    if (!prev) return prev;
+                    return {
+                        ...prev,
+                        groups: prev.groups.map((group) =>
+                            group.id === variables.groupId ? data.group : group
+                        )
+                    };
+                });
+            });
             // The key is present only on a real length change, which is also
-            // what elects this client the single writer.
+            // what elects this client the single writer. Run even when the gate
+            // dropped the response: then the newer snapshot that superseded it
+            // already brought the Cards in.
             if (data.group.CanvasDrafts?.length) {
-                const returnedDrafts = data.group.CanvasDrafts;
-                const returnedIds = new Set(returnedDrafts.map((d) => d.Draft.id));
-                setCanvasDrafts([
-                    ...canvasDrafts.filter((d) => !returnedIds.has(d.Draft.id)),
-                    ...returnedDrafts
-                ]);
                 reflowAfterSeriesGrowth(variables.groupId);
             }
-            canvasContext.mutateCanvas((prev: CanvasResposnse | undefined) => {
-                if (!prev) return prev;
-                return {
-                    ...prev,
-                    groups: prev.groups.map((group) =>
-                        group.id === variables.groupId ? data.group : group
-                    )
-                };
-            });
         },
         onError: (error: Error) => {
             toast.error(`Failed to update group: ${error.message}`);
@@ -2995,6 +3027,23 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     const convertGroupToSeriesMutation = useMutation(() => ({
         mutationFn: convertGroupToSeries,
         onSuccess: (data, variables) => {
+            offerResponse(variables.canvasId, data.version, () =>
+                applyConvertedGroup(data, variables.groupId)
+            );
+            toast.success("Series enabled");
+        },
+        onError: (error: Error) => {
+            toast.error(`Failed to enable series: ${error.message}`);
+        }
+    }));
+
+    /** A conversion's response: the group row and its new game Cards at once. */
+    function applyConvertedGroup(
+        data: Awaited<ReturnType<typeof convertGroupToSeries>>,
+        groupId: string
+    ) {
+        const variables = { groupId };
+        batch(() => {
             setCanvasGroups((g) => g.id === variables.groupId, data.group);
             if (data.group.CanvasDrafts?.length) {
                 const returnedDrafts = data.group.CanvasDrafts;
@@ -3024,12 +3073,8 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                             : prev.drafts
                 };
             });
-            toast.success("Series enabled");
-        },
-        onError: (error: Error) => {
-            toast.error(`Failed to enable series: ${error.message}`);
-        }
-    }));
+        });
+    }
 
     const updateDraftGroupMutation = useMutation(() => ({
         mutationFn: updateCanvasDraft,
@@ -3286,13 +3331,24 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     // The workflow's own versioned REST responses (a rename) apply through
     // this gate too (utils/canvasResponseVersions). A response for another
     // canvas than the one shown just applies: its patch checks the id.
-    canvasContext.setCanvasDeltaSink((responseCanvasId, version, apply) => {
-        if (responseCanvasId !== canvasId()) {
-            apply();
-            return;
-        }
-        canvasVersionGate.offer(version, "delta", apply);
-    });
+    /**
+     * This editor's own REST response for a versioned write, applied through
+     * the gate like that write's broadcast (newest wins): a response that
+     * lands after a newer remote change cannot put the older row back.
+     */
+    const offerResponse = (
+        responseCanvasId: string,
+        version: number | undefined,
+        apply: () => void
+    ) =>
+        offerCanvasResponse(
+            canvasVersionGate,
+            untrack(canvasId),
+            responseCanvasId,
+            version,
+            apply
+        );
+    canvasContext.setCanvasDeltaSink(offerResponse);
     onCleanup(() => canvasContext.setCanvasDeltaSink(null));
     /** True when a versioned event names another canvas (one just left). */
     const isForOtherCanvas = (eventCanvasId: string | undefined) =>
@@ -3304,8 +3360,18 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         const id = canvasId();
         if (!id || isLocalMode() || untrack(loadedCanvasId) !== id) return;
         try {
-            const { version } = await fetchCanvasVersion(id);
-            if (id === canvasId()) canvasVersionGate.observeRemote(version);
+            const remote = await fetchCanvasVersion(id);
+            if (id !== canvasId()) return;
+            canvasVersionGate.observeRemote(remote.version);
+            // Picks and pool champions keep their own revisions; at the same
+            // canvas version, a server sum ahead of ours means a dropped last
+            // draftUpdate/poolUpdate (utils/canvasRowRevisions).
+            if (
+                canvasVersionGate.current() === remote.version &&
+                rowRevisionsBehind(sumRowRevisions(canvasDrafts, canvasPools), remote)
+            ) {
+                canvasVersionGate.requestResync();
+            }
         } catch {
             // The next check (or event) retries.
         }
@@ -3328,21 +3394,29 @@ const CanvasComponent = (props: CanvasComponentProps) => {
     // remote maximum, a refetch in flight), so nothing of the old board can
     // apply to the new one and the new one is never judged against the old
     // count while its payload loads (the reset below re-seeds it).
+    //
+    // A board change also clears loadedCanvasId, and only the active board's
+    // own payload seeds (utils/canvasBoardLoad): a quick A → B → A switch,
+    // before B loaded, otherwise forgot the gate on the way back and then
+    // skipped the seed as "already loaded", leaving it unseeded for good.
     let gateCanvasId: string | null = null;
     createEffect(() => {
-        const currentId = canvasId();
+        const currentId = canvasId() ?? null;
         const data = props.canvasData;
-        if (currentId !== gateCanvasId) {
-            gateCanvasId = currentId;
+        const step = stepCanvasBoard(
+            { gateBoardId: gateCanvasId, loadedId: loadedCanvasId() },
+            {
+                currentId,
+                dataId: data?.id,
+                ready: !!data && !props.isLoading && !props.isFetching
+            }
+        );
+        gateCanvasId = step.state.gateBoardId;
+        if (step.forget) {
             canvasVersionGate.forget();
+            if (untrack(loadedCanvasId) !== null) setLoadedCanvasId(null);
         }
-        if (
-            !data ||
-            props.isLoading ||
-            props.isFetching ||
-            currentId === loadedCanvasId()
-        )
-            return;
+        if (!step.seed || !data) return;
 
         // Reset stores with new canvas data
         setCanvasDrafts(
@@ -4002,39 +4076,15 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         socket.on("groupResized", (rawData: unknown) => {
             const data = validateSocketEvent("groupResized", rawData, GroupResizedSchema);
             if (!data || isForOtherCanvas(data.canvasId)) return;
-            // Versioned when it is the committed resize (PUT /group), so it
-            // rebases Cards exactly once and in order; live frames have none.
-            canvasVersionGate.offer(data.version, "delta", () => {
-                // A resize broadcast is a commit, so whatever was in flight is not.
-                clearRelayedDrag(data.groupId);
-                const group = canvasGroups.find((g) => g.id === data.groupId);
-                const draftPositionDelta =
-                    group?.type === "custom" && data.positionX !== undefined
-                        ? data.positionX - group.positionX
-                        : undefined;
-
-                setCanvasGroups((g) => g.id === data.groupId, {
-                    ...(data.positionX === undefined
-                        ? {}
-                        : { positionX: data.positionX }),
-                    width: data.width,
-                    height: data.height
-                });
-                if (draftPositionDelta !== undefined && draftPositionDelta !== 0) {
-                    // CARDS ONLY, and that is correct under nesting — do not "fix"
-                    // this by widening it to child Groups. A Card's coordinates are
-                    // relative to its container, so a left-edge move has to rebase
-                    // them; a Group's are absolute world at every depth (ADR-0006),
-                    // so a child Group must NOT move when its parent's edge does.
-                    setCanvasDrafts(
-                        (draft) => draft.group_id === data.groupId,
-                        (draft) => ({
-                            ...draft,
-                            positionX: draft.positionX - draftPositionDelta
-                        })
-                    );
-                }
-            });
+            // Versioned when it is the committed resize (PUT /group), which
+            // writes the frame only; live frames (no version) also shift the
+            // child Cards (see applyGroupResized).
+            canvasVersionGate.offer(data.version, "delta", () =>
+                applyGroupResized(
+                    { canvasGroups, setCanvasGroups, setCanvasDrafts, clearRelayedDrag },
+                    data
+                )
+            );
         });
         onCleanup(() => {
             socket.off("canvasUpdate");
@@ -5206,8 +5256,9 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 selectCreated({ kind: "group", id: result.group.id });
                 toast.success(data.convertToSeries ? "Series created" : "Group created");
             } else {
+                const createdOnCanvasId = canvasId();
                 createCanvasGroup({
-                    canvasId: canvasId(),
+                    canvasId: createdOnCanvasId,
                     name: groupName,
                     positionX: pendingPosition.x,
                     positionY: pendingPosition.y,
@@ -5235,8 +5286,23 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                         });
                     })
                     .then((result) => {
-                        upsertCanvasGroup(result.group);
-                        upsertCanvasDrafts(result.group.CanvasDrafts ?? []);
+                        const applyGroup = () => {
+                            upsertCanvasGroup(result.group);
+                            upsertCanvasDrafts(result.group.CanvasDrafts ?? []);
+                        };
+                        if (data.convertToSeries) {
+                            // A conversion updates the row the create made:
+                            // through the gate, newest wins.
+                            offerResponse(
+                                createdOnCanvasId,
+                                "version" in result
+                                    ? (result.version as number | undefined)
+                                    : undefined,
+                                applyGroup
+                            );
+                        } else {
+                            insertCanvasGroupIfAbsent(result.group);
+                        }
                         selectCreated({ kind: "group", id: result.group.id });
                         toast.success(
                             data.convertToSeries ? "Series created" : "Group created"
@@ -8310,7 +8376,7 @@ const CanvasComponent = (props: CanvasComponentProps) => {
             else {
                 group = (await createCanvasGroup({ canvasId: canvasId(), ...create }))
                     .group;
-                upsertCanvasGroup(group);
+                insertCanvasGroupIfAbsent(group);
             }
         } catch (error) {
             toast.error(
