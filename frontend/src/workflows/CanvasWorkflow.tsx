@@ -65,6 +65,7 @@ import type { RestrictionGroup } from "../components/ChampionPanel";
 import { getDraftWorldPosition } from "../utils/canvasWorldPosition";
 import { resolveCopyPlacement } from "../utils/copyPlacement";
 import { applyCanvasGroupDelta } from "../utils/canvasDeltas";
+import { createVersionedResponseApplier } from "../utils/canvasResponseVersions";
 import { DEFAULT_GROUP_WIDTH, DEFAULT_GROUP_HEIGHT } from "../utils/gridLayout";
 import { cardHeight, cardWidth, GROUP_BORDER_WIDTH } from "../utils/helpers";
 
@@ -352,6 +353,9 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
         }
     }));
 
+    // Versioned REST responses (a rename), ordered with the broadcasts.
+    const canvasResponses = createVersionedResponseApplier();
+
     const updateCanvasMutation = useMutation(() => ({
         mutationFn: (data: { name: string; description?: string; icon?: string }) =>
             updateCanvasName({ canvasId: canvasId(), ...data }),
@@ -360,15 +364,20 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
             // The response carries the saved row; refetching the whole canvas
             // for a rename cost the editor a full snapshot (~450 KB on a
             // 600-draft canvas). Observers get `canvasMetaUpdated`.
-            mutateCanvas((prev) =>
-                prev && prev.id === updated.id
-                    ? {
-                          ...prev,
-                          name: updated.name,
-                          description: updated.description ?? null,
-                          icon: updated.icon ?? null
-                      }
-                    : prev
+            // Through the version gate (utils/canvasResponseVersions): this
+            // response can arrive after a newer edit's broadcast, and the row
+            // it carries must not put the older values back.
+            canvasResponses.apply(updated.id, updated.version, () =>
+                mutateCanvas((prev) =>
+                    prev && prev.id === updated.id
+                        ? {
+                              ...prev,
+                              name: updated.name,
+                              description: updated.description ?? null,
+                              icon: updated.icon ?? null
+                          }
+                        : prev
+                )
             );
             queryClient.invalidateQueries({ queryKey: ["canvasList"] });
         },
@@ -606,6 +615,7 @@ const CanvasWorkflow: Component<RouteSectionProps> = (props) => {
                     setDeleteGroupCallback,
                     setEditingDraftIdCallback,
                     setSetEditingDraftIdCallback,
+                    setCanvasDeltaSink: canvasResponses.setSink,
                     openSettings: () => setIsManageUsersOpen(true),
                     shareAnchor: shareAnchor,
                     openShare: openSharePopper,

@@ -1,11 +1,15 @@
+import { batch } from "solid-js";
 import type { SetStoreFunction } from "solid-js/store";
 import type {
+    CanvasAnnotation,
     CanvasDraft,
     CanvasDraftUpdated,
     CanvasGroup,
     CanvasGroupUpdated,
     CanvasMetaUpdated,
-    CanvasResponse
+    CanvasPoolPlacement,
+    CanvasResponse,
+    DraftPositionsUpdated
 } from "./schemas";
 
 /**
@@ -123,4 +127,86 @@ export function patchCanvasGroupStore(
     group: CanvasGroupDelta
 ): void {
     setGroups((g) => g.id === group.id, definedOnly(group));
+}
+
+/** What `applyPositionsCommit` writes into, and the receiver's drag state. */
+export type PositionsCommitTarget = {
+    setCanvasDrafts: SetStoreFunction<CanvasDraft[]>;
+    setAnnotations: SetStoreFunction<CanvasAnnotation[]>;
+    setCanvasGroups: SetStoreFunction<CanvasGroup[]>;
+    setCanvasPools: SetStoreFunction<CanvasPoolPlacement[]>;
+    /** A node is settled again (the commit that ends a remote drag). */
+    clearRelayedDrag: (id: string) => void;
+    /** True while THIS client is dragging that Group / pool itself. */
+    isDraggingGroup: (groupId: string) => boolean;
+    isDraggingPool: (placementId: string) => boolean;
+};
+
+/**
+ * Apply one committed move (`draftPositionsUpdated`, PUT /draft-positions) to
+ * the live stores, all of it at once: ONE version describes the whole commit,
+ * so its Group, Card, note and pool parts must land together. They used to be
+ * separate unversioned packets (groupMoved, draftPositionsUpdated,
+ * poolMoved), which is how a snapshot read before the commit could overwrite
+ * part of it.
+ *
+ * Inside one `batch`, so no effect sees a half-applied move. Groups still go
+ * FIRST: under ADR-0006 a Card's world position is container + relative
+ * offset, so a Card applied before its Group would read the old container.
+ * Group entries are absolute row-setters for every written row (descendants
+ * included), so they are never fanned out over a subtree. A Group or pool this
+ * client is dragging right now keeps its local position (the same self-drag
+ * guard the old per-row events had); Cards and notes never had one.
+ */
+export function applyPositionsCommit(
+    target: PositionsCommitTarget,
+    data: DraftPositionsUpdated
+): void {
+    batch(() => {
+        for (const entry of data.groups) {
+            if (target.isDraggingGroup(entry.groupId)) continue;
+            target.clearRelayedDrag(entry.groupId);
+            target.setCanvasGroups((g) => g.id === entry.groupId, {
+                positionX: entry.positionX,
+                positionY: entry.positionY,
+                // Key PRESENCE: the server sends `parentId` only when the
+                // commit changed parentage; `null` is a move to top level.
+                ...(Object.prototype.hasOwnProperty.call(entry, "parentId")
+                    ? { parent_group_id: entry.parentId ?? null }
+                    : {})
+            });
+        }
+        for (const p of data.positions) {
+            target.clearRelayedDrag(p.draft_id);
+            // `draft_id` names the CanvasDraft row (the Card's placement).
+            target.setCanvasDrafts((cd) => cd.draft_id === p.draft_id, {
+                positionX: p.positionX,
+                positionY: p.positionY,
+                ...(p.group_id !== undefined ? { group_id: p.group_id } : {})
+            });
+        }
+        for (const entry of data.annotations) {
+            target.clearRelayedDrag(entry.id);
+            target.setAnnotations((a) => a.id === entry.id, {
+                positionX: entry.positionX,
+                positionY: entry.positionY,
+                ...(Object.prototype.hasOwnProperty.call(entry, "group_id")
+                    ? { group_id: entry.group_id ?? null }
+                    : {})
+            });
+        }
+        for (const pool of data.pools) {
+            if (target.isDraggingPool(pool.placementId)) continue;
+            target.setCanvasPools((p) => p.id === pool.placementId, {
+                positionX: pool.positionX,
+                positionY: pool.positionY
+            });
+        }
+        const group = data.group;
+        if (group) {
+            // The standalone Group the commit resized / re-laid out: settled.
+            target.clearRelayedDrag(group.id);
+            target.setCanvasGroups((g) => g.id === group.id, group);
+        }
+    });
 }

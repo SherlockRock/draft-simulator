@@ -107,6 +107,7 @@ import {
     applyCanvasDraftDelta,
     applyCanvasGroupDelta,
     applyCanvasMetaDelta,
+    applyPositionsCommit,
     patchCanvasDraftStore,
     patchCanvasGroupStore
 } from "./utils/canvasDeltas";
@@ -3282,6 +3283,17 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         }
     });
     onCleanup(() => canvasVersionGate.dispose());
+    // The workflow's own versioned REST responses (a rename) apply through
+    // this gate too (utils/canvasResponseVersions). A response for another
+    // canvas than the one shown just applies: its patch checks the id.
+    canvasContext.setCanvasDeltaSink((responseCanvasId, version, apply) => {
+        if (responseCanvasId !== canvasId()) {
+            apply();
+            return;
+        }
+        canvasVersionGate.offer(version, "delta", apply);
+    });
+    onCleanup(() => canvasContext.setCanvasDeltaSink(null));
     /** True when a versioned event names another canvas (one just left). */
     const isForOtherCanvas = (eventCanvasId: string | undefined) =>
         eventCanvasId !== undefined && eventCanvasId !== canvasId();
@@ -3769,70 +3781,90 @@ const CanvasComponent = (props: CanvasComponentProps) => {
                 }
             }
         );
+        // One committed move (PUT /draft-positions): its Group, Card, note
+        // and pool parts under ONE version, applied together through the gate
+        // (utils/canvasDeltas applyPositionsCommit).
         socket.on("draftPositionsUpdated", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "draftPositionsUpdated",
                 rawData,
                 DraftPositionsUpdatedSchema
             );
-            if (!data) return;
-            for (const p of data.positions) {
-                // The commit that ends the drag: this node is settled again.
-                clearRelayedDrag(p.draft_id);
-                // `draft_id` names the CanvasDraft row (the Card's placement),
-                // not the Draft — the two hold the same value today but only
-                // one of them is what the server sent.
-                setCanvasDrafts((cd) => cd.draft_id === p.draft_id, {
-                    positionX: p.positionX,
-                    positionY: p.positionY,
-                    ...(p.group_id !== undefined ? { group_id: p.group_id } : {})
-                });
-            }
-            for (const entry of data.annotations) {
-                // The commit that ends the drag: this node is settled again.
-                clearRelayedDrag(entry.id);
-                setAnnotations((a) => a.id === entry.id, {
-                    positionX: entry.positionX,
-                    positionY: entry.positionY,
-                    ...(Object.prototype.hasOwnProperty.call(entry, "group_id")
-                        ? { group_id: entry.group_id ?? null }
-                        : {})
-                });
-            }
-            const group = data.group;
-            if (group) {
-                // A container carried on a commit is settled by definition —
-                // this is the write that ENDS a drag, not one during it.
-                clearRelayedDrag(group.id);
-                setCanvasGroups((g) => g.id === group.id, group);
-            }
+            if (!data || isForOtherCanvas(data.canvasId)) return;
+            canvasVersionGate.offer(data.version, "delta", () =>
+                applyPositionsCommit(
+                    {
+                        setCanvasDrafts,
+                        setAnnotations,
+                        setCanvasGroups,
+                        setCanvasPools,
+                        clearRelayedDrag,
+                        isDraggingGroup: (groupId) =>
+                            groupDragState().activeGroupId === groupId ||
+                            canvasSelection.isDragging({ kind: "group", id: groupId }),
+                        isDraggingPool: (placementId) =>
+                            draggedPoolId() === placementId ||
+                            canvasSelection.isDragging({ kind: "pool", id: placementId })
+                    },
+                    data
+                )
+            );
         });
+        // Connection and vertex commits are versioned like every other canvas
+        // write: the full list they carry is the state at that version, so an
+        // older list arriving late can no longer replace a newer one.
+        type VersionedCanvasEvent = { version?: unknown; canvasId?: string };
+        const offerConnectionEvent = (data: VersionedCanvasEvent, apply: () => void) => {
+            if (isForOtherCanvas(data.canvasId)) return;
+            canvasVersionGate.offer(
+                typeof data.version === "number" ? data.version : undefined,
+                "delta",
+                apply
+            );
+        };
         socket.on(
             "connectionCreated",
-            (data: { connection: Connection; allConnections: Connection[] }) => {
-                setConnections(data.allConnections);
+            (
+                data: VersionedCanvasEvent & {
+                    connection: Connection;
+                    allConnections: Connection[];
+                }
+            ) => {
+                offerConnectionEvent(data, () => setConnections(data.allConnections));
             }
         );
         socket.on(
             "connectionUpdated",
-            (data: { connection: Connection; allConnections: Connection[] }) => {
-                setConnections(data.allConnections);
+            (
+                data: VersionedCanvasEvent & {
+                    connection: Connection;
+                    allConnections: Connection[];
+                }
+            ) => {
+                offerConnectionEvent(data, () => setConnections(data.allConnections));
             }
         );
         socket.on(
             "connectionDeleted",
-            (data: { connectionId: string; allConnections: Connection[] }) => {
-                setConnections(data.allConnections);
+            (
+                data: VersionedCanvasEvent & {
+                    connectionId: string;
+                    allConnections: Connection[];
+                }
+            ) => {
+                offerConnectionEvent(data, () => setConnections(data.allConnections));
             }
         );
         socket.on(
             "vertexCreated",
-            (data: {
-                connectionId: string;
-                vertex: Vertex;
-                allConnections: Connection[];
-            }) => {
-                setConnections(data.allConnections);
+            (
+                data: VersionedCanvasEvent & {
+                    connectionId: string;
+                    vertex: Vertex;
+                    allConnections: Connection[];
+                }
+            ) => {
+                offerConnectionEvent(data, () => setConnections(data.allConnections));
             }
         );
         socket.on("vertexMoved", (rawData: unknown) => {
@@ -3854,35 +3886,47 @@ const CanvasComponent = (props: CanvasComponentProps) => {
         });
         socket.on(
             "vertexUpdated",
-            (data: { connectionId: string; vertexId: string; x: number; y: number }) => {
-                const vState = vertexDragState();
-                // Don't update if we're the one dragging this vertex
-                if (
-                    vState.connectionId !== data.connectionId ||
-                    vState.vertexId !== data.vertexId
-                ) {
-                    setConnections(
-                        (conn) => conn.id === data.connectionId,
-                        "vertices",
-                        (v) => v.id === data.vertexId,
-                        { x: data.x, y: data.y }
-                    );
+            (
+                data: VersionedCanvasEvent & {
+                    connectionId: string;
+                    vertexId: string;
+                    x: number;
+                    y: number;
                 }
+            ) => {
+                offerConnectionEvent(data, () => {
+                    const vState = vertexDragState();
+                    // Don't update if we're the one dragging this vertex
+                    if (
+                        vState.connectionId !== data.connectionId ||
+                        vState.vertexId !== data.vertexId
+                    ) {
+                        setConnections(
+                            (conn) => conn.id === data.connectionId,
+                            "vertices",
+                            (v) => v.id === data.vertexId,
+                            { x: data.x, y: data.y }
+                        );
+                    }
+                });
             }
         );
         socket.on(
             "vertexDeleted",
-            (data: {
-                connectionId: string;
-                vertexId: string;
-                connection: Connection;
-            }) => {
-                setConnections(
-                    (conn) => conn.id === data.connectionId,
-                    (conn) => ({
-                        ...conn,
-                        vertices: conn.vertices.filter((v) => v.id !== data.vertexId)
-                    })
+            (
+                data: VersionedCanvasEvent & {
+                    connectionId: string;
+                    vertexId: string;
+                }
+            ) => {
+                offerConnectionEvent(data, () =>
+                    setConnections(
+                        (conn) => conn.id === data.connectionId,
+                        (conn) => ({
+                            ...conn,
+                            vertices: conn.vertices.filter((v) => v.id !== data.vertexId)
+                        })
+                    )
                 );
             }
         );

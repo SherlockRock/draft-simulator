@@ -1,6 +1,7 @@
 import { createContext, useContext, Setter, Resource, Accessor, JSX } from "solid-js";
 import type { CanvasResponse, CanvasListItem, Viewport } from "@draft-sim/shared-types";
 import type { CardLayout } from "../utils/canvasCardLayout";
+import type { CanvasDeltaSink } from "../utils/canvasResponseVersions";
 
 // Canvas context type definition - shared between CanvasWorkflow and consumers
 type CanvasContextType = {
@@ -48,6 +49,11 @@ type CanvasContextType = {
     setDeleteGroupCallback: Setter<((groupId: string) => void) | null>;
     setEditingDraftIdCallback: Accessor<((id: string | null) => void) | null>;
     setSetEditingDraftIdCallback: Setter<((id: string | null) => void) | null>;
+    // The mounted canvas view registers its version gate here, so the
+    // workflow's own versioned REST responses (a rename) apply in version
+    // order with the broadcasts (utils/canvasResponseVersions). null while no
+    // canvas view is live.
+    setCanvasDeltaSink: (sink: CanvasDeltaSink | null) => void;
     // Settings/share controls (managed by workflow, used by canvas sidebar)
     openSettings: () => void;
     // The unified Share popover has two entry points anchoring the same

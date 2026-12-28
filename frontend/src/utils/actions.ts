@@ -217,8 +217,8 @@ export const updateCanvasName = async (data: {
         UpdateCanvasNameResponseSchema
     );
     // The saved canvas row, so the caller can patch its cache in place
-    // instead of refetching the whole canvas.
-    return result.canvas;
+    // instead of refetching the whole canvas, with the version it is at.
+    return { ...result.canvas, version: result.version };
 };
 
 export const updateCanvasCardLayout = async (data: {

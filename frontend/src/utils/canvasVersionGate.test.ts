@@ -302,6 +302,44 @@ describe("canvasVersionGate", () => {
             expect(applied).toEqual(["d6"]);
         });
 
+        it("switching BACK to a board reseeds from its cache and catches up once", async () => {
+            // A at 5 (cached), the user opens B, A moves on to 8 meanwhile, and
+            // the user comes back to A: Canvas.tsx forgets, reseeds from A's
+            // cached payload (5) and polls the version (8).
+            const applied: string[] = [];
+            let resolveB: (value: CanvasResync) => void = () => {};
+            const refetch = vi
+                .fn<() => Promise<CanvasResync | null>>()
+                .mockImplementationOnce(
+                    () => new Promise<CanvasResync>((resolve) => (resolveB = resolve))
+                )
+                .mockImplementation(async () => ({
+                    version: 8,
+                    apply: () => applied.push("freshA@8")
+                }));
+            const gate = createCanvasVersionGate({ refetch, gapDelayMs: 1000 });
+            gate.reset(5); // A
+            gate.forget();
+            gate.reset(2); // B, which starts a refetch on a gap
+            gate.offer(4, "delta", () => applied.push("dB4"));
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(refetch).toHaveBeenCalledTimes(1);
+
+            gate.forget();
+            gate.reset(5); // back on A, from the stale cache
+            gate.observeRemote(8);
+            // B's refetch lands after the switch back: dropped.
+            resolveB({ version: 9, apply: () => applied.push("freshB@9") });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(refetch).toHaveBeenCalledTimes(2);
+            expect(applied).toEqual(["freshA@8"]);
+            expect(gate.current()).toBe(8);
+
+            // A's next edit applies in order on top.
+            gate.offer(9, "delta", () => applied.push("dA9"));
+            expect(applied).toEqual(["freshA@8", "dA9"]);
+        });
+
         it("unseed (same-canvas reload) still keeps buffered events", () => {
             const { gate, applied, delta } = setup();
             gate.reset(3);
@@ -310,6 +348,22 @@ describe("canvasVersionGate", () => {
             gate.reset(3);
             expect(applied).toEqual(["d4"]);
         });
+    });
+
+    // The council's reproduction, at the gate: a bulk delete's snapshot (v1)
+    // was read BEFORE a concurrent move committed (v2) but emitted after it.
+    // With the move versioned as one event, the snapshot cannot undo it.
+    it("a move committed while an older snapshot was in flight survives the snapshot", () => {
+        const cards = new Map<string, number>([["a", 0]]);
+        const { gate, refetch } = setup(() => 2);
+        gate.reset(0);
+        gate.offer(2, "delta", () => cards.set("a", 100)); // the move, first
+        expect(cards.get("a")).toBe(0); // waits for v1
+        gate.offer(1, "snapshot", () => cards.set("a", 0)); // stale content
+        expect(cards.get("a")).toBe(100);
+        expect(gate.current()).toBe(2);
+        vi.runAllTimers();
+        expect(refetch).not.toHaveBeenCalled();
     });
 
     it("stops refetching when the server stays below a remote max it reported before the refetch", async () => {

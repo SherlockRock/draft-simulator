@@ -561,8 +561,36 @@ export const DraftPositionUpdateSchema = z.object({
  * so a defaulted `[]` cannot erase notes that did not move.
  */
 export const DraftPositionsUpdatedSchema = z.object({
+  // The canvas version the move's transaction bumped (see
+  // CanvasVersionSchema, declared further down; inlined here because a
+  // `const` schema is TDZ-bound). ONE committed move is ONE versioned event:
+  // its Group, Card, note and pool parts apply together, in that order.
+  version: z.number().int().optional(),
+  canvasId: z.string().optional(),
+  // Every Group row the move wrote, as absolute row-setters (descendants
+  // included, so a receiver never fans out over a subtree). `parentId` is
+  // present only when parentage changed — key presence, as on groupMoved.
+  groups: z
+    .array(
+      z.object({
+        groupId: z.string(),
+        positionX: z.number(),
+        positionY: z.number(),
+        parentId: z.string().nullable().optional(),
+      })
+    )
+    .default([]),
   positions: z.array(DraftPositionUpdateSchema),
   annotations: z.array(AnnotationPositionUpdateSchema).default([]),
+  pools: z
+    .array(
+      z.object({
+        placementId: z.string(),
+        positionX: z.number(),
+        positionY: z.number(),
+      })
+    )
+    .default([]),
   group: CanvasGroupSchema.nullable(),
 });
 
@@ -1201,6 +1229,10 @@ export const CanvasInfoSchema = z.object({
 export const UpdateCanvasNameResponseSchema = z.object({
   success: z.boolean(),
   message: z.string(),
+  // The canvas version the rename committed at: the editor applies its own
+  // response through the version gate, so a late response cannot regress a
+  // newer edit. Optional so an older backend still parses.
+  version: z.number().int().optional(),
   canvas: CanvasInfoSchema,
 });
 
