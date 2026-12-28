@@ -199,6 +199,20 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         initialNavigatorState()
     );
     const [pendingJoin, setPendingJoin] = createSignal<string | null>(null);
+    // The session the server holds this socket in, set by a successful join. A
+    // dropped connection or a new socket (user switch) loses the room, so both
+    // clear it and the auto-join effect joins again, once.
+    const [joinedOn, setJoinedOn] = createSignal<{
+        sessionId: string;
+        socket: Socket;
+    } | null>(null);
+    // A join the server refused (e.g. "Not authorized"). Not retried on its
+    // own: only a reconnect, a new socket or a route change clears it.
+    const [failedJoin, setFailedJoin] = createSignal<{
+        sessionId: string;
+        socket: Socket;
+        reason: string;
+    } | null>(null);
     const [currentSocket, setCurrentSocket] = createSignal<Socket | undefined>(undefined);
     const [currentSessionId, setCurrentSessionId] = createSignal<string | null>(null);
     const [selectedScenarioIndex, setSelectedScenarioIndex] = createSignal<number | null>(
@@ -324,6 +338,7 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
     });
 
     let socketWithListeners: Socket | undefined = undefined;
+    let lastConnectedSocket: Socket | undefined = undefined;
 
     const getActiveSessionId = () =>
         navigatorContext().session?.id ?? params.sessionId ?? null;
@@ -337,13 +352,36 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
     };
 
     const joinSession = (sessionId: string) => {
-        const sock = currentSocket();
+        const sock = untrack(currentSocket);
         if (!sock || !sock.connected) {
+            return;
+        }
+        // One join per session per connection: the route view, the auto-join
+        // effect and a reconnect can all ask for the same one.
+        if (untrack(pendingJoin) === sessionId) {
+            return;
+        }
+        const joined = untrack(joinedOn);
+        if (joined && joined.sessionId === sessionId && joined.socket === sock) {
             return;
         }
 
         setPendingJoin(sessionId);
         sock.emit("navigatorJoin", { sessionId });
+    };
+
+    const recordFailedJoin = (reason: string) => {
+        const sessionId = untrack(pendingJoin);
+        const sock = untrack(currentSocket);
+        if (sessionId && sock) {
+            setFailedJoin({ sessionId, socket: sock, reason });
+        }
+    };
+
+    const clearJoinState = () => {
+        setPendingJoin(null);
+        setJoinedOn(null);
+        setFailedJoin(null);
     };
 
     const leaveSession = () => {
@@ -354,7 +392,7 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             sock.emit("navigatorLeave", { sessionId });
         }
 
-        setPendingJoin(null);
+        clearJoinState();
         resetNavigatorContext();
     };
 
@@ -367,6 +405,7 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         if (!response) return;
 
         if (!response.success || !response.session) {
+            recordFailedJoin("Failed to join navigator session");
             resetNavigatorContext();
             setNavigatorContext((prev) => ({
                 ...prev,
@@ -407,6 +446,9 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             setSyntheticTreeSignal(joinSynthetic);
             setLastEventIdSeen(events.length > 0 ? events[events.length - 1].id : null);
             setCurrentSessionId(session.id);
+            const sock = untrack(currentSocket);
+            setJoinedOn(sock ? { sessionId: session.id, socket: sock } : null);
+            setFailedJoin(null);
         });
         if (
             response.snapshot &&
@@ -799,11 +841,17 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         const data = validateSocketEvent("navigatorError", rawData, NavigatorErrorSchema);
         if (!data) return;
 
-        setPendingJoin(null);
-        setNavigatorContext((prev) => ({
-            ...prev,
-            error: data.error
-        }));
+        batch(() => {
+            // Errors carry no session id; one that arrives while a join is in
+            // flight is that join's answer. Remembering it stops the auto-join
+            // effect from re-sending the join on every error (small-fixes 14).
+            recordFailedJoin(data.error);
+            setPendingJoin(null);
+            setNavigatorContext((prev) => ({
+                ...prev,
+                error: data.error
+            }));
+        });
         toast.error(data.error);
     };
 
@@ -830,13 +878,23 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
 
         if (!sock) {
             setCurrentSocket(undefined);
+            clearJoinState();
             return;
         }
 
         if (!sock.connected || connectionStatus !== "connected") {
+            // The server drops a socket's rooms and in-flight joins with the
+            // connection; the reconnect joins afresh.
+            clearJoinState();
             return;
         }
 
+        if (lastConnectedSocket && lastConnectedSocket !== sock) {
+            // A new socket means a new user: the old user's session data must
+            // not stay on screen while the new one joins.
+            resetNavigatorContext();
+        }
+        lastConnectedSocket = sock;
         setCurrentSocket(sock);
 
         if (socketWithListeners === sock) {
@@ -872,20 +930,18 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
                 sock.emit("navigatorLeave", { sessionId: previousSessionId });
             }
 
-            setPendingJoin(null);
+            clearJoinState();
             resetNavigatorContext();
         }
 
         setCurrentSessionId(sessionId);
     });
 
+    // The rejoin after a reconnect is the auto-join effect's: the disconnect
+    // cleared `joinedOn`. Joining here as well sent a second join whenever the
+    // session had changed during the outage (small-fixes 8).
     createEffect(() => {
         if (!justReconnected()) return;
-
-        const sessionId = currentSessionId();
-        if (sessionId) {
-            joinSession(sessionId);
-        }
         clearReconnected();
     });
 
@@ -893,7 +949,6 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         const sessionId = params.sessionId;
         const sock = currentSocket();
         const connectionStatus = connectionStatusAccessor();
-        const context = navigatorContext();
 
         if (!sessionId || !sock || !sock.connected || connectionStatus !== "connected") {
             return;
@@ -903,7 +958,13 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             return;
         }
 
-        if (context.connected && context.session?.id === sessionId) {
+        const joined = joinedOn();
+        if (joined && joined.sessionId === sessionId && joined.socket === sock) {
+            return;
+        }
+
+        const failed = failedJoin();
+        if (failed && failed.sessionId === sessionId && failed.socket === sock) {
             return;
         }
 

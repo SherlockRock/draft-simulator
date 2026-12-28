@@ -27,9 +27,20 @@ const NavigatorSessionView: Component = () => {
             <Show
                 when={navigatorContext().session}
                 fallback={
-                    <div class="flex flex-1 items-center justify-center text-slate-400">
-                        Loading session...
-                    </div>
+                    <Show
+                        when={navigatorContext().error}
+                        fallback={
+                            <div class="flex flex-1 items-center justify-center text-slate-400">
+                                Loading session...
+                            </div>
+                        }
+                    >
+                        {(error) => (
+                            <div class="flex flex-1 items-center justify-center text-red-400">
+                                Could not open this session: {error()}
+                            </div>
+                        )}
+                    </Show>
                 }
             >
                 <Show
