@@ -31,13 +31,18 @@ class VersusSessionManager {
 
   /**
    * Add a participant to the in-memory session (marks them as connected).
-   * The reclaim token should be saved to the database separately by the handler.
+   * The reclaim token should be saved to the database separately by the handler;
+   * a reclaim passes the token it already wrote.
    */
-  addParticipant(versusDraftId, socket, visitorId, role, participantId = null) {
+  addParticipant(
+    versusDraftId,
+    socket,
+    visitorId,
+    role,
+    participantId = null,
+    reclaimToken = crypto.randomBytes(32).toString("hex"),
+  ) {
     const session = this.getSession(versusDraftId);
-
-    // Generate reclaim token (will be saved to DB by handler)
-    const reclaimToken = crypto.randomBytes(32).toString("hex");
 
     const participant = {
       socketId: socket.id,

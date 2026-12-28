@@ -534,6 +534,12 @@ describe("respondPickChange", () => {
 });
 
 describe("reclaim when the old socket has not dropped yet", () => {
+  // The reclaim rotates the token with one conditional update; here the row
+  // still holds the presented token, so exactly one row changes.
+  beforeEach(() => {
+    vi.spyOn(VersusParticipant, "update").mockResolvedValue([1]);
+  });
+
   const reclaim = (socket, reclaimToken) =>
     send(socket, "versusRequestSync", {
       versusDraftId: SERIES,

@@ -19,6 +19,8 @@ const {
 } = require("../utils/versusCompletionWindow");
 const { getEffectiveSide } = require("@draft-sim/shared-types");
 const crypto = require("crypto");
+const { Op } = require("sequelize");
+const { withRoleLock } = require("../services/versusRoleLock");
 const { contentEditStamp } = require("../services/draftEdits");
 
 // "Changed since your last visit" on canvases showing this game: a signed-in
@@ -66,6 +68,109 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       team: getEffectiveSide(participant.role, draft.blueSideTeam),
     };
   }
+
+  // Role changes and their persistence run under withRoleLock(series): select,
+  // release and reclaim. Disconnect and versusLeave only remove the socket
+  // from memory, synchronously, so they need no lock; instead every locked
+  // operation re-checks after each await that the socket still holds the seat
+  // it is persisting, and writes nothing more once it does not.
+
+  // A socket that disconnected while a handler awaited has already been
+  // cleaned up; seating it now would leave a ghost participant.
+  const socketGone = () => socket.connected === false;
+  const ownsSeat = (versusDraftId, participant) =>
+    versusSessionManager.getParticipantBySocket(versusDraftId, socket.id) ===
+    participant;
+
+  // Seats this socket in `role`, replacing any participant it already has in
+  // the series (removing it first frees an old captain seat).
+  function replaceSeat(versusDraftId, role, participantId, reclaimToken) {
+    const previous = versusSessionManager.removeParticipant(
+      versusDraftId,
+      socket.id,
+    );
+    const participant = versusSessionManager.addParticipant(
+      versusDraftId,
+      socket,
+      socket.user?.id || socket.id,
+      role,
+      participantId,
+      reclaimToken,
+    );
+    return { previous, participant };
+  }
+
+  // Spends a seat's reclaim token. Only the token that seat was given: a row
+  // whose token a reclaim has rotated since is left alone.
+  async function spendToken(seat) {
+    if (!seat?.participantId || !seat.reclaimToken) return;
+    await VersusParticipant.update(
+      { reclaimToken: null },
+      { where: { id: seat.participantId, reclaimToken: seat.reclaimToken } },
+    );
+  }
+
+  // Reclaims the seat of the row holding `presentedToken`. Call under the
+  // series' role lock. The token rotates in one conditional update that
+  // matches both the row and the presented token; the seat is granted only
+  // if exactly that row changed. Returns the new participant, or null.
+  async function reclaimSeat(versusDraftId, presentedToken, captainsLocked) {
+    const row = await VersusParticipant.findOne({
+      where: { versus_draft_id: versusDraftId, reclaimToken: presentedToken },
+    });
+    if (!row || socketGone()) return null;
+
+    if (isCaptainRole(row.role) && captainsLocked) {
+      log.debug(
+        `Reclaim blocked for ${row.role} in concluded versus:${versusDraftId} after completion window`,
+      );
+      return null;
+    }
+
+    // A reconnect can beat the server noticing the old socket is gone;
+    // the current reclaim token proves this client owns the seat.
+    versusSessionManager.releaseStaleHolder(
+      versusDraftId,
+      row.role,
+      row.id,
+      socket.id,
+      presentedToken,
+    );
+    if (!versusSessionManager.isRoleAvailable(versusDraftId, row.role)) {
+      log.debug(`Role ${row.role} no longer available, reclaim failed`);
+      return null;
+    }
+
+    const reclaimToken = crypto.randomBytes(32).toString("hex");
+    const [updated] = await VersusParticipant.update(
+      { reclaimToken, lastSeenAt: new Date() },
+      {
+        where: {
+          id: row.id,
+          versus_draft_id: versusDraftId,
+          reclaimToken: presentedToken,
+        },
+      },
+    );
+    if (updated !== 1) {
+      log.debug(`Reclaim token for ${row.role} was spent, reclaim failed`);
+      return null;
+    }
+    if (socketGone()) return null;
+
+    const { previous, participant } = replaceSeat(
+      versusDraftId,
+      row.role,
+      row.id,
+      reclaimToken,
+    );
+    if (previous && previous.participantId !== row.id) {
+      await spendToken(previous);
+    }
+    log.debug(`User reclaimed role: ${row.role}`);
+    return participant;
+  }
+
   // Join versus session (initial handshake)
   wrap("versusJoin", async (data) => {
     try {
@@ -128,108 +233,58 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       // Attempt to auto-join with stored role if provided
       let myParticipant = null;
       let autoJoinedRole = null;
+      let seated = false;
 
-      if (storedRole && storedRole.reclaimToken) {
-        // Query DB for the reclaim token
-        const dbParticipant = await VersusParticipant.findOne({
-          where: {
-            versus_draft_id: versusDraft.id,
-            reclaimToken: storedRole.reclaimToken,
-          },
-        });
-
-        if (dbParticipant) {
-          const captainClaimBlocked =
-            isCaptainRole(dbParticipant.role) && captainRoleLock.isLocked;
-
-          // A reconnect can beat the server noticing the old socket is gone;
-          // the current reclaim token proves this client owns the seat.
-          if (!captainClaimBlocked) {
-            versusSessionManager.releaseStaleHolder(
-              versusDraft.id,
-              dbParticipant.role,
-              dbParticipant.id,
-              socket.id,
-              storedRole.reclaimToken,
-            );
-          }
-
-          // Verify role matches and role is available (no one connected with it)
-          const roleAvailable = versusSessionManager.isRoleAvailable(
+      await withRoleLock(versusDraft.id, async () => {
+        if (storedRole && storedRole.reclaimToken) {
+          myParticipant = await reclaimSeat(
             versusDraft.id,
-            dbParticipant.role,
+            storedRole.reclaimToken,
+            captainRoleLock.isLocked,
           );
-
-          if (captainClaimBlocked) {
-            log.debug(
-              `Reclaim blocked for ${dbParticipant.role} in concluded versus:${versusDraft.id} after completion window`,
-            );
-          } else if (roleAvailable) {
-            // Successfully reclaimed role - add to memory session
-            const visitorId = socket.user?.id || socket.id;
-            myParticipant = versusSessionManager.addParticipant(
-              versusDraft.id,
-              socket,
-              visitorId,
-              dbParticipant.role,
-              dbParticipant.id,
-            );
-            autoJoinedRole = dbParticipant.role;
-
-            // Update the DB record with new reclaim token and lastSeenAt
-            await dbParticipant.update({
-              reclaimToken: myParticipant.reclaimToken,
-              lastSeenAt: new Date(),
-            });
-
-            log.debug(`User reclaimed role: ${dbParticipant.role}`);
-
-            // Broadcast participant update to all users in the session
-            const updatedParticipants = versusSessionManager.getParticipants(
-              versusDraft.id,
-            );
-            io.to(`versus:${versusDraft.id}`).emit("versusParticipantsUpdate", {
-              versusDraftId: versusDraft.id,
-              participants: updatedParticipants,
-            });
-          } else {
-            log.debug(
-              `Role ${dbParticipant.role} no longer available, reclaim failed`,
-            );
+          if (myParticipant) {
+            autoJoinedRole = myParticipant.role;
+            seated = true;
           }
         }
-      }
 
-      // If no stored role but defaultToSpectator is requested, auto-join as spectator
-      if (!myParticipant && defaultToSpectator) {
-        const visitorId = socket.user?.id || socket.id;
+        // If no stored role but defaultToSpectator is requested, auto-join as spectator
+        if (!myParticipant && defaultToSpectator) {
+          // A socket already seated in this series keeps its seat: a repeated
+          // join must not overwrite a captain while its seat stays assigned.
+          const existing = versusSessionManager.getParticipantBySocket(
+            versusDraft.id,
+            socket.id,
+          );
+          if (existing) {
+            myParticipant = existing;
+            autoJoinedRole = existing.role;
+            return;
+          }
+          if (socketGone()) return;
 
-        // Add as spectator to memory session
-        myParticipant = versusSessionManager.addParticipant(
-          versusDraft.id,
-          socket,
-          visitorId,
-          "spectator",
-        );
-        autoJoinedRole = "spectator";
+          const { participant } = replaceSeat(versusDraft.id, "spectator");
+          myParticipant = participant;
+          autoJoinedRole = "spectator";
+          seated = true;
 
-        // Save spectator to DB
-        await VersusParticipant.upsert({
-          id: myParticipant.participantId,
-          versus_draft_id: versusDraft.id,
-          user_id: socket.user?.id || null,
-          role: "spectator",
-          reclaimToken: myParticipant.reclaimToken,
-          lastSeenAt: new Date(),
-        });
+          // Save spectator to DB
+          await VersusParticipant.upsert({
+            id: participant.participantId,
+            versus_draft_id: versusDraft.id,
+            user_id: socket.user?.id || null,
+            role: "spectator",
+            reclaimToken: participant.reclaimToken,
+            lastSeenAt: new Date(),
+          });
+        }
+      });
 
-        // Broadcast participant update
-        const updatedParticipants = versusSessionManager.getParticipants(
-          versusDraft.id,
-        );
+      if (seated) {
+        // Broadcast participant update to all users in the session
         io.to(`versus:${versusDraft.id}`).emit("versusParticipantsUpdate", {
           versusDraftId: versusDraft.id,
-          participants: updatedParticipants,
+          participants: versusSessionManager.getParticipants(versusDraft.id),
         });
       }
 
@@ -303,62 +358,66 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         }
       }
 
-      // Check if role is available (no one currently connected with this role)
-      if (!versusSessionManager.isRoleAvailable(versusDraftId, role)) {
+      const result = await withRoleLock(versusDraftId, async () => {
+        if (socketGone()) return { error: "Not connected" };
+
+        // Check if role is available (no one currently connected with this role)
+        if (!versusSessionManager.isRoleAvailable(versusDraftId, role)) {
+          return { error: "Role is already taken" };
+        }
+
+        // A socket that already holds a role gives it up first, as
+        // versusReleaseRole does (a spectator auto-joined by versusJoin picks
+        // a captain seat without releasing).
+        const { previous, participant } = replaceSeat(versusDraftId, role);
+        log.debug(`Visitor ${participant.visitorId} selected role: ${role}`);
+
+        // Spend the old seat's reclaim token so it cannot take that seat back.
+        await spendToken(previous);
+
+        // Disconnected or left while the write was pending: write nothing
+        // more, so a later owner's token is never cleared.
+        if (!ownsSeat(versusDraftId, participant)) {
+          return { error: "Role selection was interrupted" };
+        }
+
+        // For captain roles, invalidate every other claim to this role.
+        if (isCaptainRole(role)) {
+          await VersusParticipant.update(
+            { reclaimToken: null },
+            {
+              where: {
+                versus_draft_id: versusDraftId,
+                role,
+                id: { [Op.ne]: participant.participantId },
+              },
+            },
+          );
+          if (!ownsSeat(versusDraftId, participant)) {
+            return { error: "Role selection was interrupted" };
+          }
+        }
+
+        // Save participant to DB with reclaim token (works for both auth and anonymous users)
+        await VersusParticipant.upsert({
+          id: participant.participantId,
+          versus_draft_id: versusDraftId,
+          user_id: socket.user?.id || null, // null for anonymous users
+          role: participant.role,
+          reclaimToken: participant.reclaimToken,
+          lastSeenAt: new Date(),
+        });
+        return { participant };
+      });
+
+      if (result.error) {
         socket.emit("versusRoleSelectResponse", {
           success: false,
-          error: "Role is already taken",
+          error: result.error,
         });
         return;
       }
-
-      const visitorId = socket.user?.id || socket.id;
-
-      // A socket that already holds a role gives it up first, as
-      // versusReleaseRole does (a spectator auto-joined by versusJoin picks a
-      // captain seat without releasing). Same synchronous step as the
-      // availability check and the add, so no other select runs in between.
-      const previous = versusSessionManager.removeParticipant(
-        versusDraftId,
-        socket.id,
-      );
-
-      // Add participant to memory session
-      const participant = versusSessionManager.addParticipant(
-        versusDraftId,
-        socket,
-        visitorId,
-        role,
-      );
-
-      log.debug(`Visitor ${visitorId} selected role: ${role}`);
-
-      // Spend the old seat's reclaim token so it cannot take that seat back.
-      if (previous?.participantId) {
-        await VersusParticipant.update(
-          { reclaimToken: null },
-          { where: { id: previous.participantId } },
-        );
-      }
-
-      // For captain roles, clear old reclaim tokens before saving new one
-      // This invalidates any previous claim to this role
-      if (role === "team1_captain" || role === "team2_captain") {
-        await VersusParticipant.update(
-          { reclaimToken: null },
-          { where: { versus_draft_id: versusDraftId, role: role } },
-        );
-      }
-
-      // Save participant to DB with reclaim token (works for both auth and anonymous users)
-      await VersusParticipant.upsert({
-        id: participant.participantId,
-        versus_draft_id: versusDraftId,
-        user_id: socket.user?.id || null, // null for anonymous users
-        role: participant.role,
-        reclaimToken: participant.reclaimToken,
-        lastSeenAt: new Date(),
-      });
+      const { participant } = result;
 
       // Broadcast participant update to all users in the session
       const updatedParticipants =
@@ -427,20 +486,17 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
     try {
       const { versusDraftId } = data;
 
-      const participant = versusSessionManager.removeParticipant(
-        versusDraftId,
-        socket.id,
-      );
+      const participant = await withRoleLock(versusDraftId, async () => {
+        const released = versusSessionManager.removeParticipant(
+          versusDraftId,
+          socket.id,
+        );
+        // Spend the reclaim token so the role can be taken by someone else
+        await spendToken(released);
+        return released;
+      });
 
       if (participant) {
-        // Clear the reclaim token in DB so role can be taken by someone else
-        if (participant.participantId) {
-          await VersusParticipant.update(
-            { reclaimToken: null },
-            { where: { id: participant.participantId } },
-          );
-        }
-
         // Broadcast participant update
         const updatedParticipants =
           versusSessionManager.getParticipants(versusDraftId);
@@ -468,7 +524,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
     }
   });
 
-  // Handle disconnect - clean up all versus sessions this socket is in
+  // Handle disconnect - clean up all versus sessions this socket is in.
+  // Memory only and synchronous, so no role lock: a locked operation that
+  // resumes after this sees the socket gone (socketGone / ownsSeat).
   socket.on("disconnect", async () => {
     try {
       // Find all sessions this socket is part of
@@ -516,59 +574,10 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       // Attempt to re-register participant with stored role
       if (storedRole && storedRole.reclaimToken) {
-        const dbParticipant = await VersusParticipant.findOne({
-          where: {
-            versus_draft_id: versusDraftId,
-            reclaimToken: storedRole.reclaimToken,
-          },
-        });
-
-        const captainRoleLock = getCaptainRoleLockState(versusDraft);
-
-        if (dbParticipant) {
-          const captainClaimBlocked =
-            isCaptainRole(dbParticipant.role) && captainRoleLock.isLocked;
-
-          if (!captainClaimBlocked) {
-            versusSessionManager.releaseStaleHolder(
-              versusDraftId,
-              dbParticipant.role,
-              dbParticipant.id,
-              socket.id,
-              storedRole.reclaimToken,
-            );
-          }
-
-          const roleAvailable = versusSessionManager.isRoleAvailable(
-            versusDraftId,
-            dbParticipant.role,
-          );
-
-          if (captainClaimBlocked) {
-            log.debug(
-              `Reconnect reclaim blocked for ${dbParticipant.role} in concluded versus:${versusDraftId} after completion window`,
-            );
-          } else if (roleAvailable) {
-            const visitorId = socket.user?.id || socket.id;
-            myParticipant = versusSessionManager.addParticipant(
-              versusDraftId,
-              socket,
-              visitorId,
-              dbParticipant.role,
-              dbParticipant.id,
-            );
-
-            // Update DB record with new reclaim token
-            await dbParticipant.update({
-              reclaimToken: myParticipant.reclaimToken,
-              lastSeenAt: new Date(),
-            });
-
-            log.debug(
-              `User reclaimed role on reconnect: ${dbParticipant.role}`,
-            );
-          }
-        }
+        const captainsLocked = getCaptainRoleLockState(versusDraft).isLocked;
+        myParticipant = await withRoleLock(versusDraftId, () =>
+          reclaimSeat(versusDraftId, storedRole.reclaimToken, captainsLocked),
+        );
       }
 
       const participants = versusSessionManager.getParticipants(versusDraftId);
