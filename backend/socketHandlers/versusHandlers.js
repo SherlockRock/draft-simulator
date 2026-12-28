@@ -314,6 +314,15 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       const visitorId = socket.user?.id || socket.id;
 
+      // A socket that already holds a role gives it up first, as
+      // versusReleaseRole does (a spectator auto-joined by versusJoin picks a
+      // captain seat without releasing). Same synchronous step as the
+      // availability check and the add, so no other select runs in between.
+      const previous = versusSessionManager.removeParticipant(
+        versusDraftId,
+        socket.id,
+      );
+
       // Add participant to memory session
       const participant = versusSessionManager.addParticipant(
         versusDraftId,
@@ -323,6 +332,14 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       );
 
       log.debug(`Visitor ${visitorId} selected role: ${role}`);
+
+      // Spend the old seat's reclaim token so it cannot take that seat back.
+      if (previous?.participantId) {
+        await VersusParticipant.update(
+          { reclaimToken: null },
+          { where: { id: previous.participantId } },
+        );
+      }
 
       // For captain roles, clear old reclaim tokens before saving new one
       // This invalidates any previous claim to this role
