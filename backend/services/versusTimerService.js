@@ -4,7 +4,7 @@ const {
   sweepIdleStates,
 } = require("./versusStateManager");
 const { processPickLock } = require("../socketHandlers/versusHandlers");
-const { VERSUS_PICK_ORDER } = require("../utils/versusPickOrder");
+const { getEffectivePickOrder } = require("../utils/versusPickOrder");
 const log = require("../utils/logger");
 
 const PICK_TIMER_DURATION = 30000; // 30 seconds in milliseconds
@@ -59,14 +59,16 @@ async function checkTimers() {
     const elapsed = Date.now() - state.timerStartedAt;
 
     if (elapsed >= PICK_TIMER_DURATION) {
-      // Timer expired - auto-lock current pick
-      const currentPick = VERSUS_PICK_ORDER[state.currentPickIndex];
+      // Timer expired - auto-lock current pick. The effective order: the
+      // base order has the wrong side on the clock when red picks first.
+      const index = state.currentPickIndex;
+      const currentPick = getEffectivePickOrder(state.firstPick || "blue")[index];
 
       if (currentPick) {
         log.debug(
           `Timer expired for draft ${draftId}, auto-locking for team ${currentPick.team}`
         );
-        await processPickLock(io, draftId, currentPick.team);
+        await processPickLock(io, draftId, currentPick.team, index);
       }
     }
   }

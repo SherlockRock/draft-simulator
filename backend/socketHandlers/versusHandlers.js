@@ -33,6 +33,9 @@ function uuidv4() {
   return crypto.randomUUID();
 }
 
+// The chat input's maxLength.
+const MAX_CHAT_LENGTH = 500;
+
 function isCaptainRole(role) {
   return role === "team1_captain" || role === "team2_captain";
 }
@@ -40,6 +43,29 @@ function isCaptainRole(role) {
 function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler) {
   const wrap = (eventName, handler) =>
     wrapSocketHandler(socket, eventName, handler, "versus");
+
+  // The caller's captain seat in this draft's series, from the server's own
+  // session (filled by versusJoin, versusSelectRole and versusRequestSync).
+  // Never from the payload: a client-sent role let any socket act for either
+  // side. Returns { draft, role, team } or { error }.
+  async function loadCaptain(draftId) {
+    const draft = await Draft.findByPk(draftId);
+    if (!draft) return { error: "Draft not found" };
+    const participant = draft.versus_draft_id
+      ? versusSessionManager.getParticipantBySocket(
+          draft.versus_draft_id,
+          socket.id,
+        )
+      : null;
+    if (!isCaptainRole(participant?.role)) {
+      return { draft, error: "Only a captain of this series can do that" };
+    }
+    return {
+      draft,
+      role: participant.role,
+      team: getEffectiveSide(participant.role, draft.blueSideTeam),
+    };
+  }
   // Join versus session (initial handshake)
   wrap("versusJoin", async (data) => {
     try {
@@ -624,7 +650,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       }
 
       const draft = await Draft.findByPk(draftId);
-      if (!draft) {
+      // A captain or owner of one series must not edit another series' games.
+      if (!draft || draft.versus_draft_id !== versusDraftId) {
         return socket.emit("error", { message: "Draft not found" });
       }
 
@@ -680,18 +707,15 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Captain ready
   wrap("captainReady", async (data) => {
     try {
-      const { draftId, role } = data;
+      const { draftId } = data;
       const state = getState(draftId);
       if (!state) {
         return socket.emit("error", { message: "Draft state not found" });
       }
 
-      if (role && role.includes("captain")) {
-        const draft = await Draft.findByPk(draftId);
-        if (!draft) {
-          return socket.emit("error", { message: "Draft not found" });
-        }
-        const team = getEffectiveSide(role, draft.blueSideTeam);
+      {
+        const { team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
         state.readyStatus[team] = true;
         // Broadcast ready update
         io.to(`draft:${draftId}`).emit("readyUpdate", {
@@ -722,7 +746,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Captain unready
   wrap("captainUnready", async (data) => {
     try {
-      const { draftId, role } = data;
+      const { draftId } = data;
       const state = getState(draftId);
       if (!state) {
         return socket.emit("error", { message: "Draft state not found" });
@@ -735,12 +759,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         });
       }
 
-      if (role && role.includes("captain")) {
-        const draft = await Draft.findByPk(draftId);
-        if (!draft) {
-          return socket.emit("error", { message: "Draft not found" });
-        }
-        const team = getEffectiveSide(role, draft.blueSideTeam);
+      {
+        const { team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
         state.readyStatus[team] = false;
         io.to(`draft:${draftId}`).emit("readyUpdate", {
           draftId,
@@ -757,15 +778,23 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Lock in pick (manual)
   wrap("lockInPick", async (data) => {
     try {
-      const { draftId, role } = data;
-      if (role && role.includes("captain")) {
-        const draft = await Draft.findByPk(draftId);
-        if (!draft) {
-          return socket.emit("error", { message: "Draft not found" });
-        }
-        const team = getEffectiveSide(role, draft.blueSideTeam);
-        await processPickLock(io, draftId, team);
+      const { draftId } = data;
+      const { team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
+      const state = getState(draftId);
+      if (!state || state.timerStartedAt === null) {
+        return socket.emit("error", { message: "The draft has not started" });
       }
+      if (state.isPaused || state.isCountingDown) {
+        return socket.emit("error", { message: "Draft is paused" });
+      }
+      const current = getEffectivePickOrder(state.firstPick || "blue")[
+        state.currentPickIndex
+      ];
+      if (!current || current.team !== team) {
+        return socket.emit("error", { message: "Not your turn" });
+      }
+      await processPickLock(io, draftId, team, state.currentPickIndex);
     } catch (error) {
       console.error("Error locking in pick:", error);
       socket.emit("error", { message: "Failed to lock in pick" });
@@ -775,16 +804,15 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Versus pick (saves pending pick without advancing)
   wrap("versusPick", async (data, callback) => {
     try {
-      const { draftId, champion, role } = data;
+      const { draftId, champion } = data;
 
       const state = getState(draftId);
       if (!state) {
         return callback?.({ success: false, message: "Draft state not found" });
       }
 
-      if (!role || !role.includes("captain")) {
-        return callback?.({ success: false, message: "Invalid role" });
-      }
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return callback?.({ success: false, message: error });
 
       // Validate draft is not complete
       const effectiveOrder = getEffectivePickOrder(state.firstPick || "blue");
@@ -796,14 +824,6 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       if (state.isPaused) {
         return callback?.({ success: false, message: "Draft is paused" });
       }
-
-      // Get draft and validate champion not already picked
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return callback?.({ success: false, message: "Draft not found" });
-      }
-
-      const team = getEffectiveSide(role, draft.blueSideTeam);
 
       // Validate it's this team's turn
       const currentPick = effectiveOrder[state.currentPickIndex];
@@ -886,18 +906,10 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Request pause
   wrap("requestPause", async (data) => {
     try {
-      const { draftId, role } = data;
+      const { draftId } = data;
 
-      if (!role || !role.includes("captain")) {
-        return socket.emit("error", { message: "Invalid role" });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-
-      const team = getEffectiveSide(role, draft.blueSideTeam);
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
 
       const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id);
       const state = getState(draftId);
@@ -973,24 +985,21 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Approve pause
   wrap("approvePause", async (data) => {
     try {
-      const { draftId, role } = data;
+      const { draftId } = data;
 
-      if (!role || !role.includes("captain")) {
-        return socket.emit("error", { message: "Invalid role" });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-      const team = getEffectiveSide(role, draft.blueSideTeam);
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
 
       const state = getState(draftId);
       if (!state) {
         return socket.emit("error", { message: "Draft state not found" });
       }
 
-      // Validate it's the opposite team approving
+      // Only a pending request from the other side can be approved: with
+      // none pending, null !== team let either captain pause on their own.
+      if (!state.pauseRequestedBy || state.isPaused) {
+        return socket.emit("error", { message: "No pause request is pending" });
+      }
       if (state.pauseRequestedBy === team) {
         return socket.emit("error", {
           message: "Cannot approve your own pause request",
@@ -1026,24 +1035,22 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Approve resume
   wrap("approveResume", async (data) => {
     try {
-      const { draftId, role } = data;
+      const { draftId } = data;
 
-      if (!role || !role.includes("captain")) {
-        return socket.emit("error", { message: "Invalid role" });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-      const team = getEffectiveSide(role, draft.blueSideTeam);
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
 
       const state = getState(draftId);
       if (!state) {
         return socket.emit("error", { message: "Draft state not found" });
       }
 
-      // Validate it's the opposite team approving
+      // Only a pending request from the other side, while paused. Without
+      // this check a captain could rerun the countdown at will and, with no
+      // paused time stored, restart their own pick timer each time.
+      if (!state.resumeRequestedBy || !state.isPaused || state.isCountingDown) {
+        return socket.emit("error", { message: "No resume request is pending" });
+      }
       if (state.resumeRequestedBy === team) {
         return socket.emit("error", {
           message: "Cannot approve your own resume request",
@@ -1100,24 +1107,19 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Reject resume
   wrap("rejectResume", async (data) => {
     try {
-      const { draftId, role } = data;
+      const { draftId } = data;
 
-      if (!role || !role.includes("captain")) {
-        return socket.emit("error", { message: "Invalid role" });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-      const team = getEffectiveSide(role, draft.blueSideTeam);
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
 
       const state = getState(draftId);
       if (!state) {
         return socket.emit("error", { message: "Draft state not found" });
       }
 
-      // Validate it's the opposite team rejecting
+      if (!state.resumeRequestedBy) {
+        return socket.emit("error", { message: "No resume request is pending" });
+      }
       if (state.resumeRequestedBy === team) {
         return socket.emit("error", {
           message: "Cannot reject your own resume request",
@@ -1140,18 +1142,10 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Request pick change
   wrap("requestPickChange", async (data) => {
     try {
-      const { draftId, pickIndex, newChampion, role } = data;
+      const { draftId, pickIndex, newChampion } = data;
 
-      if (!role || !role.includes("captain")) {
-        return socket.emit("error", { message: "Invalid role" });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-
-      const team = getEffectiveSide(role, draft.blueSideTeam);
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
 
       const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
         include: [{ model: Draft, as: "Drafts" }],
@@ -1268,17 +1262,10 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Respond to pick change request
   wrap("respondPickChange", async (data) => {
     try {
-      const { draftId, requestId, approved, role } = data;
+      const { draftId, requestId, approved } = data;
 
-      if (!role || !role.includes("captain")) {
-        return socket.emit("error", { message: "Invalid role" });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      if (!draft) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-      const team = getEffectiveSide(role, draft.blueSideTeam);
+      const { draft, team, error } = await loadCaptain(draftId);
+      if (error) return socket.emit("error", { message: error });
 
       const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id);
 
@@ -1360,11 +1347,21 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Send versus message (chat)
   wrap("sendVersusMessage", async (data) => {
     try {
-      const { versusDraftId, message, role, username } = data;
+      const { versusDraftId, message } = data;
+      // Name and role come from the server, as the client already shows them
+      // (display name if signed in, else the socket id), so nobody can post
+      // as a captain or the owner. Only members of the series can post.
+      const participant = versusSessionManager.getParticipantBySocket(
+        versusDraftId,
+        socket.id,
+      );
+      if (!participant || typeof message !== "string") return;
+      const text = message.trim().slice(0, MAX_CHAT_LENGTH);
+      if (!text) return;
       io.to(`versus:${versusDraftId}`).emit("newVersusMessage", {
-        username: username || socket.user?.display_name || socket.user?.name || socket.id,
-        role,
-        message,
+        username: socket.user?.display_name || socket.user?.name || socket.id,
+        role: participant.role,
+        message: text,
         timestamp: Date.now(),
       });
     } catch (error) {
@@ -1385,7 +1382,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       const ack = typeof callback === "function" ? callback : () => {};
 
       const draft = await Draft.findByPk(draftId);
-      if (!draft) {
+      // Only games of this series: a foreign draft's index of -1 used to read
+      // as "the latest game" and pass the lock check.
+      if (!draft || draft.versus_draft_id !== versusDraftId) {
         ack({ error: "Draft not found" });
         return socket.emit("versusError", { error: "Draft not found" });
       }
@@ -1465,11 +1464,20 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   });
 }
 
-// Helper function to process pick lock (used by timer and manual lock-in)
-async function processPickLock(io, draftId, team) {
+// Lock the current pick and advance (timer expiry and manual lock-in).
+// `team` must be the side on the clock and `expectedIndex` the pick the
+// caller saw: a double-click, or a last-second lock racing the timer, both
+// pass their checks before either advances, and only the first may.
+async function processPickLock(io, draftId, team, expectedIndex) {
   const state = getState(draftId);
   if (!state) {
     log.debug(`processPickLock: No state found for draft ${draftId}`);
+    return;
+  }
+  const onTheClock = () =>
+    getEffectivePickOrder(state.firstPick || "blue")[state.currentPickIndex]
+      ?.team;
+  if (state.currentPickIndex !== expectedIndex || onTheClock() !== team) {
     return;
   }
 
@@ -1487,6 +1495,9 @@ async function processPickLock(io, draftId, team) {
     state.timerStartedAt = null;
     return;
   }
+
+  // The lookup above yielded: someone else may have advanced meanwhile.
+  if (state.currentPickIndex !== expectedIndex) return;
 
   // Advance to next pick
   state.currentPickIndex++;
