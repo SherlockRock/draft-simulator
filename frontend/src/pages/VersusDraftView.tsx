@@ -38,6 +38,12 @@ import { fetchVersusDraft, fetchDraft } from "../utils/actions";
 import { Socket } from "socket.io-client";
 import { validateSocketEvent } from "../utils/socketValidation";
 import { getEffectivePickOrder, getPicksArrayIndex } from "../utils/versusPickOrder";
+import {
+    gameSettingsLocked,
+    rollbackSelection,
+    shouldAutoAlternateSides,
+    startSelection
+} from "../utils/versusDraftClient";
 import { VersusTimer } from "../components/VersusTimer";
 import { ReadyButton } from "../components/ReadyButton";
 import { PauseRequestModal } from "../components/PauseRequestModal";
@@ -142,8 +148,19 @@ const VersusDraftView: Component = () => {
         const vd = versusDraftQuery.data;
         const state = versusState();
 
-        // Don't alternate for completed or already-started games
-        if (d?.completed || state.completed || state.timerStartedAt !== null) return;
+        // Don't alternate for completed or already-started games. Wait for
+        // the first sync: a rejoined game with locked picks has no timer
+        // either, and its recovered sides must stay.
+        if (
+            d?.completed ||
+            !shouldAutoAlternateSides({
+                synced: hasSynced(),
+                completed: state.completed,
+                timerStartedAt: state.timerStartedAt,
+                currentPickIndex: state.currentPickIndex
+            })
+        )
+            return;
 
         const currentIndex = d?.seriesIndex ?? 0;
         if (currentIndex === 0 || !vd?.Drafts) return;
@@ -666,21 +683,17 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
 
         const state = versusState();
-        const picksIndex = getPicksArrayIndex(
+        const cached = queryClient.getQueryData<draft>(["draft", params.draftId]);
+        const { selection, picks } = startSelection(
+            cached?.picks ?? [],
             state.currentPickIndex,
-            state.firstPick || "blue"
+            state.firstPick || "blue",
+            championIndex
         );
 
         // Optimistic: update cache immediately so highlight appears instantly
         queryClient.setQueryData(["draft", params.draftId], (prev: draft | undefined) =>
-            prev
-                ? {
-                      ...prev,
-                      picks: prev.picks.map((p: string, i: number) =>
-                          i === picksIndex ? championIndex : p
-                      )
-                  }
-                : prev
+            prev ? { ...prev, picks } : prev
         );
 
         // Clicking a champion saves it as pending pick (visible to all)
@@ -690,19 +703,24 @@ const VersusDraftView: Component = () => {
             {
                 draftId: params.draftId,
                 champion: championIndex,
-                role: myRole()
+                role: myRole(),
+                // The pick this selection is for: if it locks first, the
+                // server refuses the selection instead of moving it on.
+                pickIndex: selection.pickIndex
             },
             (response: { success: boolean; message?: string }) => {
                 if (!response.success) {
-                    // Rollback: clear the optimistic pick
+                    // Rollback, unless an authoritative update replaced it
                     queryClient.setQueryData(
                         ["draft", params.draftId],
                         (prev: draft | undefined) =>
                             prev
                                 ? {
                                       ...prev,
-                                      picks: prev.picks.map((p: string, i: number) =>
-                                          i === picksIndex ? "" : p
+                                      picks: rollbackSelection(
+                                          prev.picks,
+                                          selection,
+                                          versusState().currentPickIndex
                                       )
                                   }
                                 : prev
@@ -1000,6 +1018,13 @@ const VersusDraftView: Component = () => {
             isMyTurn,
             hasPendingPick,
             draftStarted,
+            gameSettingsLocked: () =>
+                gameSettingsLocked({
+                    synced: hasSynced(),
+                    completed: versusState().completed,
+                    timerStartedAt: versusState().timerStartedAt,
+                    currentPickIndex: versusState().currentPickIndex
+                }),
             handleRequestPickChange,
             handleApprovePickChange,
             handleRejectPickChange,

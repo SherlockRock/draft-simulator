@@ -68,7 +68,15 @@ async function checkTimers() {
         log.debug(
           `Timer expired for draft ${draftId}, auto-locking for team ${currentPick.team}`
         );
-        await processPickLock(io, draftId, currentPick.team, index);
+        // A failed write leaves the state at this pick (lockPick stores
+        // before it advances), so the next tick retries. It must not escape:
+        // checkTimers runs from setInterval, and an unhandled rejection
+        // stops the server.
+        try {
+          await processPickLock(io, draftId, currentPick.team, index);
+        } catch (error) {
+          console.error(`Auto-lock failed for draft ${draftId} at ${index}`, error);
+        }
       }
     }
   }

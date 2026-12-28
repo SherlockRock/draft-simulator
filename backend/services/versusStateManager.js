@@ -101,10 +101,14 @@ function removeState(draftId) {
 
 // A draft whose pick timer is running keeps auto-locking with nobody watching
 // and so finishes on its own within the draft's length; freeing it would strand
-// it mid-pick. Such state is never swept.
+// it mid-pick. Such state is never swept. A timer left at the terminal index
+// times no pick and never stops, so it does not count.
 function isTimerRunning(state) {
   return (
-    state.timerStartedAt !== null && !state.isPaused && !state.isCountingDown
+    state.timerStartedAt !== null &&
+    !state.isPaused &&
+    !state.isCountingDown &&
+    state.currentPickIndex < PICK_COUNT
   );
 }
 

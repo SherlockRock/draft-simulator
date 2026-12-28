@@ -339,7 +339,7 @@ const VersusFlowPanelContent: Component = () => {
                     isInDraftView() &&
                     draftState()?.draft &&
                     callbacks() &&
-                    !callbacks()?.draftStarted() &&
+                    !callbacks()?.gameSettingsLocked() &&
                     !draftState()?.completed &&
                     canEditGameSettings()
                 }
