@@ -456,8 +456,9 @@ const VersusFlowPanelContent: Component = () => {
                     onClose={() => setShowEditDialog(false)}
                     versusDraft={versusDraft()!}
                     onSuccess={() => {
+                        // The key VersusDraftView reads the series under.
                         queryClient.invalidateQueries({
-                            queryKey: ["versus", params.id]
+                            queryKey: ["versusDraft", params.id]
                         });
                     }}
                 />

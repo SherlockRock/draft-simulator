@@ -723,8 +723,17 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
 
         const state = versusState();
-        const cached = queryClient.getQueryData<draft>(["draft", currentDraftId()]);
+        // The game this selection is for, and its tracker. The answer can
+        // arrive after the view moved to another game (or came back with a
+        // new tracker): it then belongs to neither the current cache nor the
+        // current tracker, and is dropped.
+        const draftId = currentDraftId();
+        const cached = queryClient.getQueryData<draft>(["draft", draftId]);
         const tracker = selections();
+        const stillCurrent = () =>
+            currentDraftId() === draftId &&
+            selectionTrackerDraftId === draftId &&
+            selectionTracker === tracker;
         const { selection, picks } = tracker.start(
             cached?.picks ?? [],
             state.currentPickIndex,
@@ -733,9 +742,8 @@ const VersusDraftView: Component = () => {
         );
 
         // Optimistic: update cache immediately so highlight appears instantly
-        queryClient.setQueryData(
-            ["draft", currentDraftId()],
-            (prev: draft | undefined) => (prev ? { ...prev, picks } : prev)
+        queryClient.setQueryData(["draft", draftId], (prev: draft | undefined) =>
+            prev ? { ...prev, picks } : prev
         );
 
         // Clicking a champion saves it as pending pick (visible to all)
@@ -743,7 +751,7 @@ const VersusDraftView: Component = () => {
         socket.emit(
             "versusPick",
             {
-                draftId: currentDraftId(),
+                draftId,
                 champion: championIndex,
                 role: myRole(),
                 // The pick this selection is for: if it locks first, the
@@ -751,13 +759,14 @@ const VersusDraftView: Component = () => {
                 pickIndex: selection.pickIndex
             },
             (response: { success: boolean; message?: string }) => {
+                if (!stillCurrent()) return;
                 if (response.success) {
                     tracker.accept(selection);
                 } else {
                     // Roll back to an outstanding selection or the server's
                     // value, unless an authoritative update replaced it
                     queryClient.setQueryData(
-                        ["draft", currentDraftId()],
+                        ["draft", draftId],
                         (prev: draft | undefined) =>
                             prev
                                 ? {

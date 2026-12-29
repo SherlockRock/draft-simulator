@@ -21,8 +21,8 @@
 //   that task. Lock order: the series key first, then game keys in sorted
 //   order. A game task never enqueues on a series key, and a series task never
 //   enqueues on another series' key, so no two tasks can wait on each other.
-// - Draft ids are canonical (utils/draftId): one draft, one spelling, one
-//   queue.
+// - Draft and series ids are canonical (utils/draftId): one draft or series,
+//   one spelling, one queue. enqueueSeries() refuses any other spelling.
 // - Timers do not change state themselves: when they fire they enqueue a task,
 //   and that task first checks the state is still the one that scheduled it.
 
@@ -32,6 +32,8 @@ const tails = new Map();
 // Key prefix of series membership tasks (enqueueSeries). Draft ids are UUIDs,
 // so no draft key starts with it.
 const SERIES_PREFIX = "series:";
+
+const { isCanonicalUuid } = require("../utils/draftId");
 
 const ignore = () => {};
 
@@ -89,15 +91,22 @@ function enqueueAll(draftIds, task) {
  * Run `task` on the series' own key: series membership changes for one series
  * run one at a time, in order. Inside, hold the games the change touches with
  * enqueueAll() (series key first, then game keys). Must not be called from a
- * game task (see the lock order above). The id is lowercased so spellings of
- * one series id share the key.
+ * game task (see the lock order above). The id must be canonical
+ * (utils/draftId canonicalSeriesId): Postgres reads other spellings of it as
+ * the same series, so they would get a second key. Any other id rejects
+ * without running the task.
  * @param {string} seriesId
  * @param {() => T | Promise<T>} task
  * @returns {Promise<T>}
  * @template T
  */
 function enqueueSeries(seriesId, task) {
-  return enqueue(`${SERIES_PREFIX}${String(seriesId).toLowerCase()}`, task);
+  if (!isCanonicalUuid(seriesId)) {
+    return Promise.reject(
+      new Error(`enqueueSeries takes a canonical series id, not ${seriesId}`),
+    );
+  }
+  return enqueue(`${SERIES_PREFIX}${seriesId}`, task);
 }
 
 /** Whether a task for this draft is queued or running. */

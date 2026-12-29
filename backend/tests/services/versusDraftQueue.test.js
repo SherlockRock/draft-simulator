@@ -97,15 +97,38 @@ describe("versusDraftQueue.enqueue", () => {
 // Round 6: series membership changes run on the series' own key, which is
 // taken before any game key.
 describe("versusDraftQueue.enqueueSeries", () => {
-  it("runs one series' tasks one at a time (any spelling of its id) while its games' tasks continue", async () => {
+  // Series ids are canonical UUIDs (utils/draftId), like draft ids.
+  const S1 = "5e000000-0000-4000-8000-000000000001";
+  const S2 = "5e000000-0000-4000-8000-000000000002";
+
+  // Round 7 (review-D-r6 HIGH 1): Postgres reads other spellings of a uuid
+  // as the same series, so any of them would get a second series key.
+  it("refuses a series id that is not a canonical (lowercase, hyphenated) UUID", async () => {
+    const ran = [];
+    for (const id of [
+      S1.toUpperCase(),
+      S1.replace(/-/g, ""),
+      `{${S1}}`,
+      "series-1",
+      undefined,
+    ]) {
+      await expect(
+        queue.enqueueSeries(id, async () => ran.push(id)),
+      ).rejects.toThrow(/series id/);
+    }
+    expect(ran).toEqual([]);
+    expect(queue.size()).toBe(0);
+  });
+
+  it("runs one series' tasks one at a time while its games' tasks continue", async () => {
     const order = [];
     const first = deferred();
-    const a = queue.enqueueSeries("S-1", async () => {
+    const a = queue.enqueueSeries(S1, async () => {
       order.push("start a");
       await first.promise;
       order.push("end a");
     });
-    const b = queue.enqueueSeries("s-1", async () => order.push("b"));
+    const b = queue.enqueueSeries(S1, async () => order.push("b"));
     // A game task is not held by its series' key.
     await queue.enqueue("g-1", async () => order.push("game"));
     await flush();
@@ -119,7 +142,7 @@ describe("versusDraftQueue.enqueueSeries", () => {
     const order = [];
     const gameTask = deferred();
     const running = queue.enqueue("g-2", () => gameTask.promise);
-    const series = queue.enqueueSeries("s-2", () =>
+    const series = queue.enqueueSeries(S2, () =>
       queue.enqueueAll(["g-3", "g-2"], async () => order.push("series")),
     );
     await flush(); // the series task now waits in g-2's queue

@@ -243,7 +243,7 @@ describe("DELETE /api/versus-drafts/:id", () => {
     const other = newDraft();
     const destroy = vi.fn(async () => {});
     vi.spyOn(VersusDraft, "findByPk").mockResolvedValue({
-      id: "series-1",
+      id: "5e1e5000-0000-4000-8000-000000000001",
       owner_id: "owner",
       destroy,
     });
@@ -252,7 +252,7 @@ describe("DELETE /api/versus-drafts/:id", () => {
       { id: game2 },
     ]);
 
-    const res = await request(app).delete("/api/versus-drafts/series-1");
+    const res = await request(app).delete("/api/versus-drafts/5e1e5000-0000-4000-8000-000000000001");
 
     expect(res.status).toBe(200);
     expect(destroy).toHaveBeenCalled();

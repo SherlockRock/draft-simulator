@@ -19,7 +19,7 @@ const {
 const { draftHasSharedWithUser } = require("../helpers.js");
 const User = require("../models/User.js");
 const { contentEditStamp } = require("../services/draftEdits");
-const { canonicalDraftId } = require("../utils/draftId");
+const { canonicalDraftId, canonicalSeriesId } = require("../utils/draftId");
 const { enqueue, enqueueSeries } = require("../services/versusDraftQueue");
 const { removeState } = require("../services/versusStateManager");
 
@@ -217,7 +217,10 @@ router.delete("/:id", protect, async (req, res) => {
     // any growth, shrink or delete of the series in progress.
     const found = await Draft.findByPk(id, { attributes: ["versus_draft_id"] });
     const outcome = found?.versus_draft_id
-      ? await enqueueSeries(found.versus_draft_id, deleteOnQueue)
+      ? await enqueueSeries(
+          canonicalSeriesId(found.versus_draft_id),
+          deleteOnQueue,
+        )
       : await deleteOnQueue();
     if (outcome === 404) {
       return res.status(404).json({ error: "Draft not found" });

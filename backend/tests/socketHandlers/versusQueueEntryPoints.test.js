@@ -19,7 +19,8 @@ const { setupVersusHandlers } = require("../../socketHandlers/versusHandlers");
 const timerService = require("../../services/versusTimerService");
 const queue = require("../../services/versusDraftQueue");
 
-const SERIES = "series-1";
+// Series ids are UUIDs: the routes refuse any other id (utils/draftId).
+const SERIES = "5e000000-0000-4000-8000-000000000001";
 const PERSISTED = [
   "picks",
   "completed",
@@ -34,6 +35,9 @@ const PERSISTED = [
 let io, sessions, rows, db, series, team1, team2, saveHolds, saveCalls;
 
 const clone = (v) => JSON.parse(JSON.stringify(v ?? null));
+// Postgres reads every spelling of a uuid (any case, braces, no hyphens) as
+// the same value.
+const pgUuid = (v) => String(v).toLowerCase().replace(/[{}-]/g, "");
 const flush = async (n = 5) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
@@ -178,7 +182,10 @@ function matches(row, where = {}) {
   return Object.entries(where).every(([key, cond]) => {
     if (key === "id") {
       const ids = Array.isArray(cond) ? cond : [cond];
-      return ids.map((x) => String(x).toLowerCase()).includes(row.id);
+      return ids.map(pgUuid).includes(pgUuid(row.id));
+    }
+    if (key === "versus_draft_id" && typeof cond === "string") {
+      return pgUuid(row[key]) === pgUuid(cond);
     }
     if (cond && typeof cond === "object") {
       const [op] = Object.getOwnPropertySymbols(cond);
@@ -267,7 +274,7 @@ beforeEach(() => {
     return doomed.length;
   });
   vi.spyOn(VersusDraft, "findByPk").mockImplementation(async (id) =>
-    id === SERIES ? series : null,
+    pgUuid(id) === pgUuid(SERIES) ? series : null,
   );
   vi.spyOn(sequelize, "transaction").mockImplementation(async () =>
     fakeTransaction(),
@@ -343,6 +350,7 @@ describe("draft ids are canonical at every entry point", () => {
 describe("destructive series changes run inside each game's queue", () => {
   it("a series shrink refuses a game with locked picks, even with no champion shown", async () => {
     const game2 = newRow({ seriesIndex: 1, lockedPickCount: 2 }); // two empty timer locks
+    series.length = 2; // a shrink is decided against the stored length
     const res = await request(versusApp())
       .put(`/api/versus-drafts/${SERIES}`)
       .send({ length: 1 });
@@ -352,6 +360,7 @@ describe("destructive series changes run inside each game's queue", () => {
 
   it("a series shrink refuses a game whose timer is running with nothing locked", async () => {
     const game2 = newRow({ seriesIndex: 1 });
+    series.length = 2; // a shrink is decided against the stored length
     vsm.initializeState(game2.id, {}).timerStartedAt = Date.now();
     const res = await request(versusApp())
       .put(`/api/versus-drafts/${SERIES}`)
@@ -362,6 +371,7 @@ describe("destructive series changes run inside each game's queue", () => {
 
   it("a series shrink waits for the game's running task, re-checks, then frees its state", async () => {
     const game2 = newRow({ seriesIndex: 1 });
+    series.length = 2; // a shrink is decided against the stored length
     vsm.initializeState(game2.id, {});
     let release;
     const running = queue.enqueue(
@@ -384,6 +394,7 @@ describe("destructive series changes run inside each game's queue", () => {
 
   it("a shrink re-checks inside the queue: a lock that lands first blocks it", async () => {
     const game2 = newRow({ seriesIndex: 1 });
+    series.length = 2; // a shrink is decided against the stored length
     let release;
     const running = queue.enqueue(game2.id, async () => {
       await new Promise((r) => (release = r));
@@ -629,7 +640,7 @@ describe("series membership changes run one at a time", () => {
       for (const row of seriesGames()) rows.delete(row.id);
     });
     VersusDraft.findByPk.mockImplementation(async (id) =>
-      id === SERIES && !seriesGone ? series : null,
+      pgUuid(id) === pgUuid(SERIES) && !seriesGone ? series : null,
     );
     vi.spyOn(Draft, "create").mockImplementation(async (fields) =>
       newRow({ ...fields }),
@@ -742,6 +753,258 @@ describe("series membership changes run one at a time", () => {
     const res = await put({ name: "Renamed", length: 1 });
     expect(res.status).toBe(200);
     expect(series.name).toBe("Renamed");
+  });
+});
+
+// Round 7 (Codex review of round 6, review-D-r6).
+describe("round 7: series ids, creation and stored length", () => {
+  let listHolds, createHolds;
+  const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
+  const gamesOf = (id) =>
+    [...rows.values()]
+      .filter((r) => r.versus_draft_id === id)
+      .sort((a, b) => a.seriesIndex - b.seriesIndex);
+  const seriesGames = () => gamesOf(SERIES);
+  const put = (body, id = SERIES) =>
+    request(versusApp())
+      .put(`/api/versus-drafts/${id}`)
+      .send(body)
+      .then((r) => r);
+
+  beforeEach(() => {
+    listHolds = [];
+    createHolds = [];
+    let seriesGone = false;
+    series.getDrafts = vi.fn(async () => {
+      const snapshot = seriesGames().map((r) => instance(r.id));
+      await listHolds.shift();
+      return snapshot;
+    });
+    series.update = vi.fn(async (fields) => Object.assign(series, fields));
+    series.destroy = vi.fn(async () => {
+      seriesGone = true;
+      for (const row of seriesGames()) rows.delete(row.id);
+    });
+    VersusDraft.findByPk.mockImplementation(async (id) =>
+      pgUuid(id) === pgUuid(SERIES) && !seriesGone ? series : null,
+    );
+    vi.spyOn(Draft, "create").mockImplementation(async (fields) => {
+      await createHolds.shift();
+      return newRow({ ...fields });
+    });
+  });
+
+  // HIGH 1: another spelling of the series id took another series key.
+  describe("a series id in any spelling but the canonical one is refused", () => {
+    const hyphenless = SERIES.replace(/-/g, "");
+    const braced = `{${SERIES}}`;
+
+    it("a hyphenless delete racing a canonical growth is refused, and the growth's game survives", async () => {
+      vsm.initializeState(db.id, {});
+      const releaseList = hold(listHolds);
+      const growth = put({ length: 2 }); // holds the series key and Game 1
+      await wait();
+      const deleting = request(versusApp())
+        .delete(`/api/versus-drafts/${hyphenless}`)
+        .then((r) => r);
+      await wait();
+      releaseList();
+      const [grown, deleted] = await Promise.all([growth, deleting]);
+      expect(grown.status).toBe(200);
+      expect(deleted.status).toBe(404);
+      expect(series.destroy).not.toHaveBeenCalled();
+      expect(seriesGames().map((g) => g.seriesIndex)).toEqual([0, 1]);
+      expect(vsm.getState(db.id)).not.toBeNull();
+    });
+
+    it("a braced shrink racing a canonical growth is refused before any queue", async () => {
+      const releaseList = hold(listHolds);
+      const growth = put({ length: 3 });
+      await wait();
+      const shrink = put({ length: 1 }, braced);
+      await wait();
+      releaseList();
+      const [grown, shrunk] = await Promise.all([growth, shrink]);
+      expect(grown.status).toBe(200);
+      expect(shrunk.status).toBe(404);
+      expect(series.length).toBe(3);
+      expect(seriesGames().map((g) => g.seriesIndex)).toEqual([0, 1, 2]);
+    });
+
+    it("every series route refuses the other spellings without touching the database or a queue", async () => {
+      const findAll = Draft.findAll;
+      findAll.mockClear();
+      VersusDraft.findByPk.mockClear();
+      for (const id of [hyphenless, braced, "not-a-uuid"]) {
+        const app = versusApp();
+        const enc = encodeURIComponent(id);
+        expect(
+          (await request(app).get(`/api/versus-drafts/${enc}`)).status,
+        ).toBe(404);
+        expect(
+          (await request(app).get(`/api/versus-drafts/${enc}/drafts`)).status,
+        ).toBe(404);
+        expect(
+          (
+            await request(app)
+              .put(`/api/versus-drafts/${enc}`)
+              .send({ name: "X" })
+          ).status,
+        ).toBe(404);
+        expect(
+          (await request(app).delete(`/api/versus-drafts/${enc}`)).status,
+        ).toBe(404);
+      }
+      expect(findAll).not.toHaveBeenCalled();
+      expect(VersusDraft.findByPk).not.toHaveBeenCalled();
+      expect(queue.size()).toBe(0);
+    });
+
+    it("an upper-case spelling is the same series: it shares the series key", async () => {
+      const releaseList = hold(listHolds);
+      const growth = put({ length: 2 });
+      await wait();
+      const deleting = request(versusApp())
+        .delete(`/api/versus-drafts/${SERIES.toUpperCase()}`)
+        .then((r) => r);
+      await wait();
+      expect(series.destroy).not.toHaveBeenCalled();
+      releaseList();
+      expect((await growth).status).toBe(200);
+      expect((await deleting).status).toBe(200);
+      expect(rows.size).toBe(0);
+    });
+  });
+
+  // HIGH 2: series POST committed the series before creating its games.
+  describe("creating a series", () => {
+    let visible, txs;
+    beforeEach(() => {
+      visible = new Map();
+      txs = [];
+      // Rows written in a transaction show only once it commits.
+      sequelize.transaction.mockImplementation(async () => {
+        const tx = fakeTransaction();
+        tx.writes = [];
+        tx.commit = vi.fn(async () => {
+          tx.finished = "commit";
+          for (const write of tx.writes) write();
+        });
+        txs.push(tx);
+        return tx;
+      });
+      const write = (options, fn) =>
+        options?.transaction ? options.transaction.writes.push(fn) : fn();
+      vi.spyOn(VersusDraft, "create").mockImplementation(
+        async (fields, options) => {
+          const created = {
+            id: randomUUID(),
+            ...fields,
+            getDrafts: vi.fn(async () =>
+              gamesOf(created.id).map((r) => instance(r.id)),
+            ),
+            update: vi.fn(async (f) => Object.assign(created, f)),
+            toJSON() {
+              return {
+                id: created.id,
+                length: created.length,
+                Drafts: created.Drafts,
+              };
+            },
+          };
+          write(options, () => visible.set(created.id, created));
+          return created;
+        },
+      );
+      Draft.create.mockImplementation(async (fields, options) => {
+        await createHolds.shift();
+        const row = { id: randomUUID(), picks: Array(20).fill(""), ...fields };
+        write(options, () => rows.set(row.id, row));
+        return row;
+      });
+      VersusDraft.findByPk.mockImplementation(async (id) => {
+        const found = [...visible.values()].find(
+          (s) => pgUuid(s.id) === pgUuid(id),
+        );
+        if (!found) return null;
+        return Object.assign(found, {
+          Drafts: gamesOf(found.id).map((r) => clone(r)),
+        });
+      });
+      vi.spyOn(auth, "optionalAuth").mockImplementation((req, _res, next) => {
+        req.user = { id: "owner" };
+        next();
+      });
+    });
+
+    it("a series whose games are still being created cannot be seen or edited", async () => {
+      const app = versusApp();
+      const releaseCreate = hold(createHolds);
+      const posting = request(app)
+        .post("/api/versus-drafts")
+        .send({ name: "New", length: 3 })
+        .then((r) => r);
+      await wait();
+      const id = (await VersusDraft.create.mock.results[0].value).id;
+
+      expect((await request(app).get(`/api/versus-drafts/${id}`)).status).toBe(
+        404,
+      );
+      expect((await put({ length: 1 }, id)).status).toBe(404);
+
+      releaseCreate();
+      const res = await posting;
+      expect(res.status).toBe(201);
+      expect(res.body.id).toBe(id);
+      expect(txs[0].commit).toHaveBeenCalledTimes(1); // the POST's
+      const got = await request(app).get(`/api/versus-drafts/${id}`);
+      expect(got.status).toBe(200);
+      expect(got.body.length).toBe(3);
+      expect(got.body.Drafts.map((g) => g.seriesIndex)).toEqual([0, 1, 2]);
+    });
+
+    it("a failed game creation leaves no series behind", async () => {
+      Draft.create.mockImplementationOnce(async () => {
+        throw new Error("db down");
+      });
+      const res = await request(versusApp())
+        .post("/api/versus-drafts")
+        .send({ name: "New", length: 2 });
+      expect(res.status).toBe(500);
+      expect(visible.size).toBe(0);
+      expect(txs[0].rollback).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // MEDIUM 4: "length changed" compared the request with the surviving games.
+  describe("a length change is decided against the stored length", () => {
+    async function seriesOfThreeLessOne() {
+      const game2 = newRow({ seriesIndex: 1 });
+      const game3 = newRow({ seriesIndex: 2 });
+      series.length = 3;
+      const res = await request(draftsApp()).delete(`/api/drafts/${game2.id}`);
+      expect(res.status).toBe(200);
+      return [db.id, game3.id];
+    }
+
+    it("a metadata edit after deleting one game keeps the games as they are", async () => {
+      const left = await seriesOfThreeLessOne();
+      const res = await put({ name: "Renamed", length: 3 });
+      expect(res.status).toBe(200);
+      expect(series.name).toBe("Renamed");
+      expect(series.length).toBe(3);
+      expect(Draft.create).not.toHaveBeenCalled();
+      expect(seriesGames().map((g) => g.id)).toEqual(left);
+    });
+
+    it("the same edit succeeds after Game 1 has started", async () => {
+      const left = await seriesOfThreeLessOne();
+      db.lockedPickCount = 1;
+      const res = await put({ name: "Renamed", length: 3 });
+      expect(res.status).toBe(200);
+      expect(series.name).toBe("Renamed");
+      expect(seriesGames().map((g) => g.id)).toEqual(left);
+    });
   });
 });
 
