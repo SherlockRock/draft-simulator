@@ -20,18 +20,20 @@ const IMPORT_JSON_LIMIT = 10 * MB;
 const BULK_POSITIONS_JSON_LIMIT = 2 * MB;
 
 // Matched against req.path (no query string). Express routing is
-// case-insensitive and allows one trailing slash, so these are too.
+// case-insensitive, allows one trailing slash, and routes an extra slash right
+// after a router's mount path (/api/users//me/import) to the same handler, so
+// these patterns allow all three.
 const LARGE_BODY_ROUTES = [
   {
     method: "POST",
     // /api/users/me/import and /api/users/me/import/canvas/:canvasId
-    pattern: /^\/api\/users\/me\/import(?:\/canvas\/[^/]+)?\/?$/i,
+    pattern: /^\/api\/users\/\/?me\/import(?:\/canvas\/[^/]+)?\/?$/i,
     limit: IMPORT_JSON_LIMIT,
     tooLarge: "Import too large",
   },
   {
     method: "PUT",
-    pattern: /^\/api\/canvas\/[^/]+\/draft-positions\/?$/i,
+    pattern: /^\/api\/canvas\/\/?[^/]+\/draft-positions\/?$/i,
     limit: BULK_POSITIONS_JSON_LIMIT,
     tooLarge: "Request body too large",
   },

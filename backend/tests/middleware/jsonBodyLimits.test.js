@@ -148,6 +148,29 @@ describe("JSON body limits", () => {
     expect(res.status).toBe(403);
   });
 
+  // Review of #40: Express routes an extra slash right after a router's
+  // mount path to the same handler, so the larger limit must follow it.
+  it.each([
+    ["post", "/api/users//me/import", () => accountExportBody(770)],
+    ["post", "/api/users//me/import/canvas/c-1", () => canvasJsonBody(3000)],
+  ])("keeps the import limit on %s %s", async (method, path, makeBody) => {
+    const res = await request(buildApp())[method](path).send(makeBody());
+    expect(res.status).not.toBe(413);
+  });
+
+  it("keeps the positions limit on PUT /api/canvas//:id/draft-positions", async () => {
+    const positions = Array.from({ length: 2000 }, (_, i) => ({
+      draft_id: randomUUID(),
+      positionX: 1234.5 + i,
+      positionY: -567.25,
+      group_id: randomUUID(),
+    }));
+    const res = await request(buildApp())
+      .put("/api/canvas//c-1/draft-positions")
+      .send({ positions });
+    expect(res.status).not.toBe(413);
+  });
+
   it("still rejects a >100 KB body on a non-import route with a JSON 413", async () => {
     const res = await request(buildApp())
       .patch("/api/users/me")
