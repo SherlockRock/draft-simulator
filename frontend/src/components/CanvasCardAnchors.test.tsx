@@ -32,10 +32,12 @@ const draft: CanvasDraft = {
     Draft: { id: "d1", name: "Game 1", picks: Array(20).fill(""), type: "canvas" }
 } as CanvasDraft;
 
-const renderCard = (isConnectionMode: boolean) =>
+const renderCard = (isConnectionMode: boolean, group?: "series" | "custom") =>
     render(() => (
         <CanvasCard
             canvasId="c1"
+            isGrouped={group !== undefined}
+            groupType={group}
             canvasDraft={draft}
             addBox={noop}
             deleteBox={noop}
@@ -95,6 +97,20 @@ describe("CanvasCard connection anchors", () => {
         expect(zIndexOf(anchorLayer)).toBeGreaterThan(zIndexOf(nameHeader!));
         // The anchor layer itself must not catch clicks: only the dots do.
         expect(anchorLayer.className).toContain("pointer-events-none");
+    });
+
+    it("stay inside a series card's own stacking context", () => {
+        // A series card sits in normal flow inside its group (no z-index of
+        // its own), so without `isolate` its z-30 anchor layer would join the
+        // group's stacking context and outrank the group's z-20 anchors. At
+        // minimum zoom the series card's anchors overlap the group's bottom
+        // anchor, and a click meant for the group would select the draft.
+        const { container } = renderCard(true, "series");
+        const cardRoot = container.querySelector<HTMLElement>(
+            "[data-canvas-drag-root]"
+        )!;
+        expect(anchorDots(cardRoot)).toHaveLength(4);
+        expect(cardRoot.classList.contains("isolate")).toBe(true);
     });
 
     it("are not rendered outside connection mode", () => {
