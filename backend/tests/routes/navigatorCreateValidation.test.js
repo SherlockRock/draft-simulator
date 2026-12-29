@@ -78,6 +78,7 @@ describe("POST /api/navigator input validation", () => {
     ["opponent_pool", { our_side: "blue", opponent_pool: {} }],
     ["opponent_pool", { our_side: "blue", opponent_pool: ["Ahri", 3] }],
     ["name", { our_side: "blue", name: "n".repeat(256) }],
+    ["name", { our_side: "blue", name: "😀".repeat(256) }],
   ])("answers 400 for a malformed %s", async (field, body) => {
     const res = await request(buildApp()).post("/api/navigator").send(body);
     expect(res.status).toBe(400);
@@ -90,6 +91,8 @@ describe("POST /api/navigator input validation", () => {
     ["an opponent pool of names", { opponent_pool: ["Ahri", "Zed"] }],
     ["a null opponent pool", { opponent_pool: null }],
     ["a 255-character name", { name: "n".repeat(255) }],
+    // Postgres VARCHAR counts characters; JS .length counts UTF-16 units.
+    ["a 255-character name of astral characters", { name: "😀".repeat(255) }],
   ])("accepts %s", async (_label, extra) => {
     const res = await request(buildApp())
       .post("/api/navigator")

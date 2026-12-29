@@ -47,7 +47,8 @@ function validateCreateSession(body) {
   if (body.name != null && typeof body.name !== "string") {
     return "name must be a string";
   }
-  if (typeof body.name === "string" && body.name.length > MAX_NAME_LENGTH) {
+  // Count code points, as Postgres VARCHAR does, not UTF-16 units.
+  if (typeof body.name === "string" && [...body.name].length > MAX_NAME_LENGTH) {
     return `name must be at most ${MAX_NAME_LENGTH} characters`;
   }
   for (const [field, allowed] of Object.entries(CREATE_ENUMS)) {
