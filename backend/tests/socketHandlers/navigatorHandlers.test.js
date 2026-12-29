@@ -491,6 +491,15 @@ describe("streaming progress from recomputeAndBroadcast", () => {
   });
 });
 
+// Start Draft reads the draft under a row lock (sequelize.transaction). With
+// the models mocked there is nothing to lock, so the stub only hands the
+// callback a transaction-shaped object.
+function stubStartTransaction() {
+  vi.spyOn(require("../../config/database"), "transaction").mockImplementation(async (cb) =>
+    cb({ LOCK: { UPDATE: "UPDATE" } }),
+  );
+}
+
 describe("navigatorStartDraft", () => {
   it("broadcasts the draft update to the session room instead of throwing", async () => {
     const { socket, handlers } = buildFakeSocket();
@@ -502,6 +511,13 @@ describe("navigatorStartDraft", () => {
     vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(draft);
     vi.spyOn(NavigatorEvent, "findAll").mockResolvedValue([]);
     vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue(null);
+    stubStartTransaction();
+    // Start Draft computes slot 0 for this empty draft: stub the compute so
+    // the test reaches neither PostgreSQL (exclusions) nor the engine.
+    const computeSpy = vi
+      .spyOn(navigatorEngine, "computeForDraft")
+      .mockImplementation(async (_d, _s, _e, version) => ({ version, snapshot: null, cancelled: true }));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     await handlers.get("navigatorStartDraft")({ sessionId: "s-1" });
 
@@ -514,6 +530,10 @@ describe("navigatorStartDraft", () => {
     expect(io.to).toHaveBeenCalledWith("navigator:s-1");
     expect(session.status).toBe("active");
     expect(session.save).toHaveBeenCalled();
+    // The slot-0 compute runs, but must not reach PostgreSQL or the engine
+    // here, and no compute failure is logged.
+    expect(computeSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -580,12 +600,14 @@ describe("completing the final turn", () => {
 // "Waiting for engine output" from Start Draft until the first ban.
 describe("initial slot-0 compute", () => {
   it("navigatorStartDraft computes slot 0 (empty events) when no snapshot exists", async () => {
-    const session = { id: "s-1", user_id: "user-1", status: "setup", save: vi.fn() };
-    const draft = { id: "d-1", session_id: "s-1", status: "active", game_number: 1 };
+    // Its own session: the engine version map is module-wide.
+    const session = { id: "s-0", user_id: "user-1", status: "setup", save: vi.fn() };
+    const draft = { id: "d-0", session_id: "s-0", status: "active", game_number: 1 };
     vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(session);
     vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(draft);
     vi.spyOn(NavigatorEvent, "findAll").mockResolvedValue([]);
     vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue(null);
+    stubStartTransaction();
     const snapshot = { source: "persisted", id: "snap-0", after_event_id: null, tree: {}, scenarios: [], meta: {} };
     const computeSpy = vi
       .spyOn(navigatorEngine, "computeForDraft")
@@ -593,7 +615,7 @@ describe("initial slot-0 compute", () => {
 
     const { socket, handlers } = buildFakeSocket();
     const { io } = installHandlers({ socket });
-    await handlers.get("navigatorStartDraft")({ sessionId: "s-1" });
+    await handlers.get("navigatorStartDraft")({ sessionId: "s-0" });
 
     expect(computeSpy).toHaveBeenCalledTimes(1);
     const [calledDraft, calledSession, calledEvents, calledVersion] = computeSpy.mock.calls[0];
@@ -617,6 +639,7 @@ describe("initial slot-0 compute", () => {
     vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue({
       id: "snap-0", navigator_draft_id: "d-2", after_event_id: null, pruned_tree: {}, scenarios: [], compute_meta: {},
     });
+    stubStartTransaction();
     const computeSpy = vi.spyOn(navigatorEngine, "computeForDraft");
 
     const { socket, handlers } = buildFakeSocket();

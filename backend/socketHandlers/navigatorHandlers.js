@@ -1,4 +1,5 @@
 const log = require("../utils/logger");
+const sequelize = require("../config/database");
 const NavigatorSession = require("../models/NavigatorSession");
 const NavigatorDraft = require("../models/NavigatorDraft");
 const NavigatorEvent = require("../models/NavigatorEvent");
@@ -9,18 +10,20 @@ const navigatorEngine = require("../services/navigatorEngine");
 const { getOurSideForGame } = require("../utils/navigatorSide");
 const { getTurn, TOTAL_TURNS } = require("../utils/navigatorTurns");
 
-// Per-session engine job version. Bumped on every pick/ban/undo. Results whose
-// job version is behind the session's current version are dropped.
-const sessionVersions = new Map();
-
-function bumpVersion(sessionId) {
-  const next = (sessionVersions.get(sessionId) || 0) + 1;
-  sessionVersions.set(sessionId, next);
-  return next;
+// Per-session engine job version, owned by the engine service (see
+// claimVersion there): bumped on every pick/ban/undo/branch, slot-0 compute
+// and pool edit. Work whose version is no longer current does nothing.
+function bumpVersion(sessionId, state = null) {
+  return navigatorEngine.claimVersion(sessionId, state);
 }
 
 function getCurrentVersion(sessionId) {
-  return sessionVersions.get(sessionId) || 0;
+  return navigatorEngine.currentVersion(sessionId);
+}
+
+// The version state a slot-0 compute is claimed for (see claimVersion).
+function slotZeroState(draftId) {
+  return `${draftId}:0`;
 }
 
 function getSocketUserId(socket) {
@@ -85,7 +88,7 @@ async function findSessionDraft(sessionId, draftId) {
   });
 }
 
-async function listDraftEvents(draftId) {
+async function listDraftEvents(draftId, transaction) {
   return NavigatorEvent.findAll({
     where: { navigator_draft_id: draftId },
     order: [
@@ -93,6 +96,7 @@ async function listDraftEvents(draftId) {
       ["slot", "ASC"],
       ["id", "ASC"],
     ],
+    transaction,
   });
 }
 
@@ -206,6 +210,49 @@ function toClientSnapshot(snapshot) {
   };
 }
 
+// Start Draft and pool edits decide whether slot 0 needs a compute. They read
+// the draft's events and latest snapshot with the draft row locked FOR UPDATE
+// and claim the engine version in the same step, so a turn cannot commit
+// between the "empty draft" check and the claim (pick, ban and undo queue on
+// the same row lock once they lock it).
+//
+// Resolves to { draft, events, snapshot, version, fresh }:
+//  - fresh is false when the version moved past `seenVersion` (read before
+//    any of the caller's reads): a newer change has already broadcast a newer
+//    state than this read. Nothing is claimed then.
+//  - version is the claimed version, or null when slot 0 needs no compute:
+//    the draft is not an open empty draft, or (unless `force`, for new pools)
+//    it already has a snapshot or the current version is already a slot-0
+//    job for it (a second tab's Start Draft while the first one computes).
+async function claimSlotZeroCompute(sessionId, draftId, { seenVersion = null, force = false } = {}) {
+  return sequelize.transaction(async (transaction) => {
+    const draft = await NavigatorDraft.findOne({
+      where: { id: draftId, session_id: sessionId },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    if (!draft) {
+      return { draft: null, events: [], snapshot: null, version: null, fresh: false };
+    }
+    const events = await listDraftEvents(draftId, transaction);
+    const snapshot = await NavigatorSnapshot.findOne({
+      where: { navigator_draft_id: draftId },
+      order: [["createdAt", "DESC"]],
+      transaction,
+    });
+    if (seenVersion !== null && !navigatorEngine.isCurrentVersion(sessionId, seenVersion)) {
+      return { draft, events, snapshot, version: null, fresh: false };
+    }
+    const state = slotZeroState(draftId);
+    const needed =
+      draft.status === "active" &&
+      events.length === 0 &&
+      (force || (!snapshot && navigatorEngine.currentVersionState(sessionId) !== state));
+    const version = needed ? bumpVersion(sessionId, state) : null;
+    return { draft, events, snapshot, version, fresh: true };
+  });
+}
+
 async function emitDraftUpdate(io, sessionId, payload) {
   io.to(getRoomName(sessionId)).emit("navigatorDraftUpdate", payload);
 }
@@ -227,6 +274,7 @@ async function recomputeAndBroadcast(io, socket, session, draft, events, version
     const lastEventId = navigatorEngine.getLastEventId(events);
     let depthPainted = 0;
     const onProgress = (message) => {
+      if (!navigatorEngine.isCurrentVersion(session.id, version)) return;
       if (message.kind === "partial") {
         const response = message.response;
         depthPainted = response.meta.depthReached;
@@ -269,6 +317,14 @@ async function recomputeAndBroadcast(io, socket, session, draft, events, version
     });
     return result.snapshot;
   } catch (error) {
+    // A superseded job's failure is not news: the newer version (or the
+    // completed draft) owns what the room shows.
+    if (!navigatorEngine.isCurrentVersion(session.id, version)) {
+      log.debug(
+        `[nav] dropping stale engine failure: session=${session.id} job_v=${version} code=${error && error.code}`,
+      );
+      return null;
+    }
     if (error && error.code === "engine.invalid_input") {
       console.warn(
         `[nav] engine.invalid_input session=${session.id} draft=${draft.id} path=${JSON.stringify(error.path || [])}`,
@@ -555,29 +611,46 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
 
   wrap("navigatorStartDraft", async (data = {}) => {
     try {
-      const ctx = await loadAuthorizedContext(socket, data);
+      // Read before any draft state: if a turn claims a version after this,
+      // the turn's own broadcast is newer than anything read below.
+      const seenVersion = getCurrentVersion(data.sessionId);
+      const ctx = await loadAuthorizedContext(socket, data, { fetchEvents: false });
       if (!ctx) return;
-      const { session, draft, events } = ctx;
+      const { session, draft: currentDraft } = ctx;
 
       if (session.status === "setup") {
         session.status = "active";
         await session.save();
       }
-      const snapshot = draft ? await findLatestSnapshot(draft.id) : null;
 
-      await emitDraftUpdate(io, session.id, {
-        session,
-        draft,
-        events,
-        snapshot: toClientSnapshot(snapshot),
-      });
+      if (!currentDraft) {
+        await emitDraftUpdate(io, session.id, { session, draft: null, events: [], snapshot: null });
+        return;
+      }
 
       // Slot 0 has no triggering pick or ban, so compute it here; otherwise
-      // the UI waits for engine output until the first ban. Skipped when a
-      // snapshot already exists (a repeat start); joins never compute.
-      if (draft && events.length === 0 && !snapshot) {
-        const version = bumpVersion(session.id);
-        await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      // the UI waits for engine output until the first ban. Joins never
+      // compute. Nothing is awaited between the commit and this check.
+      const claim = await claimSlotZeroCompute(session.id, currentDraft.id, { seenVersion });
+      if (!claim.fresh || !navigatorEngine.isCurrentVersion(session.id, claim.version ?? seenVersion)) {
+        // Superseded: only the (now active) session goes out; the draft
+        // state this read is older than what the room already has.
+        await emitDraftUpdate(io, session.id, { session });
+        return;
+      }
+
+      // An explicit null snapshot reads as "compute failed" to the client,
+      // so the field is left out when there is none.
+      const snapshot = toClientSnapshot(claim.snapshot);
+      await emitDraftUpdate(io, session.id, {
+        session,
+        draft: claim.draft,
+        events: claim.events,
+        ...(snapshot ? { snapshot } : {}),
+      });
+
+      if (claim.version !== null) {
+        await recomputeAndBroadcast(io, socket, session, claim.draft, claim.events, claim.version);
       }
     } catch (error) {
       console.error("Error in navigatorStartDraft:", error);
@@ -643,7 +716,7 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
       });
 
       // Compute slot 0 of the new game (see navigatorStartDraft).
-      const version = bumpVersion(sessionId);
+      const version = bumpVersion(sessionId, slotZeroState(newDraft.id));
       await recomputeAndBroadcast(io, socket, session, newDraft, [], version);
     } catch (error) {
       console.error("Error in navigatorNextGame:", error);
@@ -686,7 +759,19 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
       if (red_pool) session.red_pool = red_pool;
       await session.save();
 
+      // A started, still-empty draft already has (or is computing) slot-0
+      // recommendations for the old pools: recompute them. Claiming the
+      // version drops the older job.
+      const claim =
+        session.status !== "setup" && currentDraft && currentDraft.status === "active"
+          ? await claimSlotZeroCompute(sessionId, currentDraft.id, { force: true })
+          : null;
+
       await emitDraftUpdate(io, sessionId, { session });
+
+      if (claim && claim.version !== null) {
+        await recomputeAndBroadcast(io, socket, session, claim.draft, claim.events, claim.version);
+      }
     } catch (error) {
       console.error("Error in navigatorUpdatePools:", error);
       emitNavigatorError(socket, "Failed to update pools");

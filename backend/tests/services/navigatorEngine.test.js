@@ -158,7 +158,8 @@ describe("makeProgressForwarder", () => {
 });
 
 describe("computeForDraft streams progress from the real engine", () => {
-  const { computeForDraft } = require("../../services/navigatorEngine");
+  const navigatorEngine = require("../../services/navigatorEngine");
+  const { computeForDraft } = navigatorEngine;
   const fs = require("node:fs");
   const path = require("node:path");
 
@@ -197,7 +198,9 @@ describe("computeForDraft streams progress from the real engine", () => {
     });
 
     const seen = [];
-    const result = await computeForDraft(draft, session, events, 7, null, {
+    // A job persists only while its version is current: claim one first.
+    const version = navigatorEngine.claimVersion(session.id);
+    const result = await computeForDraft(draft, session, events, version, null, {
       onProgress: (m) => seen.push(m),
     });
 

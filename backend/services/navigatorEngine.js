@@ -224,6 +224,44 @@ console.log(formatPositionsSourceLine(readChampionMetaSources()));
 // in-flight Rust compute aborts within ~50ms (Phase 8.3 gate).
 const activeTokens = new Map();
 
+// Per-session engine version: the one freshness rule for navigator engine
+// work. Every change that makes earlier engine output wrong (a pick, ban,
+// undo, forced branch, Start Draft or Next Game slot-0 compute, a pool edit,
+// and completing the draft) claims the next version. A job may cancel other
+// work, persist a snapshot, or emit progress, a result or a failure only while
+// its version is still current: a stale job does nothing. Claiming also
+// cancels the running compute, so completion (which claims a version and
+// computes nothing) invalidates whatever was still running.
+//
+// `state` names what the version was claimed for, as "<draftId>:<eventCount>",
+// or null when the claimer did not say. Start Draft uses it to see that a
+// slot-0 compute for the same draft is already the current job.
+const sessionVersions = new Map();
+
+function claimVersion(sessionId, state = null) {
+  const version = currentVersion(sessionId) + 1;
+  sessionVersions.set(sessionId, { version, state });
+  const running = activeTokens.get(sessionId);
+  if (running && running.token && !running.token.isCancelled()) {
+    running.token.cancel();
+  }
+  return version;
+}
+
+function currentVersion(sessionId) {
+  const entry = sessionVersions.get(sessionId);
+  return entry ? entry.version : 0;
+}
+
+function currentVersionState(sessionId) {
+  const entry = sessionVersions.get(sessionId);
+  return entry ? entry.state : null;
+}
+
+function isCurrentVersion(sessionId, version) {
+  return currentVersion(sessionId) === version;
+}
+
 function decodeEngineError(err) {
   try {
     return JSON.parse(err.message);
@@ -465,6 +503,12 @@ async function computeForDraft(navigatorDraft, session, events, version, io, opt
   return computeForDraftAB(navigatorDraft, session, events, version, io, options);
 }
 
+// What a job returns once a newer version has replaced it: the caller drops
+// it silently, as it does a cancelled compute.
+function supersededResult(version) {
+  return { version, snapshot: null, cancelled: true };
+}
+
 async function computeForDraftAB(navigatorDraft, session, events, version, io, options = {}) {
   void io;
   const exclusions = await getCrossGameExclusions(session, navigatorDraft);
@@ -476,17 +520,15 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
   );
   const lastEventId = getLastEventId(events);
 
-  // Invariant (ledger, Task 6 deferred minor): no macrotask may sit between
-  // here and `activeTokens.set` below. `supersedePriorCompute` is
-  // synchronous — `await`ing it only awaits its own return value, not a
-  // suspension point — so the cancel-then-set pair completes within one
-  // microtask turn, before the napi callback's macrotask can run. That is
-  // what makes the streaming gate (`isCurrent` in makeProgressForwarder)
-  // correct: a stale compute's forwarder must observe the new token before
-  // it can emit another partial. Introducing a real `await` between the
-  // cancel and the set (e.g. an async supersedePriorCompute body, or a
-  // query inserted here) reopens the window this comment closes.
-  await supersedePriorCompute(session.id);
+  // A newer version was claimed while this job loaded its exclusions: it
+  // must not cancel the newer job's compute below. The check, the cancel and
+  // the token set run in one synchronous step, so no claim can land between
+  // them. (Claiming a version already cancelled any older running compute;
+  // the supersede here is a backstop.)
+  if (!isCurrentVersion(session.id, version)) {
+    return supersededResult(version);
+  }
+  supersedePriorCompute(session.id);
   const token = new CancelToken();
   activeTokens.set(session.id, { version, token });
 
@@ -494,10 +536,7 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
   const recorder = makePartialRecorder(MAX_RESPONSE_BYTES);
   try {
     const progress = makeProgressForwarder(
-      () => {
-        const current = activeTokens.get(session.id);
-        return Boolean(current) && current.version === version;
-      },
+      () => isCurrentVersion(session.id, version),
       options.onProgress,
     );
     // Always attached: the byte cap needs the partials even with no consumer.
@@ -509,10 +548,10 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
     responseJson = await engine.compute(JSON.stringify(request), token, forward);
   } catch (err) {
     const decoded = decodeEngineError(err);
-    if (decoded.code === "engine.cancelled") {
-      // Supersession-driven cancel — swallow silently. The newer compute will
-      // produce the snapshot. No DB write.
-      return { version, snapshot: null, cancelled: true };
+    if (decoded.code === "engine.cancelled" || !isCurrentVersion(session.id, version)) {
+      // Supersession-driven cancel, or any failure of a superseded job —
+      // swallow silently. The newer version owns the result. No DB write.
+      return supersededResult(version);
     }
     // engine.timeout / engine.invalid_input / engine.internal: surface to caller.
     const error = new Error(decoded.message || "engine error");
@@ -538,6 +577,9 @@ async function computeForDraftAB(navigatorDraft, session, events, version, io, o
   if (response.meta && response.meta.cancelled === true) {
     return { version, snapshot: null, partial: response };
   }
+  if (!isCurrentVersion(session.id, version)) {
+    return supersededResult(version);
+  }
 
   const snapshot = await storeSnapshot(navigatorDraft, lastEventId, response);
   return { version, snapshot };
@@ -556,6 +598,10 @@ async function shutdownEngine() {
 
 module.exports = {
   computeForDraft,
+  claimVersion,
+  currentVersion,
+  currentVersionState,
+  isCurrentVersion,
   buildEngineRequest,
   targetDepthForSlot,
   makePartialRecorder,
