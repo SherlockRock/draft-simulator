@@ -84,4 +84,25 @@ describe("selectNearestAnchorDot", () => {
         press(group, 101.8, 100);
         expect(hits).toEqual(["card"]);
     });
+
+    it("forgets a pointer press that ended without a mousedown", () => {
+        // A pointer press at (446.9, 359.9) ends elsewhere; a later mouse-only
+        // press at (446, 359) must resolve from its own position (card nearer),
+        // not the stale fraction (group nearer).
+        const group = dot("group", "group", 447, 360);
+        const card = dot("card", "item", 445.5, 358.5);
+        stubStack([group, card]);
+        const hits = selections(group, card);
+        const pointer = new Event("pointerdown", { bubbles: true });
+        Object.defineProperties(pointer, { clientX: { value: 446.9 }, clientY: { value: 359.9 } });
+        document.body.dispatchEvent(pointer);
+        document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+        const mouse = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+        Object.defineProperties(mouse, { clientX: { value: 446 }, clientY: { value: 359 } });
+        group.addEventListener("mousedown", (e) =>
+            selectNearestAnchorDot(e as MouseEvent & { currentTarget: Element })
+        );
+        group.dispatchEvent(mouse);
+        expect(hits).toEqual(["card"]);
+    });
 });

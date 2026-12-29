@@ -88,6 +88,15 @@ if (typeof document !== "undefined") {
         },
         { capture: true, passive: true }
     );
+    // A press that ends before any mousedown read it (a press elsewhere, a
+    // cancelled one) must not lend its position to a later mouse-only press.
+    // A mouse or pen mousedown always comes before its pointerup; touch's
+    // compatibility mousedown comes after, and falls back to its own position.
+    const forget = () => {
+        lastPointerDown = null;
+    };
+    document.addEventListener("pointerup", forget, { capture: true, passive: true });
+    document.addEventListener("pointercancel", forget, { capture: true, passive: true });
 }
 
 const pressPoint = (e: MouseEvent) => {
