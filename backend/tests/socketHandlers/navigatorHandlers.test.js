@@ -516,3 +516,156 @@ describe("navigatorStartDraft", () => {
     expect(session.save).toHaveBeenCalled();
   });
 });
+
+// Small-fixes item 19 (a): the final turn completes the draft. There is no
+// next turn, so the engine has nothing to compute; calling it anyway threw
+// "Cannot compute navigator snapshot: draft is complete", logged a stack trace
+// and broadcast the explicit `snapshot: null` the client reads as "compute
+// failed".
+describe("completing the final turn", () => {
+  function twentyEvents() {
+    // 19 prior events + the final pick at slot 19.
+    return Array.from({ length: 20 }, (_, slot) => ({
+      id: `ev-${slot}`,
+      navigator_draft_id: "draft-1",
+      event_type: slot < 6 || (slot >= 12 && slot < 16) ? "ban" : "pick",
+      slot,
+      side: slot % 2 === 0 ? "blue" : "red",
+      champion_id: `Champ${slot}`,
+      user_injected: false,
+      createdAt: new Date(1_000 + slot),
+    }));
+  }
+
+  it("calls no compute, logs no error and broadcasts no 'compute failed' null snapshot", async () => {
+    setupHappyMocks();
+    const all = twentyEvents();
+    vi.spyOn(NavigatorEvent, "findAll")
+      .mockResolvedValueOnce(all.slice(0, 19))
+      .mockResolvedValue(all);
+    // Real computeForDraft is NOT mocked out: on unmodified code it reaches
+    // buildEngineRequest and throws. Stub only its DB read.
+    const computeSpy = vi.spyOn(navigatorEngine, "computeForDraft");
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorPick")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      championIds: ["FinalPick"],
+      firstSlot: 19,
+    });
+
+    expect(computeSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+
+    const updates = io.emit.mock.calls.filter(([e]) => e === "navigatorDraftUpdate");
+    // The final state still reaches the room: the completed draft and all 20 events.
+    expect(updates.length).toBeGreaterThan(0);
+    const last = updates[updates.length - 1][1];
+    expect(last.draft.status).toBe("completed");
+    expect(last.events).toHaveLength(20);
+    // No explicit null snapshot (the client's "compute failed" signal).
+    for (const [, payload] of updates) {
+      expect(payload.snapshot).not.toBeNull();
+    }
+  });
+});
+
+// Small-fixes item 19 (b): slot 0 was never computed, so the UI said
+// "Waiting for engine output" from Start Draft until the first ban.
+describe("initial slot-0 compute", () => {
+  it("navigatorStartDraft computes slot 0 (empty events) when no snapshot exists", async () => {
+    const session = { id: "s-1", user_id: "user-1", status: "setup", save: vi.fn() };
+    const draft = { id: "d-1", session_id: "s-1", status: "active", game_number: 1 };
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(session);
+    vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(draft);
+    vi.spyOn(NavigatorEvent, "findAll").mockResolvedValue([]);
+    vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue(null);
+    const snapshot = { source: "persisted", id: "snap-0", after_event_id: null, tree: {}, scenarios: [], meta: {} };
+    const computeSpy = vi
+      .spyOn(navigatorEngine, "computeForDraft")
+      .mockImplementation(async (_d, _s, _e, version) => ({ version, snapshot }));
+
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+    await handlers.get("navigatorStartDraft")({ sessionId: "s-1" });
+
+    expect(computeSpy).toHaveBeenCalledTimes(1);
+    const [calledDraft, calledSession, calledEvents, calledVersion] = computeSpy.mock.calls[0];
+    expect(calledDraft).toBe(draft);
+    expect(calledSession).toBe(session);
+    expect(calledEvents).toEqual([]);
+    expect(typeof calledVersion).toBe("number");
+    // The result passes the version gate and is broadcast.
+    const withSnapshot = io.emit.mock.calls.filter(
+      ([e, p]) => e === "navigatorDraftUpdate" && p.snapshot === snapshot,
+    );
+    expect(withSnapshot).toHaveLength(1);
+  });
+
+  it("navigatorStartDraft does not recompute when slot 0 already has a snapshot", async () => {
+    const session = { id: "s-2", user_id: "user-1", status: "active", save: vi.fn() };
+    const draft = { id: "d-2", session_id: "s-2", status: "active", game_number: 1 };
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(session);
+    vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(draft);
+    vi.spyOn(NavigatorEvent, "findAll").mockResolvedValue([]);
+    vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue({
+      id: "snap-0", navigator_draft_id: "d-2", after_event_id: null, pruned_tree: {}, scenarios: [], compute_meta: {},
+    });
+    const computeSpy = vi.spyOn(navigatorEngine, "computeForDraft");
+
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+    await handlers.get("navigatorStartDraft")({ sessionId: "s-2" });
+
+    expect(computeSpy).not.toHaveBeenCalled();
+  });
+
+  it("navigatorJoin does not compute", async () => {
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue({ id: "s-3", user_id: "user-1", status: "active" });
+    vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue({ id: "d-3", session_id: "s-3", status: "active", game_number: 1 });
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+    vi.spyOn(NavigatorEvent, "findAll").mockResolvedValue([]);
+    vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue(null);
+    const computeSpy = vi.spyOn(navigatorEngine, "computeForDraft");
+
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+    await handlers.get("navigatorJoin")({ sessionId: "s-3" });
+
+    expect(computeSpy).not.toHaveBeenCalled();
+  });
+
+  it("navigatorNextGame computes slot 0 for the new draft", async () => {
+    const session = { id: "s-4", user_id: "user-1", status: "active", series_length: 3, side_swap_mode: "auto", our_side: "blue" };
+    const completed = { id: "d-4a", session_id: "s-4", status: "completed", game_number: 1 };
+    const newDraft = { id: "d-4b", session_id: "s-4", status: "active", game_number: 2, our_side_override: null };
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(session);
+    vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(completed);
+    vi.spyOn(NavigatorDraft, "create").mockResolvedValue(newDraft);
+    const snapshot = { source: "persisted", id: "snap-g2", after_event_id: null, tree: {}, scenarios: [], meta: {} };
+    const computeSpy = vi
+      .spyOn(navigatorEngine, "computeForDraft")
+      .mockImplementation(async (_d, _s, _e, version) => ({ version, snapshot }));
+
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+    await handlers.get("navigatorNextGame")({ sessionId: "s-4" });
+
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+    expect(computeSpy).toHaveBeenCalledTimes(1);
+    const [calledDraft, calledSession, calledEvents] = computeSpy.mock.calls[0];
+    expect(calledDraft).toBe(newDraft);
+    expect(calledSession).toBe(session);
+    expect(calledEvents).toEqual([]);
+    const withSnapshot = io.emit.mock.calls.filter(
+      ([e, p]) => e === "navigatorDraftUpdate" && p.snapshot === snapshot && p.draft === newDraft,
+    );
+    expect(withSnapshot).toHaveLength(1);
+  });
+});

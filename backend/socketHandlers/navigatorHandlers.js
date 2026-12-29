@@ -211,6 +211,14 @@ async function emitDraftUpdate(io, sessionId, payload) {
 }
 
 async function recomputeAndBroadcast(io, socket, session, draft, events, version, options = {}) {
+  // A full draft has no next turn, so there is nothing to compute: the engine
+  // service would throw "draft is complete", and the catch below would log it
+  // and broadcast the `snapshot: null` the client reads as "compute failed".
+  // The caller has already broadcast the final draft and events, and the
+  // caller's version bump drops any in-flight result for an earlier state.
+  if ((events || []).length >= TOTAL_TURNS) {
+    return null;
+  }
   try {
     // Streaming (design § 3). Partials ride navigatorDraftUpdate as a
     // `source: "partial"` snapshot (never persisted); heartbeats are their own
@@ -563,6 +571,14 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         events,
         snapshot: toClientSnapshot(snapshot),
       });
+
+      // Slot 0 has no triggering pick or ban, so compute it here; otherwise
+      // the UI waits for engine output until the first ban. Skipped when a
+      // snapshot already exists (a repeat start); joins never compute.
+      if (draft && events.length === 0 && !snapshot) {
+        const version = bumpVersion(session.id);
+        await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      }
     } catch (error) {
       console.error("Error in navigatorStartDraft:", error);
       emitNavigatorError(socket, "Failed to start navigator draft");
@@ -625,6 +641,10 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         events: [],
         snapshot: null,
       });
+
+      // Compute slot 0 of the new game (see navigatorStartDraft).
+      const version = bumpVersion(sessionId);
+      await recomputeAndBroadcast(io, socket, session, newDraft, [], version);
     } catch (error) {
       console.error("Error in navigatorNextGame:", error);
       emitNavigatorError(socket, "Failed to create next navigator draft");
