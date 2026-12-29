@@ -52,6 +52,12 @@ export function createSelectionTracker() {
         accept(selection: PendingSelection) {
             settle(selection);
         },
+        // The socket dropped or was replaced: acks for selections sent on it
+        // may never come, so none of them is outstanding any more. The
+        // reconnect's draftStateSync then seeds the server picks.
+        invalidate() {
+            outstanding = [];
+        },
         // The server refused the selection: undo the optimistic write, but
         // only while the cache still shows it at the same pick. An
         // authoritative update may have arrived before the refusal (the pick
@@ -62,6 +68,9 @@ export function createSelectionTracker() {
             selection: PendingSelection,
             currentPickIndex: number
         ): string[] {
+            // Sent before a disconnect: the reconnect sync already replaced
+            // the cache with the server's picks.
+            if (!outstanding.includes(selection)) return picks;
             settle(selection);
             if (currentPickIndex !== selection.pickIndex) return picks;
             if (picks[selection.picksIndex] !== selection.champion) return picks;

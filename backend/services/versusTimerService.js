@@ -3,7 +3,7 @@ const {
   getState,
   sweepIdleStates,
 } = require("./versusStateManager");
-const { processPickLock } = require("../socketHandlers/versusHandlers");
+const { expirePick } = require("../socketHandlers/versusHandlers");
 const { getEffectivePickOrder } = require("../utils/versusPickOrder");
 const log = require("../utils/logger");
 
@@ -36,48 +36,54 @@ function draftRoomSize(draftId) {
   return io.sockets.adapter.rooms.get(`draft:${draftId}`)?.size ?? 0;
 }
 
+// Polls every second. It changes nothing itself: a sweep or an expired pick
+// becomes a task on that draft's queue, which re-checks there that the state
+// and the timer it saw are still current (see expirePick).
 async function checkTimers() {
   if (!io) return;
 
+  const tasks = [];
   cleanupCounter++;
   if (cleanupCounter >= SWEEP_EVERY_TICKS) {
     cleanupCounter = 0;
-    const freed = sweepIdleStates(draftRoomSize);
-    if (freed > 0) log.debug(`Freed state for ${freed} idle versus drafts`);
+    tasks.push(
+      sweepIdleStates(draftRoomSize).then((freed) => {
+        if (freed > 0) log.debug(`Freed state for ${freed} idle versus drafts`);
+      }),
+    );
   }
 
-  const activeDraftIds = getActiveDraftIds();
-
-  for (const draftId of activeDraftIds) {
+  for (const draftId of getActiveDraftIds()) {
     const state = getState(draftId);
+    if (!state || state.isPaused || !state.timerStartedAt) continue;
+    if (Date.now() - state.timerStartedAt < PICK_TIMER_DURATION) continue;
 
-    if (!state || state.isPaused || !state.timerStartedAt) {
-      continue;
-    }
+    // Timer expired: auto-lock the current pick. The effective order: the
+    // base order has the wrong side on the clock when red picks first.
+    const index = state.currentPickIndex;
+    const currentPick = getEffectivePickOrder(state.firstPick || "blue")[index];
+    if (!currentPick) continue;
+    log.debug(
+      `Timer expired for draft ${draftId}, auto-locking for team ${currentPick.team}`,
+    );
+    tasks.push(
+      expirePick(io, draftId, {
+        state,
+        team: currentPick.team,
+        index,
+        timerStartedAt: state.timerStartedAt,
+        duration: PICK_TIMER_DURATION,
+      }),
+    );
+  }
 
-    // Check if timer has expired
-    const elapsed = Date.now() - state.timerStartedAt;
-
-    if (elapsed >= PICK_TIMER_DURATION) {
-      // Timer expired - auto-lock current pick. The effective order: the
-      // base order has the wrong side on the clock when red picks first.
-      const index = state.currentPickIndex;
-      const currentPick = getEffectivePickOrder(state.firstPick || "blue")[index];
-
-      if (currentPick) {
-        log.debug(
-          `Timer expired for draft ${draftId}, auto-locking for team ${currentPick.team}`
-        );
-        // A failed write leaves the state at this pick (lockPick stores
-        // before it advances), so the next tick retries. It must not escape:
-        // checkTimers runs from setInterval, and an unhandled rejection
-        // stops the server.
-        try {
-          await processPickLock(io, draftId, currentPick.team, index);
-        } catch (error) {
-          console.error(`Auto-lock failed for draft ${draftId} at ${index}`, error);
-        }
-      }
+  // A failed write leaves the state at this pick (the lock stores before it
+  // advances), so the next tick retries. Nothing may escape: checkTimers runs
+  // from setInterval, and an unhandled rejection stops the server.
+  const results = await Promise.allSettled(tasks);
+  for (const result of results) {
+    if (result.status === "rejected") {
+      console.error("Versus timer task failed", result.reason);
     }
   }
 }

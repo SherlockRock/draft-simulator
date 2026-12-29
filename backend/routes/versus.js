@@ -8,6 +8,7 @@ const socketService = require("../middleware/socketService");
 const sequelize = require("../config/database");
 const { Op } = require("sequelize");
 const { removeState } = require("../services/versusStateManager");
+const { enqueue } = require("../services/versusDraftQueue");
 
 // GET /api/versus-drafts - Get all versus drafts for current user
 router.get("/", authenticate, async (req, res) => {
@@ -332,8 +333,11 @@ router.delete("/:id", authenticate, async (req, res) => {
       attributes: ["id"],
     });
     await versusDraft.destroy();
-    // Games cascade with the series; free their in-memory draft state too.
-    for (const game of games) removeState(game.id);
+    // Games cascade with the series; free their in-memory draft state too,
+    // on each draft's queue (after any task already running for it).
+    await Promise.all(
+      games.map((game) => enqueue(game.id, () => removeState(game.id))),
+    );
 
     res.json({ message: "Versus draft deleted successfully" });
   } catch (error) {

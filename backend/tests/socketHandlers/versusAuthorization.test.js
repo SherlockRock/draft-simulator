@@ -363,12 +363,13 @@ describe("races across an await", () => {
     start();
     state().currentPickIndex = redPair;
     const release = holdNext("draft");
-    const late = send(team2, "lockInPick", { draftId: draft.id });
+    const first = send(team2, "lockInPick", { draftId: draft.id });
     await flush();
-    await send(team2, "lockInPick", { draftId: draft.id });
-    expect(state().currentPickIndex).toBe(redPair + 1);
+    // The second click arrives while the first's lookup lags, and queues.
+    const second = send(team2, "lockInPick", { draftId: draft.id });
+    await flush();
     release();
-    await late;
+    await Promise.all([first, second]);
     expect(state().currentPickIndex).toBe(redPair + 1);
   });
 
@@ -379,21 +380,29 @@ describe("races across an await", () => {
     expect(state().currentPickIndex).toBe(redPair + 1);
   });
 
-  it("a lock in flight when a pause lands does not advance", async () => {
+  it("a pause that lands during a lock applies after it, to the next pick", async () => {
     start();
+    state().pauseRequestedBy = "red";
     holds.draft.push({ promise: Promise.resolve() }); // loadCaptain's lookup
-    const release = holdNext("draft"); // processPickLock's lookup
+    const release = holdNext("draft"); // the lock's draft read
     const lock = send(team1, "lockInPick", { draftId: draft.id });
     await flush();
-    state().isPaused = true;
+    const pause = send(team1, "approvePause", { draftId: draft.id });
+    await flush();
+    expect(state().isPaused).toBe(false); // queued behind the lock
     release();
-    await lock;
-    expect(state().currentPickIndex).toBe(0);
+    await Promise.all([lock, pause]);
+    expect(state().currentPickIndex).toBe(1);
+    expect(state().isPaused).toBe(true);
+    // Timed against pick 1's fresh timer, not pick 0's.
+    expect(state().pausedTimeRemaining).toBeGreaterThan(25000);
   });
 
-  it("a pick whose captain lookup lags does not land on the next pick", async () => {
+  it("a pick that arrives during a lock does not land on the next pick", async () => {
     start();
-    const release = holdNext("draft");
+    const release = holdNext("draft"); // the lock's captain lookup
+    const lock = send(team1, "lockInPick", { draftId: draft.id });
+    await flush();
     const ack = vi.fn();
     const pick = send(
       team1,
@@ -402,17 +411,18 @@ describe("races across an await", () => {
       ack,
     );
     await flush();
-    state().currentPickIndex = 2; // blue's next ban, after red's
     release();
-    await pick;
+    await Promise.all([lock, pick]);
+    expect(state().currentPickIndex).toBe(1);
     expect(ack).toHaveBeenCalledWith({
       success: false,
       message: "Pick already locked",
     });
-    expect(draft.save).not.toHaveBeenCalled();
+    expect(draft.save).toHaveBeenCalledTimes(1); // the lock's only
+    expect(draft.picks.every((p) => p === "")).toBe(true);
   });
 
-  it("a pick whose series lookup outlives the lock does not write the closed slot", async () => {
+  it("a pick whose series lookup is slow lands before a lock that arrives meanwhile", async () => {
     start();
     const release = holdNext("series");
     const ack = vi.fn();
@@ -423,14 +433,18 @@ describe("races across an await", () => {
       ack,
     );
     await flush();
-    state().currentPickIndex = 1; // locked (and now red's turn) meanwhile
+    const lock = send(team1, "lockInPick", { draftId: draft.id, pickIndex: 0 });
+    await flush();
+    expect(state().currentPickIndex).toBe(0); // the lock waits
     release();
-    await pick;
-    expect(ack).toHaveBeenCalledWith({
-      success: false,
-      message: "Pick already locked",
-    });
-    expect(draft.save).not.toHaveBeenCalled();
+    await Promise.all([pick, lock]);
+    expect(ack).toHaveBeenCalledWith({ success: true });
+    expect(state().currentPickIndex).toBe(1);
+    // What was announced as locked is what was selected.
+    const locked = broadcasts("draftUpdate").find(
+      (e) => e.payload.currentPickIndex === 1,
+    );
+    expect(locked.payload.picks[0]).toBe("Ahri");
   });
 });
 
@@ -445,16 +459,18 @@ describe("ready state once the draft is running", () => {
     expect(broadcasts("draftStarted")).toHaveLength(0);
   });
 
-  it("an unready whose lookup lags does not land after the draft starts", async () => {
+  it("an unready whose lookup lags applies before a later ready, so the draft does not start", async () => {
     state().readyStatus.blue = true;
     const release = holdNext("draft");
     const unready = send(team1, "captainUnready", { draftId: draft.id });
     await flush();
-    await send(team2, "captainReady", { draftId: draft.id });
-    expect(state().timerStartedAt).not.toBeNull();
+    const ready = send(team2, "captainReady", { draftId: draft.id });
+    await flush();
     release();
-    await unready;
-    expect(state().readyStatus.blue).toBe(true);
+    await Promise.all([unready, ready]);
+    expect(state().readyStatus).toEqual({ blue: false, red: true });
+    expect(state().timerStartedAt).toBeNull();
+    expect(broadcasts("draftStarted")).toHaveLength(0);
   });
 
   it("cannot unready during the first pick", async () => {
@@ -505,13 +521,14 @@ describe("respondPickChange", () => {
       approved: true,
     });
     await flush();
-    await send(team2, "respondPickChange", {
+    const reject = send(team2, "respondPickChange", {
       draftId: draft.id,
       requestId: "r1",
       approved: false,
     });
+    await flush();
     finishSave();
-    await approve;
+    await Promise.all([approve, reject]);
     expect(errors(team2)).toContain("Request not found");
     expect(broadcasts("pickChangeRejected")).toHaveLength(0);
     expect(broadcasts("pickChangeApproved")).toHaveLength(1);

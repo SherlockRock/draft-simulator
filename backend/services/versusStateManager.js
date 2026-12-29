@@ -1,3 +1,5 @@
+const { enqueue } = require("./versusDraftQueue");
+
 // Picks in a versus draft; currentPickIndex reaches it when the draft completes.
 const PICK_COUNT = 20;
 
@@ -18,9 +20,6 @@ const PENDING_REQUEST_GRACE_MS = 2 * 60 * 60 * 1000;
 // loses only the pause: a rejoin rebuilds the state at the locked pick from
 // Drafts.lockedPickCount, and the captains ready up to resume.
 const STALLED_STATE_GRACE_MS = 6 * 60 * 60 * 1000;
-
-// draftId -> tail of that draft's pick-write chain (see withDraftWriteLock).
-const writeChains = new Map();
 
 /**
  * Initialize or get state for a versus draft. A new state starts at the
@@ -91,7 +90,8 @@ function updateState(draftId, updates) {
 }
 
 /**
- * Remove state for a draft (cleanup)
+ * Remove state for a draft (cleanup). Call only from a task on the draft's
+ * queue (versusDraftQueue), like every other change to versus state.
  * @param {string} draftId - Draft UUID
  */
 function removeState(draftId) {
@@ -117,17 +117,32 @@ function isStalled(state) {
   return state.isPaused || state.isCountingDown;
 }
 
+// The grace an empty room must outlast before this state is freed.
+function graceFor(state) {
+  const hasPendingRequest = state.pickChangeRequests.some(
+    (r) => r.status === "pending",
+  );
+  return Math.max(
+    EMPTY_ROOM_GRACE_MS,
+    hasPendingRequest ? PENDING_REQUEST_GRACE_MS : 0,
+    isStalled(state) ? STALLED_STATE_GRACE_MS : 0,
+  );
+}
+
 /**
  * Free state for drafts nobody is in, once the room has stayed empty for the
  * grace that applies: not started or completed drafts after a few minutes,
  * paused ones after hours. Never a draft whose timer is running. Called
  * periodically by the timer service.
+ *
+ * Each free runs as a task on the draft's queue and re-checks there: a join
+ * or a pause queued ahead of it may have changed the room or the state.
  * @param {(draftId: string) => number} roomSize - sockets in draft:<id>
  * @param {number} now - current time in ms
- * @returns {number} - number of states freed
+ * @returns {Promise<number>} - number of states freed
  */
-function sweepIdleStates(roomSize, now = Date.now()) {
-  let freed = 0;
+async function sweepIdleStates(roomSize, now = Date.now()) {
+  const frees = [];
   for (const [draftId, state] of versusStates) {
     if (roomSize(draftId) > 0 || isTimerRunning(state)) {
       emptySince.delete(draftId);
@@ -138,44 +153,25 @@ function sweepIdleStates(roomSize, now = Date.now()) {
       emptySince.set(draftId, now);
       continue;
     }
-    const hasPendingRequest = state.pickChangeRequests.some(
-      (r) => r.status === "pending",
+    if (now - since < graceFor(state)) continue;
+    frees.push(
+      enqueue(draftId, () => {
+        if (
+          versusStates.get(draftId) !== state ||
+          emptySince.get(draftId) !== since ||
+          roomSize(draftId) > 0 ||
+          isTimerRunning(state) ||
+          now - since < graceFor(state)
+        ) {
+          return false;
+        }
+        removeState(draftId);
+        return true;
+      }),
     );
-    const grace = Math.max(
-      EMPTY_ROOM_GRACE_MS,
-      hasPendingRequest ? PENDING_REQUEST_GRACE_MS : 0,
-      isStalled(state) ? STALLED_STATE_GRACE_MS : 0,
-    );
-    if (now - since >= grace) {
-      removeState(draftId);
-      freed++;
-    }
   }
-  return freed;
-}
-
-/**
- * Run `fn` after every earlier pick write of this draft has settled, one at a
- * time. Pending-pick saves and locks both go through here, so a save still in
- * flight finishes before a lock reads the draft, and a save queued behind a
- * lock sees the advanced pick. `fn` must re-check the pick it is for.
- * @param {string} draftId - Draft UUID
- * @param {() => Promise<T>} fn
- * @returns {Promise<T>} - fn's result
- * @template T
- */
-function withDraftWriteLock(draftId, fn) {
-  const previous = writeChains.get(draftId) || Promise.resolve();
-  const result = previous.then(() => fn());
-  const tail = result.then(
-    () => {},
-    () => {},
-  );
-  writeChains.set(draftId, tail);
-  tail.then(() => {
-    if (writeChains.get(draftId) === tail) writeChains.delete(draftId);
-  });
-  return result;
+  const freed = await Promise.all(frees);
+  return freed.filter(Boolean).length;
 }
 
 /**
@@ -203,7 +199,6 @@ module.exports = {
   getActiveDraftIds,
   removeState,
   sweepIdleStates,
-  withDraftWriteLock,
   PICK_COUNT,
   EMPTY_ROOM_GRACE_MS,
   PENDING_REQUEST_GRACE_MS,

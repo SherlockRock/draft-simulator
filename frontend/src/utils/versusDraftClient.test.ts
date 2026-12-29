@@ -122,3 +122,28 @@ describe("game settings on a recovered draft", () => {
         expect(gameSettingsLocked({ ...fresh, synced: false })).toBe(true);
     });
 });
+
+// Round 3 re-check, Medium: an ack lost on disconnect left its selection
+// outstanding forever, and a later rejection restored it.
+describe("a reconnect", () => {
+    it("drops selections whose ack was lost, and a later rejection restores the synced value", () => {
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        tracker.start(empty(), 0, "blue", "Ahri"); // its ack is lost on disconnect
+        tracker.invalidate(); // disconnect or socket replaced
+        tracker.serverPicks(empty()); // reconnect sync: the server never stored Ahri
+        const { selection, picks } = tracker.start(empty(), 0, "blue", "Lux");
+        expect(tracker.reject(picks, selection, 0)[0]).toBe("");
+    });
+
+    it("a late rejection of a selection sent before the disconnect leaves the synced picks", () => {
+        const tracker = createSelectionTracker();
+        tracker.serverPicks(empty());
+        const { selection } = tracker.start(empty(), 0, "blue", "Ahri");
+        tracker.invalidate();
+        const synced = empty();
+        synced[0] = "Ahri"; // the reconnect sync shows the server's value
+        tracker.serverPicks(synced);
+        expect(tracker.reject(synced, selection, 0)).toEqual(synced);
+    });
+});

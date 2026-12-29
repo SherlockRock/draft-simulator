@@ -16,6 +16,7 @@ const {
   processPickLock,
 } = require("../../socketHandlers/versusHandlers");
 const timerService = require("../../services/versusTimerService");
+const queue = require("../../services/versusDraftQueue");
 const { getEffectivePickOrder } = require("../../utils/versusPickOrder");
 
 const SERIES = "series-1";
@@ -330,10 +331,10 @@ describe("stalled drafts are freed and rebuilt on rejoin", () => {
     Object.assign(state(), { isPaused: true, pausedTimeRemaining: 12000 });
 
     const empty = () => 0;
-    vsm.sweepIdleStates(empty, 0);
-    vsm.sweepIdleStates(empty, vsm.STALLED_STATE_GRACE_MS - 1);
+    await vsm.sweepIdleStates(empty, 0);
+    await vsm.sweepIdleStates(empty, vsm.STALLED_STATE_GRACE_MS - 1);
     expect(state()).not.toBeNull();
-    vsm.sweepIdleStates(empty, vsm.STALLED_STATE_GRACE_MS);
+    await vsm.sweepIdleStates(empty, vsm.STALLED_STATE_GRACE_MS);
     expect(state()).toBeNull();
 
     const sync = await join(team2);
@@ -553,8 +554,8 @@ describe("a completed draft cannot be paused", () => {
     expect(errorsTo(team1)).toContain("The draft is complete");
 
     const empty = () => 0;
-    vsm.sweepIdleStates(empty, 0);
-    vsm.sweepIdleStates(empty, vsm.EMPTY_ROOM_GRACE_MS);
+    await vsm.sweepIdleStates(empty, 0);
+    await vsm.sweepIdleStates(empty, vsm.EMPTY_ROOM_GRACE_MS);
     expect(state()).toBeNull();
   });
 
@@ -572,8 +573,8 @@ describe("a completed draft cannot be paused", () => {
     await join(team1);
     Object.assign(state(), { currentPickIndex: 20, timerStartedAt: 1 });
     const empty = () => 0;
-    vsm.sweepIdleStates(empty, 0);
-    vsm.sweepIdleStates(empty, vsm.EMPTY_ROOM_GRACE_MS);
+    await vsm.sweepIdleStates(empty, 0);
+    await vsm.sweepIdleStates(empty, vsm.EMPTY_ROOM_GRACE_MS);
     expect(state()).toBeNull();
   });
 });
@@ -622,7 +623,7 @@ const settingsChange = (socket, change) =>
 const roomSettingsUpdates = () =>
   io.emits.filter((e) => e.event === "gameSettingsUpdate");
 
-// Round 3, finding 1: settings writes are serialized with locks.
+// Round 3, finding 1: settings writes are ordered with locks (draft queue).
 describe("settings changes are serialized with locks", () => {
   it("a first-pick change during a pending lock cannot overwrite the locked ban", async () => {
     await join(team1);
@@ -658,7 +659,7 @@ describe("settings changes are serialized with locks", () => {
     expect(roomSettingsUpdates()).toHaveLength(0);
   });
 
-  it("publishes the new settings only after a successful save, and a failed save releases the lock", async () => {
+  it("publishes the new settings only after a successful save, and a failed save leaves the queue running", async () => {
     await join(team1);
     failNextSave();
     await settingsChange(team1, { firstPick: "red" });
@@ -667,7 +668,7 @@ describe("settings changes are serialized with locks", () => {
     expect(roomSettingsUpdates()).toHaveLength(0);
     expect(errorsTo(team1)).toContain("Failed to update game settings");
 
-    // The write lock is free: a pick write still goes through.
+    // The queue keeps running: a pick write still goes through.
     await bothReady();
     expect(await pick(team1, "Ahri", 0)).toEqual({ success: true });
     await settingsChange(team1, { firstPick: "red" }); // timer running now
@@ -688,7 +689,7 @@ describe("settings changes are serialized with locks", () => {
   });
 });
 
-// Round 3, finding 2: pause and resume are serialized with locks.
+// Round 3, finding 2: pause and resume are ordered with locks (draft queue).
 describe("pause and resume are serialized with locks", () => {
   async function expiredLockHeld() {
     await join(team1);
@@ -726,13 +727,13 @@ describe("pause and resume are serialized with locks", () => {
 
   it("a competitive approval during an expired lock save times the new pick", async () => {
     const { releaseSave, tick } = await expiredLockHeld();
-    await send(team1, "requestPause", { draftId: db.id });
-    expect(state().pauseRequestedBy).toBe("blue");
-
+    // Both queue behind the held auto-lock.
+    const request = send(team1, "requestPause", { draftId: db.id });
     const approve = send(team2, "approvePause", { draftId: db.id });
     await flush();
+    expect(state().isPaused).toBe(false);
     releaseSave();
-    await Promise.all([tick, approve]);
+    await Promise.all([tick, request, approve]);
 
     expect(state().currentPickIndex).toBe(1);
     expect(state().isPaused).toBe(true);
@@ -785,7 +786,9 @@ describe("pause and resume are serialized with locks", () => {
       expect(state().isPaused).toBe(false);
     });
 
-    it("a throw inside the countdown releases the write lock", async () => {
+    // Round 3 re-check, High 1: a failed countdown read stranded the draft
+    // paused and counting down, with nothing left to finish the countdown.
+    it("a failed countdown read clears the countdown so the captains can resume again", async () => {
       await join(team1);
       await bothReady();
       await pauseAndApproveResume();
@@ -793,22 +796,32 @@ describe("pause and resume are serialized with locks", () => {
       failReadAfter(0); // the countdown's draft read
       vi.advanceTimersByTime(3000);
       await flush(10);
-      expect(state().isCountingDown).toBe(true); // not applied
-      // The lock is free: a pick-change write queues and runs.
-      await expect(
-        vsm.withDraftWriteLock(db.id, async () => "ran"),
-      ).resolves.toBe("ran");
+      expect(state().isPaused).toBe(true); // not resumed
+      expect(state().isCountingDown).toBe(false);
+      expect(state().countdownStartedAt).toBeNull();
+      expect(io.emits.some((e) => e.event === "resumeRejected")).toBe(true);
+
+      // The captains can ask again, and this time it resumes.
+      await send(team1, "requestPause", { draftId: db.id }); // resume request
+      expect(state().resumeRequestedBy).toBe("blue");
+      await send(team2, "approveResume", { draftId: db.id });
+      expect(errorsTo(team2)).not.toContain("No resume request is pending");
+      expect(state().isCountingDown).toBe(true);
+      vi.advanceTimersByTime(3000);
+      await flush(10);
+      expect(state().isCountingDown).toBe(false);
+      expect(state().isPaused).toBe(false);
     });
   });
 
-  it("a throw inside each serialized pause path releases the write lock", async () => {
+  it("a throw inside each pause path leaves the queue running", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     series.competitive = false;
     await join(team1);
     await bothReady();
 
-    // Scrim pause: the read inside the lock (after loadCaptain's) fails.
-    failReadAfter(1);
+    // Scrim pause: the task's draft read fails.
+    failReadAfter(0);
     await send(team1, "requestPause", { draftId: db.id });
     expect(errorsTo(team1)).toContain("Failed to request pause");
     expect(state().isPaused).toBe(false);
@@ -817,7 +830,7 @@ describe("pause and resume are serialized with locks", () => {
     // Competitive approvals.
     series.competitive = true;
     await send(team1, "requestPause", { draftId: db.id });
-    failReadAfter(1);
+    failReadAfter(0);
     await send(team2, "approvePause", { draftId: db.id });
     expect(errorsTo(team2)).toContain("Failed to approve pause");
     expect(state().isPaused).toBe(false);
@@ -826,12 +839,71 @@ describe("pause and resume are serialized with locks", () => {
     await send(team2, "approvePause", { draftId: db.id });
     expect(state().isPaused).toBe(true);
     await send(team1, "requestPause", { draftId: db.id }); // resume request
-    failReadAfter(1);
+    failReadAfter(0);
     await send(team2, "approveResume", { draftId: db.id });
     expect(errorsTo(team2)).toContain("Failed to approve resume");
     expect(state().isCountingDown).toBe(false);
-    await expect(
-      vsm.withDraftWriteLock(db.id, async () => "ran"),
-    ).resolves.toBe("ran");
+    await expect(queue.enqueue(db.id, async () => "ran")).resolves.toBe("ran");
+  });
+});
+
+// Round 3 re-check, High 2: Ready started the timer outside the lock, and
+// versusPick worked out side and slot before taking it.
+describe("a settings save racing Ready", () => {
+  it("cannot put a selection in the wrong slot", async () => {
+    await join(team1);
+    const releaseSave = hold(saveHolds); // the settings save
+    const change = settingsChange(team1, { firstPick: "red" });
+    await flush();
+    expect(saveCalls).toBe(1);
+
+    const ready1 = send(team1, "captainReady", { draftId: db.id });
+    await flush();
+    const ready2 = send(team2, "captainReady", { draftId: db.id });
+    await flush();
+    const ack = vi.fn();
+    const blue = send(
+      team1,
+      "versusPick",
+      { draftId: db.id, champion: "Ahri", pickIndex: 0 },
+      ack,
+    );
+    await flush();
+    releaseSave();
+    await Promise.all([change, ready1, ready2, blue]);
+
+    expect(db.firstPick).toBe("red");
+    const started = io.emits.filter((e) => e.event === "draftStarted");
+    expect(started).toHaveLength(1);
+    // The draft starts with the order that is stored.
+    expect(started[0].payload.firstPick).toBe(db.firstPick);
+    expect(state().firstPick).toBe("red");
+    // Red is on the clock for pick 0: Blue's selection is refused and lands
+    // nowhere.
+    expect(ack).toHaveBeenCalledWith({ success: false, message: "Not your turn" });
+    expect(db.picks.every((p) => p === "")).toBe(true);
+  });
+});
+
+describe("timers act only through the draft's queue", () => {
+  it("an expiry queued behind a manual lock of the same pick does not lock the next one", async () => {
+    await join(team1);
+    await bothReady();
+    timerService.initializeTimerService(io);
+    timerService.stopTimerService(); // keep io; tick by hand
+    expect(await pick(team1, "Ahri", 0)).toEqual({ success: true });
+
+    const releaseRead = hold(readHolds); // the manual lock's captain lookup
+    const lock = send(team1, "lockInPick", { draftId: db.id, pickIndex: 0 });
+    await flush();
+    state().timerStartedAt = Date.now() - 31000; // pick 0 has also expired
+    const tick = timerService.checkTimers(); // queues an expiry for pick 0
+    await flush();
+    releaseRead();
+    await Promise.all([lock, tick]);
+
+    expect(state().currentPickIndex).toBe(1);
+    expect(db.lockedPickCount).toBe(1);
+    expect(state().timerStartedAt).toBeGreaterThan(Date.now() - 1000);
   });
 });

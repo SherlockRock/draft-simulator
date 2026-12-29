@@ -273,6 +273,10 @@ const VersusDraftView: Component = () => {
             return;
         }
 
+        // A new socket: acks for selections sent on the old one may never
+        // arrive. Drop them; this socket's draftStateSync seeds the picks.
+        selections().invalidate();
+
         // Keep each handler so cleanup removes only this view's listeners:
         // VersusWorkflow listens on the same socket for some of these events
         // (versusWinnerUpdate), and off(event) without a handler drops theirs too.
@@ -281,6 +285,9 @@ const VersusDraftView: Component = () => {
             socket.on(event, handler);
             registered.push([event, handler]);
         };
+
+        // Acks for selections in flight are lost with the connection.
+        listen("disconnect", () => selections().invalidate());
 
         listen("heartbeat", (rawData: unknown) => {
             const data = validateSocketEvent("heartbeat", rawData, HeartbeatSchema);
@@ -584,6 +591,9 @@ const VersusDraftView: Component = () => {
             if (draftSocketWithListeners === socket) {
                 draftSocketWithListeners = undefined;
             }
+            // Disconnected or replaced (this also covers a status change
+            // seen before the socket's own disconnect event).
+            selections().invalidate();
             for (const [event, handler] of registered) {
                 socket.off(event, handler);
             }

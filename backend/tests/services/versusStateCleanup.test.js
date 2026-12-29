@@ -11,6 +11,7 @@ const VersusDraft = require("../../models/VersusDraft");
 const auth = require("../../middleware/auth");
 const { processPickLock } = require("../../socketHandlers/versusHandlers");
 const timerService = require("../../services/versusTimerService");
+const queue = require("../../services/versusDraftQueue");
 
 const GRACE = vsm.EMPTY_ROOM_GRACE_MS;
 
@@ -46,43 +47,43 @@ afterEach(() => {
 });
 
 describe("sweepIdleStates", () => {
-  it("keeps state while anyone is in the room", () => {
+  it("keeps state while anyone is in the room", async () => {
     const id = newDraft();
     occupancy.set(id, 1);
-    vsm.sweepIdleStates(roomSize, 0);
-    vsm.sweepIdleStates(roomSize, 10 * GRACE);
+    await vsm.sweepIdleStates(roomSize, 0);
+    await vsm.sweepIdleStates(roomSize, 10 * GRACE);
     expect(vsm.getState(id)).not.toBeNull();
   });
 
-  it("frees an idle draft once its room has been empty for the grace period", () => {
+  it("frees an idle draft once its room has been empty for the grace period", async () => {
     const id = newDraft();
-    expect(vsm.sweepIdleStates(roomSize, 0)).toBe(0); // first seen empty
-    expect(vsm.sweepIdleStates(roomSize, GRACE - 1)).toBe(0);
+    expect(await vsm.sweepIdleStates(roomSize, 0)).toBe(0); // first seen empty
+    expect(await vsm.sweepIdleStates(roomSize, GRACE - 1)).toBe(0);
     expect(vsm.getState(id)).not.toBeNull();
-    expect(vsm.sweepIdleStates(roomSize, GRACE)).toBe(1);
+    expect(await vsm.sweepIdleStates(roomSize, GRACE)).toBe(1);
     expect(vsm.getState(id)).toBeNull();
     expect(vsm.getActiveDraftIds()).not.toContain(id);
   });
 
-  it("a reconnect inside the grace period keeps the state and restarts the clock", () => {
+  it("a reconnect inside the grace period keeps the state and restarts the clock", async () => {
     const id = newDraft();
     vsm.getState(id).readyStatus.blue = true;
-    vsm.sweepIdleStates(roomSize, 0); // everyone dropped
+    await vsm.sweepIdleStates(roomSize, 0); // everyone dropped
     occupancy.set(id, 1); // reconnected before the grace ran out
-    vsm.sweepIdleStates(roomSize, GRACE - 1000);
+    await vsm.sweepIdleStates(roomSize, GRACE - 1000);
     occupancy.set(id, 0); // dropped again
-    vsm.sweepIdleStates(roomSize, GRACE);
-    vsm.sweepIdleStates(roomSize, GRACE + 1000);
+    await vsm.sweepIdleStates(roomSize, GRACE);
+    await vsm.sweepIdleStates(roomSize, GRACE + 1000);
     expect(vsm.getState(id)?.readyStatus.blue).toBe(true);
-    vsm.sweepIdleStates(roomSize, 2 * GRACE);
+    await vsm.sweepIdleStates(roomSize, 2 * GRACE);
     expect(vsm.getState(id)).toBeNull();
   });
 
-  it("never frees a draft whose pick timer is running, even with an empty room", () => {
+  it("never frees a draft whose pick timer is running, even with an empty room", async () => {
     const id = newDraft();
     vsm.getState(id).timerStartedAt = 1;
-    vsm.sweepIdleStates(roomSize, 0);
-    vsm.sweepIdleStates(roomSize, 1000 * vsm.STALLED_STATE_GRACE_MS);
+    await vsm.sweepIdleStates(roomSize, 0);
+    await vsm.sweepIdleStates(roomSize, 1000 * vsm.STALLED_STATE_GRACE_MS);
     expect(vsm.getState(id)).toMatchObject({ timerStartedAt: 1 });
   });
 
@@ -97,60 +98,60 @@ describe("sweepIdleStates", () => {
     ],
   ])(
     "frees a stalled draft (%s) only after the long empty-room grace",
-    (_label, fields) => {
+    async (_label, fields) => {
       const id = newDraft();
       Object.assign(vsm.getState(id), fields);
-      vsm.sweepIdleStates(roomSize, 0);
-      vsm.sweepIdleStates(roomSize, 10 * GRACE);
-      vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS - 1);
+      await vsm.sweepIdleStates(roomSize, 0);
+      await vsm.sweepIdleStates(roomSize, 10 * GRACE);
+      await vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS - 1);
       expect(vsm.getState(id)).toMatchObject(fields);
-      vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS);
+      await vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS);
       expect(vsm.getState(id)).toBeNull();
     },
   );
 
-  it("a rejoin inside the long grace keeps a paused draft", () => {
+  it("a rejoin inside the long grace keeps a paused draft", async () => {
     const id = newDraft();
     Object.assign(vsm.getState(id), { timerStartedAt: 1, isPaused: true });
-    vsm.sweepIdleStates(roomSize, 0);
+    await vsm.sweepIdleStates(roomSize, 0);
     occupancy.set(id, 1);
-    vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS);
+    await vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS);
     occupancy.set(id, 0);
-    vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS + 1);
-    vsm.sweepIdleStates(roomSize, 2 * vsm.STALLED_STATE_GRACE_MS);
+    await vsm.sweepIdleStates(roomSize, vsm.STALLED_STATE_GRACE_MS + 1);
+    await vsm.sweepIdleStates(roomSize, 2 * vsm.STALLED_STATE_GRACE_MS);
     expect(vsm.getState(id)?.isPaused).toBe(true);
   });
 
-  it("frees a completed draft once its room empties", () => {
+  it("frees a completed draft once its room empties", async () => {
     const id = newDraft();
     Object.assign(vsm.getState(id), {
       currentPickIndex: 20,
       timerStartedAt: null,
     });
     occupancy.set(id, 2);
-    vsm.sweepIdleStates(roomSize, 0);
+    await vsm.sweepIdleStates(roomSize, 0);
     occupancy.set(id, 0);
-    vsm.sweepIdleStates(roomSize, 1);
-    vsm.sweepIdleStates(roomSize, 1 + GRACE);
+    await vsm.sweepIdleStates(roomSize, 1);
+    await vsm.sweepIdleStates(roomSize, 1 + GRACE);
     expect(vsm.getState(id)).toBeNull();
   });
 
-  it("keeps a pending pick-change request past the longest edit window", () => {
+  it("keeps a pending pick-change request past the longest edit window", async () => {
     const id = newDraft();
     vsm
       .getState(id)
       .pickChangeRequests.push({ requestId: "r1", status: "pending" });
-    vsm.sweepIdleStates(roomSize, 0);
-    vsm.sweepIdleStates(roomSize, 90 * 60 * 1000);
+    await vsm.sweepIdleStates(roomSize, 0);
+    await vsm.sweepIdleStates(roomSize, 90 * 60 * 1000);
     expect(vsm.getState(id)).not.toBeNull();
-    vsm.sweepIdleStates(roomSize, vsm.PENDING_REQUEST_GRACE_MS);
+    await vsm.sweepIdleStates(roomSize, vsm.PENDING_REQUEST_GRACE_MS);
     expect(vsm.getState(id)).toBeNull();
   });
 
-  it("a rejoin after the state was freed starts from the locked picks, not the saved ones", () => {
+  it("a rejoin after the state was freed starts from the locked picks, not the saved ones", async () => {
     const id = newDraft();
-    vsm.sweepIdleStates(roomSize, 0);
-    vsm.sweepIdleStates(roomSize, GRACE);
+    await vsm.sweepIdleStates(roomSize, 0);
+    await vsm.sweepIdleStates(roomSize, GRACE);
     const state = vsm.initializeState(id, {
       lockedPickCount: 5,
       completed: false,
@@ -160,7 +161,7 @@ describe("sweepIdleStates", () => {
     expect(state.timerStartedAt).toBeNull();
   });
 
-  it("a completed draft rebuilds at the end whatever lockedPickCount says", () => {
+  it("a completed draft rebuilds at the end whatever lockedPickCount says", async () => {
     const state = vsm.initializeState(randomUUID(), {
       lockedPickCount: 0,
       completed: true,
@@ -261,25 +262,19 @@ describe("DELETE /api/versus-drafts/:id", () => {
   });
 });
 
-describe("withDraftWriteLock", () => {
-  it("runs one draft's writes in order, and a failed write does not stall the next", async () => {
-    const order = [];
+describe("freeing goes through the draft's queue", () => {
+  it("a free queued behind a join that refills the room is skipped", async () => {
+    const id = newDraft();
+    await vsm.sweepIdleStates(roomSize, 0);
     let release;
-    const first = vsm.withDraftWriteLock("d1", async () => {
-      await new Promise((r) => (release = r));
-      order.push("first");
-      throw new Error("save failed");
-    });
-    const second = vsm.withDraftWriteLock("d1", async () => {
-      order.push("second");
-      return 2;
-    });
-    const other = vsm.withDraftWriteLock("d2", async () => order.push("other"));
-    await other;
-    expect(order).toEqual(["other"]);
+    const held = new Promise((r) => (release = r));
+    // A task already running for this draft (e.g. a join reading the row).
+    const running = queue.enqueue(id, () => held);
+    const sweep = vsm.sweepIdleStates(roomSize, GRACE);
+    occupancy.set(id, 1); // the joiner is in the room before its task ends
     release();
-    await expect(first).rejects.toThrow("save failed");
-    await expect(second).resolves.toBe(2);
-    expect(order).toEqual(["other", "first", "second"]);
+    await running;
+    expect(await sweep).toBe(0);
+    expect(vsm.getState(id)).not.toBeNull();
   });
 });
