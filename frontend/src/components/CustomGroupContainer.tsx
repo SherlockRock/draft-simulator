@@ -27,6 +27,7 @@ import { hintRowOffsets, rowMetricsAt } from "../utils/gridRows";
 import { containerContentsLabel, isContainerEmpty } from "../utils/containerContents";
 import { GROUP_BORDER_WIDTH, cardWidth } from "../utils/helpers";
 import { groupInsetPx } from "../utils/canvasTree";
+import { anchorDotAttrs, selectNearestAnchorDot } from "./anchorDotHit";
 import type { CardLayout } from "../utils/canvasCardLayout";
 import {
     ZoomedOutBandDetail,
@@ -565,10 +566,9 @@ export const GroupAnchorPoints = (props: {
                     left: `${props.width / 2}px`,
                     top: "0px"
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor(props.groupId, "top");
-                }}
+                {...anchorDotAttrs("group", "top")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor(props.groupId, "top")}
             />
             {/* Bottom */}
             <div
@@ -579,10 +579,9 @@ export const GroupAnchorPoints = (props: {
                     left: `${props.width / 2}px`,
                     top: `${props.height}px`
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor(props.groupId, "bottom");
-                }}
+                {...anchorDotAttrs("group", "bottom")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor(props.groupId, "bottom")}
             />
             {/* Left */}
             <div
@@ -593,10 +592,9 @@ export const GroupAnchorPoints = (props: {
                     left: "0px",
                     top: `${props.height / 2}px`
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor(props.groupId, "left");
-                }}
+                {...anchorDotAttrs("group", "left")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor(props.groupId, "left")}
             />
             {/* Right */}
             <div
@@ -607,10 +605,9 @@ export const GroupAnchorPoints = (props: {
                     left: `${props.width}px`,
                     top: `${props.height / 2}px`
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor(props.groupId, "right");
-                }}
+                {...anchorDotAttrs("group", "right")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor(props.groupId, "right")}
             />
         </div>
     );
