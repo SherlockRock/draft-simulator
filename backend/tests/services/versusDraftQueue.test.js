@@ -111,6 +111,8 @@ describe("versusDraftQueue.enqueueSeries", () => {
       `{${S1}}`,
       "series-1",
       undefined,
+      // canonicalUuid(null) is null, so a bare equality check would pass it.
+      null,
     ]) {
       await expect(
         queue.enqueueSeries(id, async () => ran.push(id)),

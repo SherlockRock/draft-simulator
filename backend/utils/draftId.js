@@ -20,7 +20,8 @@ function canonicalUuid(id) {
 
 /** Whether `id` is already a UUID in its canonical spelling. */
 function isCanonicalUuid(id) {
-  return canonicalUuid(id) === id;
+  // The string check matters: canonicalUuid(null) is null, which equals null.
+  return typeof id === "string" && canonicalUuid(id) === id;
 }
 
 module.exports = {
