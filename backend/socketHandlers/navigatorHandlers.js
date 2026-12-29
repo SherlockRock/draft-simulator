@@ -1,4 +1,5 @@
 const log = require("../utils/logger");
+const sequelize = require("../config/database");
 const NavigatorSession = require("../models/NavigatorSession");
 const NavigatorDraft = require("../models/NavigatorDraft");
 const NavigatorEvent = require("../models/NavigatorEvent");
@@ -85,7 +86,7 @@ async function findSessionDraft(sessionId, draftId) {
   });
 }
 
-async function listDraftEvents(draftId) {
+async function listDraftEvents(draftId, transaction) {
   return NavigatorEvent.findAll({
     where: { navigator_draft_id: draftId },
     order: [
@@ -93,6 +94,7 @@ async function listDraftEvents(draftId) {
       ["slot", "ASC"],
       ["id", "ASC"],
     ],
+    transaction,
   });
 }
 
@@ -149,6 +151,104 @@ async function loadAuthorizedContext(socket, data, options = {}) {
 // simply every event's champion_id.
 function takenChampionIds(events) {
   return new Set((events || []).map((event) => event.champion_id));
+}
+
+// Records one turn (a ban, a solo pick or a pair pick) as a single atomic
+// step. The draft row is locked FOR UPDATE, so every pick/ban for a draft
+// queues behind the one in flight, across tabs and processes. Under the lock
+// the handler re-reads the events and requires the draft to be open and the
+// submitted slot to be the expected next turn (events fill slots 0..n-1, so
+// the next slot is the event count), then writes the 1 or 2 events and the
+// completion status in the same transaction. A stale replay from a second
+// tab, or the loser of two concurrent submissions, therefore writes nothing.
+//
+// Resolves to { draft, events } on success, or { error, draft?, events? } on
+// rejection; when draft and events are present the rejection was stale and
+// the caller sends them back so the client can resync.
+async function appendTurnEvents({ sessionId, draftId, eventType, firstSlot, championIds }) {
+  return sequelize.transaction(async (transaction) => {
+    const draft = await NavigatorDraft.findOne({
+      where: { id: draftId, session_id: sessionId },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    if (!draft) {
+      return { error: "Navigator draft not found" };
+    }
+
+    const priorEvents = await listDraftEvents(draftId, transaction);
+    if (draft.status === "completed" || priorEvents.length >= TOTAL_TURNS) {
+      return { error: "This draft is already complete", draft, events: priorEvents };
+    }
+    const expectedSlot = priorEvents.length;
+    if (firstSlot !== expectedSlot) {
+      return {
+        error: `Slot ${firstSlot} is not the next turn (next is slot ${expectedSlot}); refreshed to the current draft`,
+        draft,
+        events: priorEvents,
+      };
+    }
+
+    // Reject a champion already reflected in the engine's wire root state
+    // (any persisted pick or ban, either side) before it can produce a
+    // duplicate-champion state the engine rejects as invalid input.
+    const taken = takenChampionIds(priorEvents);
+    for (const id of championIds) {
+      if (taken.has(id)) {
+        return { error: `Champion ${id} is already picked or banned` };
+      }
+    }
+
+    for (let i = 0; i < championIds.length; i++) {
+      const slot = firstSlot + i;
+      await NavigatorEvent.create(
+        {
+          navigator_draft_id: draftId,
+          event_type: eventType,
+          slot,
+          side: getTurn(slot).side,
+          champion_id: championIds[i],
+          user_injected: false,
+        },
+        { transaction },
+      );
+    }
+
+    const events = await listDraftEvents(draftId, transaction);
+    if (events.length >= TOTAL_TURNS && draft.status !== "completed") {
+      draft.status = "completed";
+      await draft.save({ transaction });
+    }
+    return { draft, events };
+  });
+}
+
+// Runs after the transaction has settled: a rejected turn gets a
+// navigatorError, plus the current draft and events when it was stale, so
+// the client drops its optimistic view; an accepted one is broadcast and
+// recomputed exactly as before.
+async function finishTurn(io, socket, session, sessionId, outcome) {
+  if (outcome.error) {
+    emitNavigatorError(socket, outcome.error);
+    if (outcome.draft && outcome.events) {
+      const snapshot = toClientSnapshot(await findLatestSnapshot(outcome.draft.id));
+      socket.emit("navigatorDraftUpdate", {
+        draft: outcome.draft,
+        events: outcome.events,
+        // An explicit null snapshot means "compute failed" to the client, so
+        // the field is left out when there is none.
+        ...(snapshot ? { snapshot } : {}),
+      });
+    }
+    return;
+  }
+
+  const { draft, events } = outcome;
+  await emitDraftUpdate(io, sessionId, { draft, events });
+
+  const version = bumpVersion(sessionId);
+
+  await recomputeAndBroadcast(io, socket, session, draft, events, version);
 }
 
 async function findLatestSnapshot(draftId) {
@@ -329,9 +429,10 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
 
       const ctx = await loadAuthorizedContext(socket, data, {
         requireDraftId: true,
+        fetchEvents: false,
       });
       if (!ctx) return;
-      const { session, draft, events: priorEvents } = ctx;
+      const { session } = ctx;
       const { sessionId, draftId } = data;
 
       // Validate each slot is a pick turn.
@@ -348,47 +449,20 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         }
       }
 
-      // Reject a champion already reflected in the engine's wire root state
-      // (any persisted pick or ban, either side) before it can produce a
-      // duplicate-champion state the engine rejects as invalid input.
       if (championIds.length === 2 && championIds[0] === championIds[1]) {
         emitNavigatorError(socket, "A pair pick needs two different champions");
         return;
       }
-      const taken = takenChampionIds(priorEvents);
-      for (const id of championIds) {
-        if (taken.has(id)) {
-          emitNavigatorError(socket, `Champion ${id} is already picked or banned`);
-          return;
-        }
-      }
 
-      // Persist 1 or 2 NavigatorEvent rows for this turn.
-      for (let i = 0; i < championIds.length; i++) {
-        const slot = firstSlot + i;
-        const turn = getTurn(slot);
-        await NavigatorEvent.create({
-          navigator_draft_id: draftId,
-          event_type: "pick",
-          slot,
-          side: turn.side,
-          champion_id: championIds[i],
-          user_injected: false,
-        });
-      }
-
-      const events = await listDraftEvents(draft.id);
-
-      if (events.length >= TOTAL_TURNS && draft.status !== "completed") {
-        draft.status = "completed";
-        await draft.save();
-      }
-
-      await emitDraftUpdate(io, sessionId, { draft, events });
-
-      const version = bumpVersion(sessionId);
-
-      await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      // Turn check and 1 or 2 NavigatorEvent rows, atomically.
+      const outcome = await appendTurnEvents({
+        sessionId,
+        draftId,
+        eventType: "pick",
+        firstSlot,
+        championIds,
+      });
+      await finishTurn(io, socket, session, sessionId, outcome);
     } catch (error) {
       console.error("Error in navigatorPick:", error);
       emitNavigatorError(socket, "Failed to record pick");
@@ -413,9 +487,10 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
 
       const ctx = await loadAuthorizedContext(socket, data, {
         requireDraftId: true,
+        fetchEvents: false,
       });
       if (!ctx) return;
-      const { session, draft, events: priorEvents } = ctx;
+      const { session } = ctx;
       const { sessionId, draftId } = data;
 
       const turn = getTurn(slot);
@@ -428,32 +503,14 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         return;
       }
 
-      if (takenChampionIds(priorEvents).has(championId)) {
-        emitNavigatorError(socket, `Champion ${championId} is already picked or banned`);
-        return;
-      }
-
-      await NavigatorEvent.create({
-        navigator_draft_id: draftId,
-        event_type: "ban",
-        slot,
-        side: turn.side,
-        champion_id: championId,
-        user_injected: false,
+      const outcome = await appendTurnEvents({
+        sessionId,
+        draftId,
+        eventType: "ban",
+        firstSlot: slot,
+        championIds: [championId],
       });
-
-      const events = await listDraftEvents(draft.id);
-
-      if (events.length >= TOTAL_TURNS && draft.status !== "completed") {
-        draft.status = "completed";
-        await draft.save();
-      }
-
-      await emitDraftUpdate(io, sessionId, { draft, events });
-
-      const version = bumpVersion(sessionId);
-
-      await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      await finishTurn(io, socket, session, sessionId, outcome);
     } catch (error) {
       console.error("Error in navigatorBan:", error);
       emitNavigatorError(socket, "Failed to record ban");
