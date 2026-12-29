@@ -548,9 +548,14 @@ export const GroupAnchorPoints = (props: {
         }`;
 
     return (
-        // z-20: above the zoomed-out name band (z-10), which would otherwise
-        // cover the top anchor's lower half.
-        <div class="pointer-events-none absolute inset-0 z-20">
+        // z-40: above the zoomed-out name band (z-10), which would otherwise
+        // cover the top anchor's lower half, and above the z-30 anchors of the
+        // series cards and grouped notes inside the group: those set no
+        // z-index on their roots, so their anchors compete in this stacking
+        // context and would take a click meant for the group's anchor at low
+        // zoom. Ties the card's "In progress" badge (z-40) but comes later in
+        // the DOM, and the badge never reaches a group anchor's position.
+        <div class="pointer-events-none absolute inset-0 z-40">
             {/* Top */}
             <div
                 class={anchorClass("top")}

@@ -29,7 +29,7 @@ type ZoomedOutGroupBandProps = {
  * toolbar, co-coach tags, marquee and neighbours never meet it.
  *
  * z-10: above the header and the custom-group content area, below the group's
- * connection anchors (z-20) and below any card.
+ * connection anchors (z-40) and below any card.
  */
 export const ZoomedOutGroupBand = (props: ZoomedOutGroupBandProps) => (
     <div

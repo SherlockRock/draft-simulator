@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
 import { CanvasCard } from "./CanvasCard";
+import { GroupAnchorPoints } from "./CustomGroupContainer";
 import type { CanvasDraft } from "../utils/schemas";
 import type { CardLayout } from "../utils/canvasCardLayout";
 
@@ -99,18 +100,35 @@ describe("CanvasCard connection anchors", () => {
         expect(anchorLayer.className).toContain("pointer-events-none");
     });
 
-    it("stay inside a series card's own stacking context", () => {
-        // A series card sits in normal flow inside its group (no z-index of
-        // its own), so without `isolate` its z-30 anchor layer would join the
-        // group's stacking context and outrank the group's z-20 anchors. At
-        // minimum zoom the series card's anchors overlap the group's bottom
-        // anchor, and a click meant for the group would select the draft.
+    it("stay below the group's anchors without isolating the series card", () => {
+        // A series card (and a note in a custom group) sits inside its group
+        // with no z-index of its own, so its anchor layer competes in the
+        // group's stacking context. The group's anchors must outrank it, or at
+        // minimum zoom a click on the group's bottom anchor selects the draft
+        // or note instead. The card must not become a stacking context itself
+        // (e.g. `isolate`): that would trap its co-coach hover labels under the
+        // next series card and put its top anchors under the group's name band.
         const { container } = renderCard(true, "series");
         const cardRoot = container.querySelector<HTMLElement>(
             "[data-canvas-drag-root]"
         )!;
-        expect(anchorDots(cardRoot)).toHaveLength(4);
-        expect(cardRoot.classList.contains("isolate")).toBe(true);
+        const cardAnchorLayer = anchorDots(cardRoot)[0].parentElement!;
+        expect(cardRoot.classList.contains("isolate")).toBe(false);
+        expect(zIndexOf(cardRoot)).toBe(0);
+
+        const group = render(() => (
+            <GroupAnchorPoints
+                groupId="g1"
+                width={400}
+                height={300}
+                zoom={0.1}
+                onSelectAnchor={noop}
+                isSelected={false}
+                sourceAnchor={null}
+            />
+        ));
+        const groupAnchorLayer = anchorDots(group.container)[0].parentElement!;
+        expect(zIndexOf(groupAnchorLayer)).toBeGreaterThan(zIndexOf(cardAnchorLayer));
     });
 
     it("are not rendered outside connection mode", () => {
