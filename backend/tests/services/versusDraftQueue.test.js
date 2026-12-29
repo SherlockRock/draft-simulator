@@ -93,3 +93,47 @@ describe("versusDraftQueue.enqueue", () => {
     expect(queue.size()).toBe(0); // freed after a rejection too
   });
 });
+
+// Round 6: series membership changes run on the series' own key, which is
+// taken before any game key.
+describe("versusDraftQueue.enqueueSeries", () => {
+  it("runs one series' tasks one at a time (any spelling of its id) while its games' tasks continue", async () => {
+    const order = [];
+    const first = deferred();
+    const a = queue.enqueueSeries("S-1", async () => {
+      order.push("start a");
+      await first.promise;
+      order.push("end a");
+    });
+    const b = queue.enqueueSeries("s-1", async () => order.push("b"));
+    // A game task is not held by its series' key.
+    await queue.enqueue("g-1", async () => order.push("game"));
+    await flush();
+    expect(order).toEqual(["start a", "game"]);
+    first.resolve();
+    await Promise.all([a, b]);
+    expect(order).toEqual(["start a", "game", "end a", "b"]);
+  });
+
+  it("a series task holds game queues after its own key (series first, then games)", async () => {
+    const order = [];
+    const gameTask = deferred();
+    const running = queue.enqueue("g-2", () => gameTask.promise);
+    const series = queue.enqueueSeries("s-2", () =>
+      queue.enqueueAll(["g-3", "g-2"], async () => order.push("series")),
+    );
+    await flush(); // the series task now waits in g-2's queue
+    const later = queue.enqueue("g-2", async () => order.push("later game"));
+    await flush();
+    expect(order).toEqual([]);
+    gameTask.resolve();
+    await Promise.all([running, series, later]);
+    expect(order).toEqual(["series", "later game"]);
+  });
+
+  it("enqueueAll refuses a series key, so game keys are never taken before one", async () => {
+    await expect(
+      queue.enqueueAll(["g-4", "series:s-4"], async () => {}),
+    ).rejects.toThrow(/series/);
+  });
+});

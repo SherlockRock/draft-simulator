@@ -590,3 +590,177 @@ describe("timer checks are coalesced", () => {
     expect(db.lockedPickCount).toBe(2);
   });
 });
+
+// Round 6 (Codex review of round 5, review-D-r5). HIGH 1 and HIGH 2: a
+// series' membership (growth, shrink, delete) changes one request at a time,
+// so a request never acts on a list of games another one has changed.
+describe("series membership changes run one at a time", () => {
+  let listHolds, destroyHolds;
+  const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
+  const seriesGames = () =>
+    [...rows.values()]
+      .filter((r) => r.versus_draft_id === SERIES)
+      .sort((a, b) => a.seriesIndex - b.seriesIndex);
+  const put = (body) =>
+    request(versusApp())
+      .put(`/api/versus-drafts/${SERIES}`)
+      .send(body)
+      .then((r) => r);
+  const del = () =>
+    request(versusApp())
+      .delete(`/api/versus-drafts/${SERIES}`)
+      .then((r) => r);
+
+  beforeEach(() => {
+    listHolds = [];
+    destroyHolds = [];
+    let seriesGone = false;
+    // The list is read when the call starts and returned after any hold:
+    // a request that holds here acts on what it read.
+    series.getDrafts = vi.fn(async () => {
+      const snapshot = seriesGames().map((r) => instance(r.id));
+      await listHolds.shift();
+      return snapshot;
+    });
+    series.update = vi.fn(async (fields) => Object.assign(series, fields));
+    series.destroy = vi.fn(async () => {
+      await destroyHolds.shift();
+      seriesGone = true;
+      for (const row of seriesGames()) rows.delete(row.id);
+    });
+    VersusDraft.findByPk.mockImplementation(async (id) =>
+      id === SERIES && !seriesGone ? series : null,
+    );
+    vi.spyOn(Draft, "create").mockImplementation(async (fields) =>
+      newRow({ ...fields }),
+    );
+  });
+
+  // Every game the series lists exists, numbered 0..length-1.
+  function expectConsistent() {
+    expect(seriesGames().map((g) => g.seriesIndex)).toEqual(
+      Array.from({ length: series.length }, (_, i) => i),
+    );
+  }
+
+  it("a growth that arrives while a shrink is saving cannot leave a game past the new length", async () => {
+    newRow({ seriesIndex: 1 });
+    newRow({ seriesIndex: 2 });
+    series.length = 3;
+    const releaseList = hold(listHolds);
+    const shrink = put({ length: 1 }); // has read games 0..2, holds there
+    await wait();
+    const growth = put({ length: 4 });
+    await wait();
+    releaseList();
+    const [shrunk, grown] = await Promise.all([shrink, growth]);
+    expect(shrunk.status).toBe(200);
+    expect(grown.status).toBe(200);
+    expectConsistent();
+    expect(series.length).toBe(4); // the growth ran on the shrunk series
+  });
+
+  it("a growth that arrives while a delete waits for a game's task finds no series", async () => {
+    let release;
+    const running = queue.enqueue(
+      db.id,
+      () => new Promise((r) => (release = r)),
+    );
+    const deleting = del();
+    await wait();
+    const growth = put({ length: 2 });
+    await wait();
+    // The growth waits for the delete: no game was added under it.
+    const added = seriesGames().find((g) => g.seriesIndex === 1);
+    let releaseAdded, addedTask;
+    if (added) {
+      // (Before the fix) a task now runs on the added game.
+      addedTask = queue.enqueue(added.id, async () => {
+        await new Promise((r) => (releaseAdded = r));
+        return rows.has(added.id);
+      });
+    }
+    release();
+    await running;
+    await wait();
+    if (added) {
+      releaseAdded();
+      expect(await addedTask).toBe(true); // not deleted under its running task
+    }
+    expect(added).toBeUndefined();
+    expect((await deleting).status).toBe(200);
+    expect((await growth).status).toBe(404);
+    expect(rows.size).toBe(0);
+  });
+
+  it("a game added while a delete is destroying the series cannot keep its state", async () => {
+    await join(team1);
+    const releaseDestroy = hold(destroyHolds);
+    const deleting = del();
+    await wait();
+    const growth = put({ length: 2 });
+    await wait();
+    const added = seriesGames().find((g) => g.seriesIndex === 1);
+    if (added) await join(team1, added.id); // (before the fix) state for it
+    releaseDestroy();
+    expect((await deleting).status).toBe(200);
+    expect((await growth).status).toBe(404);
+    expect(rows.size).toBe(0);
+    expect(vsm.getActiveDraftIds()).toEqual([]);
+  });
+
+  it("deleting one game of a series waits for a series update in progress", async () => {
+    const game2 = newRow({ seriesIndex: 1 });
+    newRow({ seriesIndex: 2 });
+    series.length = 3;
+    const releaseList = hold(listHolds);
+    const shrink = put({ length: 2 });
+    await wait();
+    const deleting = request(draftsApp())
+      .delete(`/api/drafts/${game2.id}`)
+      .then((r) => r);
+    await wait();
+    expect(rows.has(game2.id)).toBe(true); // waits for the series update
+    releaseList();
+    expect((await shrink).status).toBe(200);
+    expect((await deleting).status).toBe(200);
+    expect(rows.has(game2.id)).toBe(false);
+  });
+
+  // MEDIUM 4: a length change the server refuses must not answer 200.
+  it("a length change after Game 1 started (an empty timer lock) answers 400", async () => {
+    db.lockedPickCount = 1;
+    const res = await put({ name: "Renamed", length: 2 });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/length/i);
+    expect(seriesGames()).toHaveLength(1);
+    expect(series.update).not.toHaveBeenCalled();
+  });
+
+  it("a metadata update that resends the unchanged length still succeeds after the start", async () => {
+    db.lockedPickCount = 1;
+    const res = await put({ name: "Renamed", length: 1 });
+    expect(res.status).toBe(200);
+    expect(series.name).toBe("Renamed");
+  });
+});
+
+// LOW 5: navigation during the join task's draft lookup.
+describe("the join task re-checks the room after its lookup", () => {
+  it("a join whose draft lookup outlasts the socket's stay sends no sync and builds no state", async () => {
+    const lookup = Draft.findByPk.getMockImplementation();
+    let release;
+    Draft.findByPk.mockImplementationOnce(async (id) => {
+      await new Promise((r) => (release = r));
+      return lookup(id);
+    });
+    const joining = join(team1);
+    await flush();
+    const other = newRow({ seriesIndex: 1 });
+    await join(team1, other.id); // navigated to game 2 during the lookup
+    release();
+    await joining;
+    expect(syncsTo(team1).map((s) => s.draftId)).toEqual([other.id]);
+    expect(vsm.getState(db.id)).toBeNull();
+  });
+});

@@ -125,6 +125,11 @@ describe("GET /api/versus-drafts/:id (public)", () => {
 });
 
 describe("PUT /api/versus-drafts/:id transaction handling", () => {
+  // Every PUT first lists the series' games (to hold their queues).
+  beforeEach(() => {
+    vi.spyOn(Draft, "findAll").mockResolvedValue([]);
+  });
+
   it("does not roll back after commit when the post-commit reload throws", async () => {
     const tx = fakeTransaction();
     vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
@@ -281,7 +286,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
       const tx = fakeTransaction();
       vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
       vi.spyOn(VersusDraft, "findByPk").mockResolvedValueOnce(draft);
-      // A shrink first lists the games it would delete (to hold their queues).
+      // Every PUT first lists the series' games (to hold their queues).
       vi.spyOn(Draft, "findAll").mockResolvedValue([
         { id: "g1", seriesIndex: 0 },
         { id: "g2", seriesIndex: 1 },

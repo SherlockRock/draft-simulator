@@ -17,11 +17,25 @@ export class ValidationError extends Error {
 
 export class ApiError extends Error {
     public status: number;
+    /** The server's `error` text, when the response carried one. */
+    public serverMessage?: string;
 
-    constructor(status: number) {
+    constructor(status: number, serverMessage?: string) {
         super(`API error: ${status}`);
         this.name = "ApiError";
         this.status = status;
+        this.serverMessage = serverMessage;
+    }
+}
+
+/** The `error` string of a failed response's JSON body, if it has one. */
+async function readServerMessage(res: Response): Promise<string | undefined> {
+    try {
+        const body: unknown = await res.json();
+        const error = (body as { error?: unknown } | null)?.error;
+        return typeof error === "string" ? error : undefined;
+    } catch {
+        return undefined;
     }
 }
 
@@ -157,7 +171,7 @@ export async function apiPut<T>(
         body: JSON.stringify(body)
     });
     if (!res.ok) {
-        throw new ApiError(res.status);
+        throw new ApiError(res.status, await readServerMessage(res));
     }
     const data = await res.json();
     return validateResponse(data, schema);

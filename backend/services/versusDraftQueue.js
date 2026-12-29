@@ -15,6 +15,12 @@
 //   waits for the outer one to finish, which waits for the inner one.
 // - A change to several drafts at once holds all their queues through
 //   enqueueAll(), which enters them in a fixed order.
+// - A change to which games a series has (growing, shrinking or deleting the
+//   series, deleting one of its games) runs as a task on the series' key,
+//   enqueueSeries(), and holds the queues of the games it touches from inside
+//   that task. Lock order: the series key first, then game keys in sorted
+//   order. A game task never enqueues on a series key, and a series task never
+//   enqueues on another series' key, so no two tasks can wait on each other.
 // - Draft ids are canonical (utils/draftId): one draft, one spelling, one
 //   queue.
 // - Timers do not change state themselves: when they fire they enqueue a task,
@@ -22,6 +28,10 @@
 
 // draftId -> promise that settles when the draft's last queued task settles.
 const tails = new Map();
+
+// Key prefix of series membership tasks (enqueueSeries). Draft ids are UUIDs,
+// so no draft key starts with it.
+const SERIES_PREFIX = "series:";
 
 const ignore = () => {};
 
@@ -60,12 +70,34 @@ function enqueue(draftId, task) {
  * @template T
  */
 function enqueueAll(draftIds, task) {
+  if (draftIds.some((id) => String(id).startsWith(SERIES_PREFIX))) {
+    return Promise.reject(
+      new Error(
+        "enqueueAll takes game ids; take a series key with enqueueSeries",
+      ),
+    );
+  }
   const ids = [...new Set(draftIds)].sort();
   const enter = (i) =>
     i === ids.length
       ? Promise.resolve().then(task)
       : enqueue(ids[i], () => enter(i + 1));
   return enter(0);
+}
+
+/**
+ * Run `task` on the series' own key: series membership changes for one series
+ * run one at a time, in order. Inside, hold the games the change touches with
+ * enqueueAll() (series key first, then game keys). Must not be called from a
+ * game task (see the lock order above). The id is lowercased so spellings of
+ * one series id share the key.
+ * @param {string} seriesId
+ * @param {() => T | Promise<T>} task
+ * @returns {Promise<T>}
+ * @template T
+ */
+function enqueueSeries(seriesId, task) {
+  return enqueue(`${SERIES_PREFIX}${String(seriesId).toLowerCase()}`, task);
 }
 
 /** Whether a task for this draft is queued or running. */
@@ -78,4 +110,4 @@ function size() {
   return tails.size;
 }
 
-module.exports = { enqueue, enqueueAll, isBusy, size };
+module.exports = { enqueue, enqueueAll, enqueueSeries, isBusy, size };

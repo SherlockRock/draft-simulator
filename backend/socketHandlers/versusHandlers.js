@@ -647,6 +647,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         if (!socket.rooms.has(`draft:${draftId}`)) return;
         const draft = await Draft.findByPk(draftId);
         if (!draft) return;
+        // And again after the lookup: the socket may have moved on during it.
+        if (!socket.rooms.has(`draft:${draftId}`)) return;
         const state = initializeState(draftId, draft);
 
         // Send current state to joining client
