@@ -1,21 +1,12 @@
-import { Component, Show, createEffect } from "solid-js";
+import { Component, Show } from "solid-js";
 import { Title, Meta } from "@solidjs/meta";
-import { useParams } from "@solidjs/router";
 import { useNavigatorContext } from "../contexts/NavigatorContext";
 import NavigatorSetup from "../components/navigator/NavigatorSetup";
 import NavigatorDrafting from "../components/navigator/NavigatorDrafting";
 
+// NavigatorWorkflow joins the route's session itself (its auto-join effect).
 const NavigatorSessionView: Component = () => {
-    const params = useParams();
-    const { navigatorContext, joinSession } = useNavigatorContext();
-
-    createEffect(() => {
-        const sessionId = params.sessionId;
-
-        if (sessionId) {
-            joinSession(sessionId);
-        }
-    });
+    const { navigatorContext, joinError, retryJoin } = useNavigatorContext();
 
     return (
         <div class="flex flex-1 flex-col overflow-hidden">
@@ -36,8 +27,17 @@ const NavigatorSessionView: Component = () => {
                         }
                     >
                         {(error) => (
-                            <div class="flex flex-1 items-center justify-center text-red-400">
-                                Could not open this session: {error()}
+                            <div class="flex flex-1 flex-col items-center justify-center gap-3 text-red-400">
+                                <span>Could not open this session: {error()}</span>
+                                <Show when={joinError()?.retryable}>
+                                    <button
+                                        type="button"
+                                        class="rounded-md border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:bg-slate-700"
+                                        onClick={() => retryJoin()}
+                                    >
+                                        Retry
+                                    </button>
+                                </Show>
                             </div>
                         )}
                     </Show>
