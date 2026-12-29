@@ -160,7 +160,10 @@ const NavigatorDraftUpdateSchema = z.object({
     session: NavigatorSessionDataSchema.optional(),
     draft: NavigatorDraftDataSchema.nullable().optional(),
     events: z.array(NavigatorEventDataSchema).optional(),
-    snapshot: NavigatorSnapshotDataSchema.nullable().optional()
+    snapshot: NavigatorSnapshotDataSchema.nullable().optional(),
+    // Set only on the server's reply to this client's own rejected pick, ban
+    // or undo: `events` is the authoritative history of `draft`.
+    resync: z.literal(true).optional()
 });
 
 const NavigatorErrorSchema = z.object({
@@ -441,6 +444,23 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
 
         const prev = untrack(navigatorContext);
 
+        // Never go back to an earlier game: a late update for game N (a
+        // rejection resync, or a recompute that finished after the next game
+        // started) must not replace game N+1.
+        if (
+            data.draft &&
+            prev.draft &&
+            data.draft.session_id === prev.draft.session_id &&
+            data.draft.game_number < prev.draft.game_number
+        ) {
+            return;
+        }
+        // A resync describes the draft the rejected submission was for; it
+        // applies only while that is still the client's current draft.
+        if (data.resync && (!data.draft || !prev.draft || data.draft.id !== prev.draft.id)) {
+            return;
+        }
+
         // Design § 7: drop a stale partial for a state the client has already
         // left — the current-state derivation mirrors handleEngineHeartbeat's
         // exactly so the two gates agree. Checked before anything else touches
@@ -472,15 +492,30 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             snapshotCache.clear();
         }
         const prevEvents = prev.events;
-        const prevSynthetic = untrack(syntheticTreeSignal);
+        const currentSynthetic = untrack(syntheticTreeSignal);
         const prevSnapshot = prev.snapshot;
+        // A resync is authoritative: it replaces the local history even when
+        // it is shorter (the client missed undos) or diverges from it. When it
+        // is not a plain extension of the local history, the optimistic tree
+        // was built for events that no longer exist, so the tree is rebuilt
+        // from the snapshot as on join instead of extended.
+        const resyncReplaces =
+            data.resync === true &&
+            data.events !== undefined &&
+            !(
+                data.events.length >= prevEvents.length &&
+                prevEvents.every((e, i) => data.events?.[i]?.id === e.id)
+            );
+        const prevSynthetic = resyncReplaces ? null : currentSynthetic;
 
         // An undo removes exactly ONE event and keeps the rest by id
         // (navigatorUndo destroys a single row); a next-game update changes the
         // draft. Anything else shorter — including a vacuously-"prefix" empty
         // list on the same draft — is the stale broadcast this guard defends
         // against. This NARROWS that defence, it does not remove it: the server's
-        // version check covers only snapshot-carrying broadcasts.
+        // version check covers only snapshot-carrying broadcasts. A `resync`
+        // reply (this client's own rejected submission) is authoritative and
+        // always replaces the list.
         const draftChanged = Boolean(
             incomingDraft && prev.draft && incomingDraft.id !== prev.draft.id
         );
@@ -490,7 +525,8 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         const nextEvents =
             data.events === undefined
                 ? prevEvents
-                : data.events.length >= prevEvents.length ||
+                : data.resync === true ||
+                    data.events.length >= prevEvents.length ||
                     draftChanged ||
                     isUndoOfPrev(data.events)
                   ? data.events
@@ -683,7 +719,7 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         // Wrap final-snapshot state updates in `batch` so the synthetic-tree
         // swap and the authoritative snapshot install land in a single frame.
         batch(() => {
-            if (nextSynthetic !== prevSynthetic) {
+            if (nextSynthetic !== currentSynthetic) {
                 setSyntheticTreeSignal(nextSynthetic);
             }
             // A final snapshot for this state ends the heartbeat; an events change

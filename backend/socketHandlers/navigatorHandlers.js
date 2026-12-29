@@ -223,10 +223,61 @@ async function appendTurnEvents({ sessionId, draftId, eventType, firstSlot, cham
   });
 }
 
+// Removes the last turn's event (the highest slot) as one atomic step, under
+// the same draft row lock as appendTurnEvents, so an undo can never delete a
+// row between a pick's locked read and its insert. Slots, not timestamps,
+// decide which row is last: both rows of a pair pick can share a createdAt.
+// One undo removes one row, so undoing a pair takes two undos, as before.
+//
+// A completed draft is not reopened: the UI shows no undo once a draft is
+// complete (the between-games panel replaces the columns), and reopening
+// would race navigatorNextGame. A stale undo (completed, or nothing left) is
+// rejected with the current draft and events so the client can resync.
+//
+// Resolves to the same { draft, events } / { error, draft?, events? } shape
+// as appendTurnEvents.
+async function removeLastTurnEvent({ sessionId, draftId }) {
+  return sequelize.transaction(async (transaction) => {
+    const draft = await NavigatorDraft.findOne({
+      where: { id: draftId, session_id: sessionId },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    if (!draft) {
+      return { error: "Navigator draft not found" };
+    }
+
+    if (draft.status === "completed") {
+      const events = await listDraftEvents(draftId, transaction);
+      return { error: "This draft is already complete; undo is not available", draft, events };
+    }
+
+    const lastEvent = await NavigatorEvent.findOne({
+      where: { navigator_draft_id: draftId },
+      order: [
+        ["slot", "DESC"],
+        ["createdAt", "DESC"],
+        ["id", "DESC"],
+      ],
+      transaction,
+    });
+    if (!lastEvent) {
+      return { error: "No navigator events to undo", draft, events: [] };
+    }
+
+    await lastEvent.destroy({ transaction });
+    const events = await listDraftEvents(draftId, transaction);
+    return { draft, events };
+  });
+}
+
 // Runs after the transaction has settled: a rejected turn gets a
 // navigatorError, plus the current draft and events when it was stale, so
 // the client drops its optimistic view; an accepted one is broadcast and
-// recomputed exactly as before.
+// recomputed exactly as before. The resync carries `resync: true`, which
+// tells the client to take the events as-is even when the list is shorter
+// than its own (it missed an undo); it applies only to the client's own
+// current draft.
 async function finishTurn(io, socket, session, sessionId, outcome) {
   if (outcome.error) {
     emitNavigatorError(socket, outcome.error);
@@ -235,6 +286,7 @@ async function finishTurn(io, socket, session, sessionId, outcome) {
       socket.emit("navigatorDraftUpdate", {
         draft: outcome.draft,
         events: outcome.events,
+        resync: true,
         // An explicit null snapshot means "compute failed" to the client, so
         // the field is left out when there is none.
         ...(snapshot ? { snapshot } : {}),
@@ -570,32 +622,11 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         fetchEvents: false,
       });
       if (!ctx) return;
-      const { session, draft } = ctx;
+      const { session } = ctx;
       const { sessionId, draftId } = data;
 
-      const lastEvent = await NavigatorEvent.findOne({
-        where: { navigator_draft_id: draftId },
-        order: [
-          ["createdAt", "DESC"],
-          ["id", "DESC"],
-        ],
-      });
-
-      if (!lastEvent) {
-        emitNavigatorError(socket, "No navigator events to undo");
-        return;
-      }
-
-      await lastEvent.destroy();
-
-      const events = await listDraftEvents(draft.id);
-      await emitDraftUpdate(io, sessionId, {
-        draft,
-        events,
-      });
-
-      const version = bumpVersion(sessionId);
-      await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      const outcome = await removeLastTurnEvent({ sessionId, draftId });
+      await finishTurn(io, socket, session, sessionId, outcome);
     } catch (error) {
       console.error("Error in navigatorUndo:", error);
       emitNavigatorError(socket, "Failed to undo navigator event");

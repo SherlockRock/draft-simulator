@@ -189,3 +189,90 @@ describe("NavigatorWorkflow — failed compute (target note D10 item 2)", () => 
         expect(ctx.isComputing()).toBe(false); // zero events
     });
 });
+
+describe("NavigatorWorkflow — authoritative rejection resync (PR #41 review round 1)", () => {
+    const draft2: NavigatorDraftData = { ...draft, id: "draft-2", game_number: 2 };
+    const ids = (evs: NavigatorEventData[]) => evs.map((e) => e.id);
+
+    test("a resync after missed undos replaces a longer local history", () => {
+        const { ctx, socket } = mount();
+        socket.emit("navigatorJoinResponse", joined(events(["Aatrox", "Ahri", "Zed"])));
+        expect(ctx.navigatorContext().events).toHaveLength(3);
+
+        // Another tab undid twice; this tab missed both broadcasts, submitted
+        // slot 3 and was rejected with the server's one-event history.
+        const server = events(["Aatrox"]);
+        socket.emit("navigatorDraftUpdate", { draft, events: server, resync: true });
+
+        expect(ids(ctx.navigatorContext().events)).toEqual(ids(server));
+    });
+
+    test("a resync may replace the history with a different same-length one", () => {
+        const { ctx, socket } = mount();
+        socket.emit("navigatorJoinResponse", joined(events(["Aatrox", "Ahri"])));
+
+        const server = events(["Aatrox", "Ahri"]).map((e, i) =>
+            i === 1 ? { ...e, id: "server-e1", champion_id: "Lux" } : e
+        );
+        socket.emit("navigatorDraftUpdate", { draft, events: server, resync: true });
+
+        expect(ids(ctx.navigatorContext().events)).toEqual(["draft-1-e0", "server-e1"]);
+    });
+
+    test("a shorter history without the resync flag is still ignored (stale broadcast)", () => {
+        const { ctx, socket } = mount();
+        socket.emit("navigatorJoinResponse", joined(events(["Aatrox", "Ahri", "Zed"])));
+
+        socket.emit("navigatorDraftUpdate", { draft, events: events(["Aatrox"]) });
+
+        expect(ctx.navigatorContext().events).toHaveLength(3);
+    });
+
+    test("a delayed resync for an earlier game never switches the client back", () => {
+        const { ctx, socket } = mount();
+        socket.emit("navigatorJoinResponse", joined(events(["Aatrox", "Ahri"])));
+        socket.emit("navigatorDraftUpdate", {
+            session,
+            draft: draft2,
+            events: [],
+            snapshot: null
+        });
+        const game2 = events(["Lux"], "draft-2");
+        socket.emit("navigatorDraftUpdate", { draft: draft2, events: game2 });
+        expect(ctx.navigatorContext().draft?.id).toBe("draft-2");
+
+        // A rejection for game 1, sent before the next game started, arrives late.
+        const game1 = events(
+            Array.from({ length: 20 }, (_, i) => `Champ${i}`),
+            "draft-1"
+        );
+        socket.emit("navigatorDraftUpdate", {
+            draft: { ...draft, status: "completed" },
+            events: game1,
+            resync: true
+        });
+
+        expect(ctx.navigatorContext().draft?.id).toBe("draft-2");
+        expect(ids(ctx.navigatorContext().events)).toEqual(ids(game2));
+    });
+
+    test("a late broadcast for an earlier game never switches the client back", () => {
+        const { ctx, socket } = mount();
+        socket.emit("navigatorJoinResponse", joined(events(["Aatrox", "Ahri"])));
+        socket.emit("navigatorDraftUpdate", {
+            session,
+            draft: draft2,
+            events: [],
+            snapshot: null
+        });
+
+        socket.emit("navigatorDraftUpdate", {
+            draft: { ...draft, status: "completed" },
+            events: events(Array.from({ length: 20 }, (_, i) => `Champ${i}`)),
+            snapshot: null
+        });
+
+        expect(ctx.navigatorContext().draft?.id).toBe("draft-2");
+        expect(ctx.navigatorContext().events).toEqual([]);
+    });
+});

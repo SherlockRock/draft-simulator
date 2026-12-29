@@ -173,4 +173,140 @@ run("navigator pick/ban turn lock (real Postgres)", () => {
     expect(await slotsInDb()).toHaveLength(19);
     expect(errorsOf(tab.socket)[0]).toMatch(/already complete/);
   });
+
+  it("undo racing a pick waits for it, so no slot gap appears", async () => {
+    await seedEvents(6);
+    const picker = buildTab("tab-pick");
+    const undoer = buildTab("tab-undo");
+
+    // Park the pick just before its insert (it holds the draft lock by then),
+    // and release it once the undo is either blocked on that lock (the fix)
+    // or has already finished its delete (no lock).
+    const originalCreate = NavigatorEvent.create.bind(NavigatorEvent);
+    let markParked;
+    const parked = new Promise((resolve) => {
+      markParked = resolve;
+    });
+    let markUndoDone;
+    const undoDone = new Promise((resolve) => {
+      markUndoDone = resolve;
+    });
+    vi.spyOn(NavigatorEvent, "create").mockImplementation(async (...args) => {
+      markParked();
+      await Promise.race([undoDone, waitForLockWait(sequelize)]);
+      return originalCreate(...args);
+    });
+
+    const pick = picker.handlers.get("navigatorPick")({
+      sessionId,
+      draftId,
+      championIds: ["Kalista"],
+      firstSlot: 6,
+    });
+    await parked;
+    const undo = undoer.handlers
+      .get("navigatorUndo")({ sessionId, draftId })
+      .then(markUndoDone);
+    await Promise.all([pick, undo]);
+
+    // Pick commits slot 6, then the undo removes it again: 0..5, contiguous.
+    const rows = await slotsInDb();
+    expect(rows.map(([slot]) => slot)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(errorsOf(picker.socket)).toEqual([]);
+    expect(errorsOf(undoer.socket)).toEqual([]);
+  });
+
+  it("undo racing the final pick is rejected once the draft completes, and a retry writes nothing", async () => {
+    await seedEvents(19);
+    const picker = buildTab("tab-pick-final");
+    const undoer = buildTab("tab-undo-final");
+
+    const originalCreate = NavigatorEvent.create.bind(NavigatorEvent);
+    let markParked;
+    const parked = new Promise((resolve) => {
+      markParked = resolve;
+    });
+    let markUndoDone;
+    const undoDone = new Promise((resolve) => {
+      markUndoDone = resolve;
+    });
+    let calls = 0;
+    vi.spyOn(NavigatorEvent, "create").mockImplementation(async (...args) => {
+      calls += 1;
+      if (calls === 1) {
+        markParked();
+        await Promise.race([undoDone, waitForLockWait(sequelize)]);
+      }
+      return originalCreate(...args);
+    });
+
+    const pick = picker.handlers.get("navigatorPick")({
+      sessionId,
+      draftId,
+      championIds: ["Kalista"],
+      firstSlot: 19,
+    });
+    await parked;
+    const undo = undoer.handlers
+      .get("navigatorUndo")({ sessionId, draftId })
+      .then(markUndoDone);
+    await Promise.all([pick, undo]);
+
+    // The final pick completes the draft first; an undo on a completed draft
+    // is rejected, so the draft stays complete with all 20 slots.
+    let rows = await slotsInDb();
+    expect(rows.map(([slot]) => slot)).toEqual(Array.from({ length: 20 }, (_, i) => i));
+    expect((await NavigatorDraft.findByPk(draftId)).status).toBe("completed");
+    expect(errorsOf(undoer.socket)[0]).toMatch(/already complete/);
+
+    // A retry of the final pick is rejected and writes nothing.
+    await picker.handlers.get("navigatorPick")({
+      sessionId,
+      draftId,
+      championIds: ["Kalista"],
+      firstSlot: 19,
+    });
+    rows = await slotsInDb();
+    expect(rows).toHaveLength(20);
+    expect(new Set(rows.map(([slot]) => slot)).size).toBe(20);
+  });
+
+  it("rejects undo after the draft is completed and keeps every event", async () => {
+    await seedEvents(20, "completed");
+    const tab = buildTab("tab-undo-done");
+
+    await tab.handlers.get("navigatorUndo")({ sessionId, draftId });
+
+    expect(await slotsInDb()).toHaveLength(20);
+    expect((await NavigatorDraft.findByPk(draftId)).status).toBe("completed");
+    expect(errorsOf(tab.socket)[0]).toMatch(/already complete/);
+  });
+
+  it("undo removes the highest slot when a pair's rows share a timestamp", async () => {
+    await seedEvents(7);
+    // A pair pick (slots 7 and 8) whose rows share createdAt; slot 7 gets the
+    // larger UUID, so a timestamp-then-id order would remove slot 7.
+    const sameInstant = new Date(Date.UTC(2026, 11, 1, 0, 1, 0));
+    for (const [slot, id] of [
+      [7, "ffffffff-ffff-4fff-bfff-ffffffffffff"],
+      [8, "00000000-0000-4000-8000-000000000000"],
+    ]) {
+      await NavigatorEvent.create({
+        id,
+        navigator_draft_id: draftId,
+        event_type: TURN_SEQUENCE[slot].type,
+        slot,
+        side: TURN_SEQUENCE[slot].side,
+        champion_id: `Champ${slot}`,
+        user_injected: false,
+        createdAt: sameInstant,
+      });
+    }
+    const tab = buildTab("tab-undo-pair");
+
+    await tab.handlers.get("navigatorUndo")({ sessionId, draftId });
+
+    const rows = await slotsInDb();
+    expect(rows.map(([slot]) => slot)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
 });

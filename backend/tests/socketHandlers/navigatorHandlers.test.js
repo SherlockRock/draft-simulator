@@ -402,10 +402,44 @@ function installFakeNavigatorDb({ events = [], status = "active" } = {}) {
     if (options.lock && options.transaction) await acquire(options.transaction);
     return draftRow(options.transaction);
   });
+  // What a reader sees: committed rows, plus its own transaction's inserts,
+  // minus its own transaction's deletes.
+  function visibleEvents(tx) {
+    const own = tx?.pendingEvents || [];
+    const deleted = tx?.pendingDeletes || [];
+    return [...store.events, ...own].filter((event) => !deleted.includes(event.id));
+  }
+  function withDestroy(event) {
+    return {
+      ...event,
+      destroy: vi.fn(async (options = {}) => {
+        await tick();
+        if (options.transaction) options.transaction.pendingDeletes.push(event.id);
+        else store.events = store.events.filter((row) => row.id !== event.id);
+      }),
+    };
+  }
+  // Honors `order` ([[column, "ASC"|"DESC"], ...]) the way Postgres would.
+  function compareBy(order) {
+    return (a, b) => {
+      for (const [column, direction] of order || []) {
+        const x = a[column] instanceof Date ? a[column].getTime() : a[column];
+        const y = b[column] instanceof Date ? b[column].getTime() : b[column];
+        if (x === y) continue;
+        const cmp = x < y ? -1 : 1;
+        return direction === "DESC" ? -cmp : cmp;
+      }
+      return 0;
+    };
+  }
   vi.spyOn(NavigatorEvent, "findAll").mockImplementation(async (options = {}) => {
     await tick();
-    const own = options.transaction?.pendingEvents || [];
-    return [...store.events, ...own].sort((a, b) => a.slot - b.slot);
+    return visibleEvents(options.transaction).sort((a, b) => a.slot - b.slot);
+  });
+  vi.spyOn(NavigatorEvent, "findOne").mockImplementation(async (options = {}) => {
+    await tick();
+    const rows = visibleEvents(options.transaction).sort(compareBy(options.order));
+    return rows.length > 0 ? withDestroy(rows[0]) : null;
   });
   const createSpy = vi.spyOn(NavigatorEvent, "create").mockImplementation(async (row, options = {}) => {
     await tick();
@@ -416,10 +450,11 @@ function installFakeNavigatorDb({ events = [], status = "active" } = {}) {
   });
   vi.spyOn(NavigatorSnapshot, "findOne").mockResolvedValue(null);
   vi.spyOn(sequelize, "transaction").mockImplementation(async (cb) => {
-    const tx = { LOCK: { UPDATE: "UPDATE" }, pendingEvents: [], draftChanges: null };
+    const tx = { LOCK: { UPDATE: "UPDATE" }, pendingEvents: [], pendingDeletes: [], draftChanges: null };
     try {
       const result = await cb(tx);
       store.events.push(...tx.pendingEvents);
+      store.events = store.events.filter((event) => !tx.pendingDeletes.includes(event.id));
       if (tx.draftChanges) Object.assign(store.draft, tx.draftChanges);
       return result;
     } finally {
@@ -591,6 +626,105 @@ describe("navigatorPick / navigatorBan atomic next-turn check (item 9)", () => {
     const broadcast = io.emit.mock.calls.find(([name]) => name === "navigatorDraftUpdate");
     expect(broadcast[1].draft.status).toBe("completed");
     expect(broadcast[1].events).toHaveLength(20);
+  });
+});
+
+describe("navigatorUndo under the draft lock (PR #41 review round 1)", () => {
+  function getNavigatorErrors(socket) {
+    return socket.emit.mock.calls
+      .filter(([event]) => event === "navigatorError")
+      .map(([, payload]) => payload.error);
+  }
+  function getResyncs(socket) {
+    return socket.emit.mock.calls
+      .filter(([event]) => event === "navigatorDraftUpdate")
+      .map(([, payload]) => payload);
+  }
+
+  it("removes the highest slot when a pair's two rows share a timestamp", async () => {
+    // A pair pick writes slots 7 and 8 in one transaction, so both rows can
+    // carry the same createdAt. The ids are chosen so that a timestamp-then-id
+    // order would pick slot 7.
+    const sameInstant = new Date("2026-12-01T00:00:10.000Z");
+    const history = historyThrough(9).map((event, slot) => ({
+      ...event,
+      createdAt: slot >= 7 ? sameInstant : new Date(Date.UTC(2026, 11, 1, 0, 0, slot)),
+    }));
+    history[7].id = "ev-zz-slot7";
+    history[8].id = "ev-aa-slot8";
+    const { store } = installFakeNavigatorDb({ events: history });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    await handlers.get("navigatorUndo")({ sessionId: "sess-1", draftId: "draft-1" });
+
+    expect(getNavigatorErrors(socket)).toEqual([]);
+    expect(store.events.map((event) => event.slot).sort((a, b) => a - b)).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7,
+    ]);
+  });
+
+  it("undo takes the draft lock and deletes inside the transaction", async () => {
+    installFakeNavigatorDb({ events: historyThrough(3) });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    await handlers.get("navigatorUndo")({ sessionId: "sess-1", draftId: "draft-1" });
+
+    const lockedRead = NavigatorDraft.findOne.mock.calls.find(([options]) => options?.lock);
+    expect(lockedRead).toBeDefined();
+    expect(lockedRead[0].where).toEqual({ id: "draft-1", session_id: "sess-1" });
+    const lastRead = NavigatorEvent.findOne.mock.calls.at(-1)[0];
+    expect(lastRead.transaction).toBeDefined();
+    expect(lastRead.order[0]).toEqual(["slot", "DESC"]);
+  });
+
+  it("rejects undo on a completed draft, keeps every event and resyncs the client", async () => {
+    const { store } = installFakeNavigatorDb({ events: historyThrough(20), status: "completed" });
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorUndo")({ sessionId: "sess-1", draftId: "draft-1" });
+
+    expect(store.events).toHaveLength(20);
+    expect(store.draft.status).toBe("completed");
+    expect(getNavigatorErrors(socket)[0]).toMatch(/already complete/);
+    const resyncs = getResyncs(socket);
+    expect(resyncs).toHaveLength(1);
+    expect(resyncs[0].resync).toBe(true);
+    expect(resyncs[0].events).toHaveLength(20);
+    expect(io.to).not.toHaveBeenCalled();
+    expect(navigatorEngine.computeForDraft).not.toHaveBeenCalled();
+  });
+
+  it("an undo with nothing left to undo resyncs the client", async () => {
+    installFakeNavigatorDb({ events: [] });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    await handlers.get("navigatorUndo")({ sessionId: "sess-1", draftId: "draft-1" });
+
+    expect(getNavigatorErrors(socket)[0]).toMatch(/No navigator events to undo/);
+    const resyncs = getResyncs(socket);
+    expect(resyncs).toHaveLength(1);
+    expect(resyncs[0]).toMatchObject({ resync: true, events: [] });
+  });
+
+  it("a stale pick's rejection resync is flagged authoritative", async () => {
+    installFakeNavigatorDb({ events: historyThrough(7) });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    await handlers.get("navigatorPick")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      championIds: ["Kalista"],
+      firstSlot: 6,
+    });
+
+    const resyncs = getResyncs(socket);
+    expect(resyncs).toHaveLength(1);
+    expect(resyncs[0].resync).toBe(true);
   });
 });
 
