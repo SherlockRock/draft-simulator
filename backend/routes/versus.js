@@ -116,7 +116,9 @@ router.get("/:id", optionalAuth, async (req, res) => {
         {
           model: User,
           as: "owner",
-          attributes: ["id", "name", "email"],
+          // No email: this route is public (optionalAuth), so anyone with
+          // the link would see it, and the client never reads it.
+          attributes: ["id", "name"],
         },
       ],
       order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
@@ -150,9 +152,10 @@ router.get("/:id/drafts", optionalAuth, async (req, res) => {
 
 // PUT /api/versus-drafts/:id - Update versus draft
 router.put("/:id", authenticate, async (req, res) => {
-  const transaction = await sequelize.transaction();
+  let transaction;
 
   try {
+    transaction = await sequelize.transaction();
     const versusDraft = await VersusDraft.findByPk(req.params.id, {
       transaction,
     });
@@ -292,9 +295,22 @@ router.put("/:id", authenticate, async (req, res) => {
 
     res.json(updatedVersusDraft);
   } catch (error) {
-    await transaction.rollback();
+    // Only an open transaction can roll back: after commit (or an early
+    // return's rollback) a second rollback throws and escapes the handler.
+    // A failing rollback is logged, not rethrown: a rejection here is
+    // unhandled and exits the process.
+    if (transaction && !transaction.finished) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Error rolling back versus draft update:", rollbackError);
+      }
+    }
     console.error("Error updating versus draft:", error);
-    res.status(500).json({ error: "Failed to update versus draft" });
+    // A throw after the response went out must not answer twice.
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to update versus draft" });
+    }
   }
 });
 
