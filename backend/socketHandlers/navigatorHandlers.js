@@ -153,6 +153,15 @@ function takenChampionIds(events) {
   return new Set((events || []).map((event) => event.champion_id));
 }
 
+// A stale rejection carries everything its resync needs, read inside the
+// locked transaction. Nothing is awaited between the commit and the resync
+// emit, so a later turn (which waits on this lock) cannot commit and
+// broadcast first and then be rolled back by this older `resync: true`.
+async function staleRejection(error, draft, events, transaction) {
+  const snapshot = await findLatestSnapshot(draft.id, transaction);
+  return { error, draft, events, snapshot };
+}
+
 // Records one turn (a ban, a solo pick or a pair pick) as a single atomic
 // step. The draft row is locked FOR UPDATE, so every pick/ban for a draft
 // queues behind the one in flight, across tabs and processes. Under the lock
@@ -178,15 +187,16 @@ async function appendTurnEvents({ sessionId, draftId, eventType, firstSlot, cham
 
     const priorEvents = await listDraftEvents(draftId, transaction);
     if (draft.status === "completed" || priorEvents.length >= TOTAL_TURNS) {
-      return { error: "This draft is already complete", draft, events: priorEvents };
+      return staleRejection("This draft is already complete", draft, priorEvents, transaction);
     }
     const expectedSlot = priorEvents.length;
     if (firstSlot !== expectedSlot) {
-      return {
-        error: `Slot ${firstSlot} is not the next turn (next is slot ${expectedSlot}); refreshed to the current draft`,
+      return staleRejection(
+        `Slot ${firstSlot} is not the next turn (next is slot ${expectedSlot}); refreshed to the current draft`,
         draft,
-        events: priorEvents,
-      };
+        priorEvents,
+        transaction,
+      );
     }
 
     // Reject a champion already reflected in the engine's wire root state
@@ -249,7 +259,12 @@ async function removeLastTurnEvent({ sessionId, draftId }) {
 
     if (draft.status === "completed") {
       const events = await listDraftEvents(draftId, transaction);
-      return { error: "This draft is already complete; undo is not available", draft, events };
+      return staleRejection(
+        "This draft is already complete; undo is not available",
+        draft,
+        events,
+        transaction,
+      );
     }
 
     const lastEvent = await NavigatorEvent.findOne({
@@ -262,7 +277,7 @@ async function removeLastTurnEvent({ sessionId, draftId }) {
       transaction,
     });
     if (!lastEvent) {
-      return { error: "No navigator events to undo", draft, events: [] };
+      return staleRejection("No navigator events to undo", draft, [], transaction);
     }
 
     await lastEvent.destroy({ transaction });
@@ -282,7 +297,8 @@ async function finishTurn(io, socket, session, sessionId, outcome) {
   if (outcome.error) {
     emitNavigatorError(socket, outcome.error);
     if (outcome.draft && outcome.events) {
-      const snapshot = toClientSnapshot(await findLatestSnapshot(outcome.draft.id));
+      // Read inside the lock (staleRejection); no await before this emit.
+      const snapshot = toClientSnapshot(outcome.snapshot ?? null);
       socket.emit("navigatorDraftUpdate", {
         draft: outcome.draft,
         events: outcome.events,
@@ -303,10 +319,11 @@ async function finishTurn(io, socket, session, sessionId, outcome) {
   await recomputeAndBroadcast(io, socket, session, draft, events, version);
 }
 
-async function findLatestSnapshot(draftId) {
+async function findLatestSnapshot(draftId, transaction) {
   return NavigatorSnapshot.findOne({
     where: { navigator_draft_id: draftId },
     order: [["createdAt", "DESC"]],
+    ...(transaction ? { transaction } : {}),
   });
 }
 

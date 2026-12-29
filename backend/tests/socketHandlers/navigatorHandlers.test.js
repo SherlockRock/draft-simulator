@@ -728,6 +728,62 @@ describe("navigatorUndo under the draft lock (PR #41 review round 1)", () => {
   });
 });
 
+describe("rejection resync ordering (item 9, Codex re-check of #41)", () => {
+  // The stale submission's resync must describe the history as of its locked
+  // read, and must reach the client before any later turn's broadcast. If
+  // the resync's snapshot lookup runs after the lock is released, another
+  // turn can commit and broadcast in that gap, and the late `resync: true`
+  // update then rolls the client back to the older, shorter history.
+  it("a delayed resync never lands after a newer turn's broadcast", async () => {
+    installFakeNavigatorDb({ events: historyThrough(7) });
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+    // What socket A receives, in order: its own emits and room broadcasts.
+    const seenByA = [];
+    const roomEmit = vi.fn((event, payload) => {
+      if (event === "navigatorDraftUpdate") seenByA.push(payload.events.length);
+    });
+    const io = { to: vi.fn().mockReturnValue({ emit: roomEmit }), emit: vi.fn() };
+    const a = buildFakeSocket({ id: "socket-a" });
+    a.socket.emit.mockImplementation((event, payload) => {
+      if (event === "navigatorDraftUpdate") seenByA.push(payload.events.length);
+    });
+    const b = buildFakeSocket({ id: "socket-b" });
+    setupNavigatorHandlers(io, a.socket, wrapSocketHandler);
+    setupNavigatorHandlers(io, b.socket, wrapSocketHandler);
+
+    // Hold the first snapshot lookup (the rejection's) until released.
+    let releaseSnapshot;
+    const held = new Promise((resolve) => {
+      releaseSnapshot = () => resolve(null);
+    });
+    let lookups = 0;
+    NavigatorSnapshot.findOne.mockImplementation(() => (++lookups === 1 ? held : Promise.resolve(null)));
+
+    // A: a stale replay of slot 6. B: the valid pair at slots 7-8.
+    const stale = a.handlers.get("navigatorPick")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      championIds: ["Kalista"],
+      firstSlot: 6,
+    });
+    while (lookups === 0) await tick();
+    const pair = b.handlers.get("navigatorPick")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      championIds: ["Xayah", "Rakan"],
+      firstSlot: 7,
+    });
+    for (let i = 0; i < 20; i++) await tick();
+    releaseSnapshot();
+    await Promise.all([stale, pair]);
+
+    expect(seenByA).toContain(9);
+    // The last history A was given must be the newest one.
+    expect(seenByA[seenByA.length - 1]).toBe(9);
+  });
+});
+
 describe("loadAuthorizedContext", () => {
   let socket;
   let emittedErrors;
