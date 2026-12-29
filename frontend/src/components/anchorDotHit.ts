@@ -47,8 +47,12 @@ export const nearestAnchorDotAt = (x: number, y: number, fallback: Element): Ele
     let best = fallback;
     let bestDistance = Infinity;
     // Topmost first, so a strict `<` keeps the topmost dot on an exact tie.
+    // Only the dots stacked directly on top of each other compete: the first
+    // non-anchor element (a card's content, a note's body) hides every dot
+    // below it, so a dot behind another card can't take the click.
+    // (Click-through layers are pointer-events-none and never listed here.)
     for (const el of document.elementsFromPoint(x, y)) {
-        if (!isAnchorDot(el)) continue;
+        if (!isAnchorDot(el)) break;
         const d = centreDistance(el, x, y);
         if (d < bestDistance) {
             best = el;
@@ -65,7 +69,30 @@ export const nearestAnchorDotAt = (x: number, y: number, fallback: Element): Ele
  */
 export const selectNearestAnchorDot = (e: MouseEvent & { currentTarget: Element }) => {
     e.stopPropagation();
-    nearestAnchorDotAt(e.clientX, e.clientY, e.currentTarget).dispatchEvent(
-        new Event(ANCHOR_SELECT_EVENT)
+    const { x, y } = pressPoint(e);
+    nearestAnchorDotAt(x, y, e.currentTarget).dispatchEvent(new Event(ANCHOR_SELECT_EVENT));
+};
+
+/**
+ * Chrome truncates mousedown coordinates to whole CSS px but keeps the
+ * fraction on the pointerdown of the same press. At low zoom a fraction of a
+ * px decides which of two overlapping centres is nearer, so use the
+ * pointerdown position when it belongs to this press.
+ */
+let lastPointerDown: { x: number; y: number } | null = null;
+if (typeof document !== "undefined") {
+    document.addEventListener(
+        "pointerdown",
+        (e) => {
+            lastPointerDown = { x: e.clientX, y: e.clientY };
+        },
+        { capture: true, passive: true }
     );
+}
+
+const pressPoint = (e: MouseEvent) => {
+    const p = lastPointerDown;
+    lastPointerDown = null;
+    if (p && Math.abs(p.x - e.clientX) < 1 && Math.abs(p.y - e.clientY) < 1) return p;
+    return { x: e.clientX, y: e.clientY };
 };
