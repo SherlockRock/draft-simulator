@@ -209,7 +209,11 @@ fn compute_returns_partial_on_budget_exhaustion() {
     let mut req = default_request(state);
     req.our_pool = pool_with(&champs);
     req.opp_pool = pool_with(&champs);
-    req.latency_budget_ms = 1;
+    // budget=0 makes the budget path deterministic: the deadline is the start
+    // instant, so it has passed at the first check whatever the machine's
+    // speed. A 1 ms budget did not: on a fast or lightly loaded machine this
+    // small search finished all 8 depths inside it and never hit the budget.
+    req.latency_budget_ms = 0;
     req.search_params.max_depth = 8;
     req.search_params.branch_width = 5;
     req.meta_overrides = Some(MetaData {
@@ -243,7 +247,9 @@ fn compute_returns_partial_on_budget_exhaustion() {
     let cancel = CancelHandle::new();
     let resp = engine.compute(req, &cancel).unwrap();
 
+    assert!(resp.budget_hit, "budget path not taken: depth_reached={}", resp.depth_reached);
     assert!(resp.depth_reached >= 1);
+    assert!(resp.depth_reached < 8, "budget cut the search, so max_depth was not completed: depth_reached={}", resp.depth_reached);
     // `cancelled` is reserved for external supersession cancels; budget-exhaust
     // returns a usable partial result and must NOT set cancelled. Backend uses
     // this flag to decide whether to persist the snapshot — timeout-partial
