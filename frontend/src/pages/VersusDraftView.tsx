@@ -245,7 +245,16 @@ const VersusDraftView: Component = () => {
             return;
         }
 
-        socket.on("heartbeat", (rawData: unknown) => {
+        // Keep each handler so cleanup removes only this view's listeners:
+        // VersusWorkflow listens on the same socket for some of these events
+        // (versusWinnerUpdate), and off(event) without a handler drops theirs too.
+        const registered: [string, (rawData: unknown) => void][] = [];
+        const listen = (event: string, handler: (rawData: unknown) => void) => {
+            socket.on(event, handler);
+            registered.push([event, handler]);
+        };
+
+        listen("heartbeat", (rawData: unknown) => {
             const data = validateSocketEvent("heartbeat", rawData, HeartbeatSchema);
             if (!data) return;
             if (
@@ -262,7 +271,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for state sync
-        socket.on("draftStateSync", (rawData: unknown) => {
+        listen("draftStateSync", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "draftStateSync",
                 rawData,
@@ -317,7 +326,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for ready updates
-        socket.on("readyUpdate", (rawData: unknown) => {
+        listen("readyUpdate", (rawData: unknown) => {
             const data = validateSocketEvent("readyUpdate", rawData, ReadyUpdateSchema);
             if (!data) return;
             setVersusState((prev) => ({
@@ -327,7 +336,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for draft started
-        socket.on("draftStarted", (rawData: unknown) => {
+        listen("draftStarted", (rawData: unknown) => {
             const data = validateSocketEvent("draftStarted", rawData, DraftStartedSchema);
             if (!data) return;
             setVersusState((prev) => ({
@@ -340,7 +349,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for draft updates
-        socket.on("draftUpdate", (rawData: unknown) => {
+        listen("draftUpdate", (rawData: unknown) => {
             const data = validateSocketEvent("draftUpdate", rawData, DraftUpdateSchema);
             if (!data) return;
             queryClient.setQueryData(
@@ -386,7 +395,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for pause requests
-        socket.on("pauseRequested", (rawData: unknown) => {
+        listen("pauseRequested", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "pauseRequested",
                 rawData,
@@ -402,7 +411,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for resume requests
-        socket.on("resumeRequested", (rawData: unknown) => {
+        listen("resumeRequested", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "resumeRequested",
                 rawData,
@@ -418,7 +427,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for resume countdown (no payload)
-        socket.on("resumeCountdownStarted", () => {
+        listen("resumeCountdownStarted", () => {
             setShowPauseRequest(false);
             setIsCountingDown(true);
             setCountdownValue(3);
@@ -440,13 +449,13 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for resume rejection (no payload)
-        socket.on("resumeRejected", () => {
+        listen("resumeRejected", () => {
             toast.error("Resume request was rejected");
             setShowPauseRequest(false);
         });
 
         // Listen for pick change requests
-        socket.on("pickChangeRequested", (rawData: unknown) => {
+        listen("pickChangeRequested", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "pickChangeRequested",
                 rawData,
@@ -467,13 +476,13 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for pick change rejections (no payload)
-        socket.on("pickChangeRejected", () => {
+        listen("pickChangeRejected", () => {
             toast.error("Pick change request was rejected");
             setPendingPickChangeRequest(null);
         });
 
         // Listen for role availability
-        socket.on("roleAvailable", (rawData: unknown) => {
+        listen("roleAvailable", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "roleAvailable",
                 rawData,
@@ -491,7 +500,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for game settings updates (firstPick, blueSideTeam)
-        socket.on("gameSettingsUpdate", (rawData: unknown) => {
+        listen("gameSettingsUpdate", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "gameSettingsUpdate",
                 rawData,
@@ -519,7 +528,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for winner updates
-        socket.on("versusWinnerUpdate", (rawData: unknown) => {
+        listen("versusWinnerUpdate", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "versusWinnerUpdate",
                 rawData,
@@ -545,20 +554,9 @@ const VersusDraftView: Component = () => {
             if (draftSocketWithListeners === socket) {
                 draftSocketWithListeners = undefined;
             }
-            socket.off("heartbeat");
-            socket.off("draftStateSync");
-            socket.off("readyUpdate");
-            socket.off("draftStarted");
-            socket.off("draftUpdate");
-            socket.off("pauseRequested");
-            socket.off("resumeRequested");
-            socket.off("resumeCountdownStarted");
-            socket.off("resumeRejected");
-            socket.off("pickChangeRequested");
-            socket.off("pickChangeRejected");
-            socket.off("roleAvailable");
-            socket.off("versusWinnerUpdate");
-            socket.off("gameSettingsUpdate");
+            for (const [event, handler] of registered) {
+                socket.off(event, handler);
+            }
         });
     });
 
