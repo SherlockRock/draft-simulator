@@ -928,17 +928,30 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
         if (!data) return;
 
         if (data.event === "navigatorJoin") {
-            // A join's refusal. A late one, for a join the route has left, is
-            // dropped. Only a transient failure is worth retrying; remembering
-            // either kind stops the auto-join effect from re-sending the join
-            // on every refusal (small-fixes 14).
-            if (answersPendingJoin(data)) {
+            // A join's refusal. Only a complete one (the pending join's joinId
+            // and a code) fails the join; a complete one for a join the route
+            // has left is dropped. A partial one cannot be tied to this join
+            // or classified, so it is shown like any uncorrelated error and the
+            // join stays pending. Only a transient failure is worth retrying;
+            // remembering either kind stops the auto-join effect from
+            // re-sending the join on every refusal (small-fixes 14).
+            const pending = untrack(pendingJoin);
+            const complete =
+                data.joinId !== undefined &&
+                data.code !== undefined &&
+                pending !== null &&
+                data.joinId === pending.joinId;
+            if (complete) {
                 failPendingJoin(
                     data.error,
                     data.code === NAVIGATOR_JOIN_ERROR_CODES.transient
                 );
+                return;
             }
-            return;
+            if (data.joinId !== undefined && data.code !== undefined) {
+                // A complete refusal for a join the route has left: dropped.
+                return;
+            }
         }
 
         // Not a join's answer (or from a server that does not say): shown, but

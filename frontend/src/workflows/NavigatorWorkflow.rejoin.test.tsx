@@ -487,6 +487,57 @@ describe("NavigatorWorkflow join bookkeeping, round 2", () => {
     });
 });
 
+describe("NavigatorWorkflow join bookkeeping, round 3 (incomplete join errors)", () => {
+    // Codex re-check of #38: a tagged join error missing its joinId or code
+    // must not be taken as the pending join's refusal.
+    test.each([
+        ["joinId", (e: Record<string, unknown>) => ({ ...e, joinId: undefined })],
+        ["code", (e: Record<string, unknown>) => ({ ...e, code: undefined })]
+    ])("a join error without %s does not fail the pending join", async (_field, strip) => {
+        const ctx = mount();
+        const sock = sockets[0];
+        sock.connect();
+        await ticks();
+        sock.fire(
+            "navigatorError",
+            strip(joinErrorFor(sock, 0, "Not authorized", "not_authorized"))
+        );
+        await ticks();
+        expect(ctx.joinError()).toBeNull();
+
+        // The owner's real answer still lands.
+        sock.fire("navigatorJoinResponse", joinedFor(sock, 0));
+        await ticks();
+        expect(ctx.navigatorContext().session?.id).toBe("s1");
+    });
+
+    test("during A -> B -> A, a late error from the first A without joinId keeps the second A's join", async () => {
+        const ctx = mount();
+        const sock = sockets[0];
+        sock.connect();
+        await ticks();
+        setSessionId("s2");
+        await ticks();
+        setSessionId("s1");
+        await ticks();
+        const joins = sock.joins();
+        const lastIndex = joins.length - 1;
+        expect((joins[lastIndex].data as JoinSent).sessionId).toBe("s1");
+
+        // The first A's refusal, from a server that left out the joinId.
+        sock.fire("navigatorError", {
+            ...joinErrorFor(sock, 0, "Not authorized", "not_authorized"),
+            joinId: undefined
+        });
+        await ticks();
+        expect(ctx.joinError()).toBeNull();
+
+        sock.fire("navigatorJoinResponse", joinedFor(sock, lastIndex));
+        await ticks();
+        expect(ctx.navigatorContext().session?.id).toBe("s1");
+    });
+});
+
 describe("NavigatorSessionView over the real workflow", () => {
     test("the view adds no join of its own, and a transient failure offers Retry", async () => {
         render(() => (
