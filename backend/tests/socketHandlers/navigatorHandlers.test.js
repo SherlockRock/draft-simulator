@@ -516,3 +516,64 @@ describe("navigatorStartDraft", () => {
     expect(session.save).toHaveBeenCalled();
   });
 });
+
+// PR #38 round 2 (Codex review, findings 3 and 4): a join's answer names the
+// join it answers, and a refusal says whether retrying can help.
+describe("navigatorJoin correlation and error codes", () => {
+  const sent = (socket, event) =>
+    socket.emit.mock.calls.filter(([e]) => e === event).map(([, payload]) => payload);
+  const join = async (socket, handlers, data) => {
+    await handlers.get("navigatorJoin")(data);
+  };
+
+  it("echoes sessionId and joinId on a successful join", async () => {
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue({ id: "s-1", user_id: "user-1" });
+    vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(null);
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+
+    await join(socket, handlers, { sessionId: "s-1", joinId: "j-7" });
+
+    const [response] = sent(socket, "navigatorJoinResponse");
+    expect(response).toMatchObject({ success: true, sessionId: "s-1", joinId: "j-7" });
+  });
+
+  it.each([
+    ["not found", () => vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(null), "Navigator session not found", "not_found"],
+    [
+      "owned by someone else",
+      () => vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue({ id: "s-1", user_id: "other" }),
+      "Not authorized",
+      "not_authorized",
+    ],
+    [
+      "a database failure",
+      () => vi.spyOn(NavigatorSession, "findByPk").mockRejectedValue(new Error("db down")),
+      "Failed to join navigator session",
+      "transient",
+    ],
+  ])("a join refused for %s names the join and carries its code", async (_label, arrange, error, code) => {
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+    arrange();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await join(socket, handlers, { sessionId: "s-1", joinId: "j-7" });
+
+    expect(sent(socket, "navigatorError")).toEqual([
+      { error, code, event: "navigatorJoin", sessionId: "s-1", joinId: "j-7" },
+    ]);
+    expect(socket.join).not.toHaveBeenCalled();
+  });
+
+  it("errors from other handlers keep their plain shape", async () => {
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(null);
+
+    await handlers.get("navigatorStartDraft")({ sessionId: "s-1" });
+
+    expect(sent(socket, "navigatorError")).toEqual([{ error: "Navigator session not found" }]);
+  });
+});

@@ -8,6 +8,7 @@ const navigatorEngine = require("../services/navigatorEngine");
 // so test-time spies on navigatorEngine.computeForDraft are honoured.
 const { getOurSideForGame } = require("../utils/navigatorSide");
 const { getTurn, TOTAL_TURNS } = require("../utils/navigatorTurns");
+const { NAVIGATOR_JOIN_ERROR_CODES: JOIN_CODES } = require("@draft-sim/shared-types");
 
 // Per-session engine job version. Bumped on every pick/ban/undo. Results whose
 // job version is behind the session's current version are dropped.
@@ -31,26 +32,57 @@ function getRoomName(sessionId) {
   return `navigator:${sessionId}`;
 }
 
-function emitNavigatorError(socket, error) {
-  socket.emit("navigatorError", { error });
+// `joinMeta` is set only for navigatorJoin: the error then names the join it
+// answers (event, sessionId, joinId) and carries a code saying whether a retry
+// can help. Errors from other handlers keep the plain `{ error }` shape.
+function emitNavigatorError(
+  socket,
+  error,
+  joinMeta = null,
+  code = JOIN_CODES.transient,
+) {
+  socket.emit("navigatorError", joinMeta ? { error, code, ...joinMeta } : { error });
 }
 
-async function findOwnedSession(sessionId, socket) {
+function joinMetaFor(data) {
+  const { sessionId, joinId } = data || {};
+  const meta = { event: "navigatorJoin" };
+  if (typeof sessionId === "string") meta.sessionId = sessionId;
+  if (typeof joinId === "string") meta.joinId = joinId;
+  return meta;
+}
+
+async function findOwnedSession(sessionId, socket, joinMeta = null) {
   const userId = getSocketUserId(socket);
 
   if (!userId) {
-    emitNavigatorError(socket, "Authentication required");
+    emitNavigatorError(
+      socket,
+      "Authentication required",
+      joinMeta,
+      JOIN_CODES.unauthenticated,
+    );
     return null;
   }
 
   const session = await NavigatorSession.findByPk(sessionId);
   if (!session) {
-    emitNavigatorError(socket, "Navigator session not found");
+    emitNavigatorError(
+      socket,
+      "Navigator session not found",
+      joinMeta,
+      JOIN_CODES.notFound,
+    );
     return null;
   }
 
   if (session.user_id !== userId) {
-    emitNavigatorError(socket, "Not authorized");
+    emitNavigatorError(
+      socket,
+      "Not authorized",
+      joinMeta,
+      JOIN_CODES.notAuthorized,
+    );
     return null;
   }
 
@@ -105,12 +137,22 @@ async function listDraftEvents(draftId) {
 //                     when false (default), look up the current draft via findCurrentDraft.
 //   fetchEvents     — when true (default), listDraftEvents for the resolved draft (or [] if no draft).
 //                     when false, events: null.
+//   joinMeta        — navigatorJoin only: correlate the emitted errors with the join (see emitNavigatorError).
 async function loadAuthorizedContext(socket, data, options = {}) {
-  const { requireDraftId = false, fetchEvents = true } = options;
+  const {
+    requireDraftId = false,
+    fetchEvents = true,
+    joinMeta = null,
+  } = options;
   const { sessionId, draftId } = data || {};
 
   if (!sessionId) {
-    emitNavigatorError(socket, "sessionId is required");
+    emitNavigatorError(
+      socket,
+      "sessionId is required",
+      joinMeta,
+      JOIN_CODES.invalidRequest,
+    );
     return null;
   }
   if (requireDraftId && !draftId) {
@@ -118,7 +160,7 @@ async function loadAuthorizedContext(socket, data, options = {}) {
     return null;
   }
 
-  const session = await findOwnedSession(sessionId, socket);
+  const session = await findOwnedSession(sessionId, socket, joinMeta);
   if (!session) return null;
 
   let draft;
@@ -283,8 +325,9 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
     wrapSocketHandler(socket, eventName, handler, "navigator");
 
   wrap("navigatorJoin", async (data = {}) => {
+    const joinMeta = joinMetaFor(data);
     try {
-      const ctx = await loadAuthorizedContext(socket, data);
+      const ctx = await loadAuthorizedContext(socket, data, { joinMeta });
       if (!ctx) return;
       const { session, draft, events } = ctx;
       const { sessionId } = data;
@@ -297,6 +340,8 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
       socket.join(getRoomName(sessionId));
       socket.emit("navigatorJoinResponse", {
         success: true,
+        sessionId: joinMeta.sessionId,
+        joinId: joinMeta.joinId,
         session,
         draft,
         events,
@@ -305,7 +350,12 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
       });
     } catch (error) {
       console.error("Error in navigatorJoin:", error);
-      emitNavigatorError(socket, "Failed to join navigator session");
+      emitNavigatorError(
+        socket,
+        "Failed to join navigator session",
+        joinMeta,
+        JOIN_CODES.transient,
+      );
     }
   });
 

@@ -1976,3 +1976,36 @@ export type EsclubRetryAfterResponse = z.infer<
   typeof EsclubRetryAfterResponseSchema
 >;
 export type EsclubInvalidResponse = z.infer<typeof EsclubInvalidResponseSchema>;
+
+// =============================================================================
+// Navigator join protocol
+// =============================================================================
+
+// A navigatorJoin may carry a client-chosen `joinId`. The server echoes it and
+// the requested `sessionId` in navigatorJoinResponse and in a navigatorError
+// that answers the join (`event: "navigatorJoin"`), so the client can tell the
+// answer to its current join from a late answer to an earlier one.
+//
+// `transient` means retrying may succeed (e.g. a database error); every other
+// code is a refusal that retrying the same join will not change.
+export const NAVIGATOR_JOIN_ERROR_CODES = {
+  unauthenticated: "unauthenticated",
+  invalidRequest: "invalid_request",
+  notFound: "not_found",
+  notAuthorized: "not_authorized",
+  transient: "transient",
+} as const;
+export type NavigatorJoinErrorCode =
+  (typeof NAVIGATOR_JOIN_ERROR_CODES)[keyof typeof NAVIGATOR_JOIN_ERROR_CODES];
+
+// Every field but `error` is optional: errors from other navigator events, and
+// from servers that predate join correlation, carry only `error`. `code` is a
+// plain string so an unknown code still parses (the client treats it as terminal).
+export const NavigatorErrorPayloadSchema = z.object({
+  error: z.string(),
+  event: z.string().optional(),
+  sessionId: z.string().optional(),
+  joinId: z.string().optional(),
+  code: z.string().optional(),
+});
+export type NavigatorErrorPayload = z.infer<typeof NavigatorErrorPayloadSchema>;
