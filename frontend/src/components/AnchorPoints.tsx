@@ -19,7 +19,12 @@ export const AnchorPoints = (props: AnchorPointProps) => {
         }`;
 
     return (
-        <div class="pointer-events-none absolute inset-0">
+        // z-30: above everything else that covers a card's or note's edges:
+        // CanvasCard's low-zoom mosaic layer (z-10) and zoomed-out name header
+        // (z-20, later in the DOM, so a tie would lose). Below the card's
+        // "In progress" badge (z-40). The layer itself stays click-through;
+        // only the dots catch the mouse.
+        <div class="pointer-events-none absolute inset-0 z-30">
             {/* Top anchor */}
             <div
                 class={anchorClass("top")}
