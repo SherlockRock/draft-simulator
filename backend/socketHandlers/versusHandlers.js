@@ -22,6 +22,7 @@ const {
 const { getEffectiveSide } = require("@draft-sim/shared-types");
 const crypto = require("crypto");
 const { contentEditStamp } = require("../services/draftEdits");
+const { canonicalDraftId } = require("../utils/draftId");
 
 // "Changed since your last visit" on canvases showing this game: a signed-in
 // player's edit is stamped with their id. Anonymous players and the timer do
@@ -34,6 +35,9 @@ function versusEditStamp(socket) {
 function uuidv4() {
   return crypto.randomUUID();
 }
+
+// Sent for a draft id that is not a UUID in canonical form (see utils/draftId).
+const INVALID_DRAFT_ID = "Invalid draft id";
 
 // The chat input's maxLength.
 const MAX_CHAT_LENGTH = 500;
@@ -603,10 +607,16 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
     }
   });
 
+  // The draft whose room this socket joined last (canonical id), so leaving
+  // needs no id from the client.
+  let joinedDraftId = null;
+
   // Join versus draft room (for draft view)
   wrap("joinVersusDraft", async (data) => {
     try {
-      const { versusDraftId, draftId, role } = data;
+      const { versusDraftId, role } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
 
       // Leave any previous draft rooms before joining the new one
       // (prevents receiving stale events from old draft rooms when navigating between games)
@@ -620,6 +630,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       // re-checks the room and keeps the state of a draft someone just joined.
       socket.join(`versus:${versusDraftId}`);
       socket.join(`draft:${draftId}`);
+      joinedDraftId = draftId;
 
       log.debug(
         `${socket.id} joined versus:${versusDraftId} and draft:${draftId} as ${role}`,
@@ -631,6 +642,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       // Rebuild (after a restart or a free) or read the state, on the draft's
       // queue: the sync then reflects every change queued before it.
       await enqueue(draftId, async () => {
+        // Left the draft (another game, the series overview) while this task
+        // waited: its sync would overwrite whatever the client shows now.
+        if (!socket.rooms.has(`draft:${draftId}`)) return;
         const draft = await Draft.findByPk(draftId);
         if (!draft) return;
         const state = initializeState(draftId, draft);
@@ -660,10 +674,22 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
     }
   });
 
+  // Leave the draft view (back to the series overview, or another page).
+  // Leaves only the draft room: the series overview still listens on
+  // versus:<id>. An empty draft room lets the idle sweep free the draft.
+  wrap("leaveVersusDraft", async () => {
+    if (joinedDraftId === null) return;
+    socket.leave(`draft:${joinedDraftId}`);
+    log.debug(`${socket.id} left draft:${joinedDraftId}`);
+    joinedDraftId = null;
+  });
+
   // Set game settings (first pick, side assignment)
   wrap("versusSetGameSettings", async (data) => {
     try {
-      const { versusDraftId, draftId, firstPick, blueSideTeam } = data;
+      const { versusDraftId, firstPick, blueSideTeam } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
 
       // On the draft's queue: Ready, selections and locks queued before this
       // run first, and those queued after see the stored settings.
@@ -725,6 +751,10 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           });
         }
 
+        const before = {
+          firstPick: draft.firstPick || "blue",
+          blueSideTeam: draft.blueSideTeam,
+        };
         if (firstPick !== undefined && ["blue", "red"].includes(firstPick)) {
           draft.firstPick = firstPick;
         }
@@ -732,10 +762,43 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           draft.blueSideTeam = blueSideTeam;
         }
 
+        // A selection made before the start (or kept across a restart) sits
+        // in the slot the old order gave pick 0. Nothing is locked here, so
+        // it is the pending one. Under a new first pick that slot is the
+        // other side's later pick, and after a side swap the captain who
+        // chose it plays the other side: either way it would block the side
+        // now on the clock. Clear it with the change. Resending the stored
+        // settings (sides alternating again on entry) changes nothing.
+        const changed =
+          (draft.firstPick || "blue") !== before.firstPick ||
+          draft.blueSideTeam !== before.blueSideTeam;
+        let clearedSelection = false;
+        if (changed && !draft.completed && Array.isArray(draft.picks)) {
+          const slot = getPicksArrayIndex(0, before.firstPick);
+          if (draft.picks[slot]) {
+            const picks = [...draft.picks];
+            picks[slot] = "";
+            draft.picks = picks;
+            clearedSelection = true;
+          }
+        }
+
         Object.assign(draft, versusEditStamp(socket));
         // Live state and clients see the change only once it is stored.
         await draft.save();
         if (state) state.firstPick = draft.firstPick;
+
+        if (clearedSelection) {
+          io.to(`draft:${draftId}`).emit("draftUpdate", {
+            draftId,
+            picks: draft.picks,
+            currentPickIndex: state?.currentPickIndex ?? 0,
+            timerStartedAt: state?.timerStartedAt ?? null,
+            isPaused: state?.isPaused ?? false,
+            completed: draft.completed,
+            completedAt: draft.completedAt,
+          });
+        }
 
         // Broadcast to draft room
         io.to(`draft:${draftId}`).emit("gameSettingsUpdate", {
@@ -764,7 +827,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Captain ready
   wrap("captainReady", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const state = getState(draftId);
         if (!state) {
@@ -808,7 +872,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Captain unready
   wrap("captainUnready", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const state = getState(draftId);
         if (!state) {
@@ -837,7 +902,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Lock in pick (manual)
   wrap("lockInPick", async (data) => {
     try {
-      const { draftId, pickIndex } = data;
+      const { pickIndex } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       // The pick this click was for: a second click, or the timer, may lock
       // it first, and the next pick may be ours too. Older clients send none:
       // take the current pick on arrival.
@@ -869,7 +936,11 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Versus pick (saves pending pick without advancing)
   wrap("versusPick", async (data, callback) => {
     try {
-      const { draftId, champion } = data;
+      const { champion } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) {
+        return callback?.({ success: false, message: INVALID_DRAFT_ID });
+      }
 
       // The pick this selection is for: the one the client saw, as
       // lockInPick does. A selection made just before a lock reached the
@@ -970,7 +1041,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Request pause
   wrap("requestPause", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const { draft, team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
@@ -1009,7 +1081,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Approve pause
   wrap("approvePause", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const { draft, team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
@@ -1046,7 +1119,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Approve resume
   wrap("approveResume", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const { draft, team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
@@ -1090,7 +1164,8 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Reject resume
   wrap("rejectResume", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const { team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
@@ -1121,7 +1196,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Request pick change
   wrap("requestPickChange", async (data) => {
     try {
-      const { draftId, pickIndex, newChampion } = data;
+      const { pickIndex, newChampion } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const { draft, team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
@@ -1224,7 +1301,9 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Respond to pick change request
   wrap("respondPickChange", async (data) => {
     try {
-      const { draftId, requestId, approved } = data;
+      const { requestId, approved } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
       await enqueue(draftId, async () => {
         const { draft, team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
@@ -1251,6 +1330,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
             for (const req of pendingRequests) {
               req.status = "rejected";
               io.to(`draft:${draftId}`).emit("pickChangeRejected", {
+                draftId,
                 requestId: req.requestId,
               });
             }
@@ -1276,7 +1356,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
         if (!approved) {
           request.status = "rejected";
-          io.to(`draft:${draftId}`).emit("pickChangeRejected", { requestId });
+          io.to(`draft:${draftId}`).emit("pickChangeRejected", { draftId, requestId });
           return;
         }
 
@@ -1290,12 +1370,12 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         });
         if (stale) {
           request.status = "rejected";
-          io.to(`draft:${draftId}`).emit("pickChangeRejected", { requestId });
+          io.to(`draft:${draftId}`).emit("pickChangeRejected", { draftId, requestId });
           return socket.emit("error", { message: stale });
         }
         await saveAndBroadcastPicks(socket, draftId, draft);
         request.status = "approved";
-        io.to(`draft:${draftId}`).emit("pickChangeApproved", { requestId });
+        io.to(`draft:${draftId}`).emit("pickChangeApproved", { draftId, requestId });
       });
     } catch (error) {
       console.error("Error responding to pick change:", error);
@@ -1364,7 +1444,12 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Report winner for a draft
   wrap("versusReportWinner", async (data, callback) => {
     try {
-      const { versusDraftId, draftId, winner } = data;
+      const { versusDraftId, winner } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) {
+        if (typeof callback === "function") callback({ error: INVALID_DRAFT_ID });
+        return socket.emit("versusError", { error: INVALID_DRAFT_ID });
+      }
 
       if (!["blue", "red"].includes(winner)) {
         if (typeof callback === "function") callback({ error: "Invalid winner value" });
@@ -1557,7 +1642,9 @@ function isLockable(state, team, index) {
 // Lock pick `expectedIndex` for `team`, as a task on the draft's queue. A
 // double-click, or a last-second lock racing the timer, both reach here, and
 // only the first may advance.
-function processPickLock(io, draftId, team, expectedIndex) {
+function processPickLock(io, rawDraftId, team, expectedIndex) {
+  const draftId = canonicalDraftId(rawDraftId);
+  if (!draftId) return Promise.resolve();
   return enqueue(draftId, async () => {
     const state = getState(draftId);
     if (!state) {

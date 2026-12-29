@@ -19,6 +19,9 @@ const {
 const { draftHasSharedWithUser } = require("../helpers.js");
 const User = require("../models/User.js");
 const { contentEditStamp } = require("../services/draftEdits");
+const { canonicalDraftId } = require("../utils/draftId");
+const { enqueue } = require("../services/versusDraftQueue");
+const { removeState } = require("../services/versusStateManager");
 
 // Get user's drafts with optional type filter
 router.get("/", async (req, res) => {
@@ -194,13 +197,28 @@ router.post("/", protect, async (req, res) => {
 
 router.delete("/:id", protect, async (req, res) => {
   try {
-    const draft = await Draft.findByPk(req.params.id);
-    if (draft.owner_id !== req.user.id) {
+    const id = canonicalDraftId(req.params.id);
+    if (!id) return res.status(404).json({ error: "Draft not found" });
+    // On the draft's queue (versusDraftQueue), read there: a versus game may
+    // have a task running (a lock, a selection), which finishes first, and
+    // tasks queued after find no row. Its in-memory versus state and pick
+    // timer go with the row. For other drafts the queue is just empty.
+    const outcome = await enqueue(id, async () => {
+      const draft = await Draft.findByPk(id);
+      if (!draft) return 404;
+      if (draft.owner_id !== req.user.id) return 403;
+      await draft.destroy();
+      removeState(id);
+      return 200;
+    });
+    if (outcome === 404) {
+      return res.status(404).json({ error: "Draft not found" });
+    }
+    if (outcome === 403) {
       return res
         .status(403)
         .json({ error: "Not authorized to delete this draft" });
     }
-    await draft.destroy();
     res.json(req.params.id);
   } catch (err) {
     console.error(err);

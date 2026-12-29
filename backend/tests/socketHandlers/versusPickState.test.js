@@ -82,10 +82,16 @@ function fakeSocket(id) {
   return {
     id,
     handlers,
-    rooms: new Set(),
+    rooms: new Set([id]),
     emit: vi.fn(),
-    join: vi.fn(),
-    leave: vi.fn(),
+    // Rooms are tracked, as Socket.IO does: a join's sync goes only to a
+    // socket still in the draft's room.
+    join: vi.fn(function (room) {
+      this.rooms.add(room);
+    }),
+    leave: vi.fn(function (room) {
+      this.rooms.delete(room);
+    }),
     on: (event, fn) => handlers.set(event, fn),
   };
 }

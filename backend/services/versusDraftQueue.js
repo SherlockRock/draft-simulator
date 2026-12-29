@@ -13,6 +13,10 @@
 // Rules for callers:
 // - Never await enqueue() from inside a task of the same draft: the inner task
 //   waits for the outer one to finish, which waits for the inner one.
+// - A change to several drafts at once holds all their queues through
+//   enqueueAll(), which enters them in a fixed order.
+// - Draft ids are canonical (utils/draftId): one draft, one spelling, one
+//   queue.
 // - Timers do not change state themselves: when they fire they enqueue a task,
 //   and that task first checks the state is still the one that scheduled it.
 
@@ -42,6 +46,28 @@ function enqueue(draftId, task) {
   return result;
 }
 
+/**
+ * Run `task` holding the queues of several drafts: it starts once every task
+ * queued earlier for each of them has settled, and their later tasks wait for
+ * it. For an operation that changes more than one draft at once (deleting a
+ * series' games). Queues are entered one at a time in sorted id order, so two
+ * such operations can never wait on each other; tasks of a single draft never
+ * wait on another draft's queue. The ids must be canonical (utils/draftId).
+ * With no ids, `task` just runs.
+ * @param {string[]} draftIds
+ * @param {() => T | Promise<T>} task
+ * @returns {Promise<T>}
+ * @template T
+ */
+function enqueueAll(draftIds, task) {
+  const ids = [...new Set(draftIds)].sort();
+  const enter = (i) =>
+    i === ids.length
+      ? Promise.resolve().then(task)
+      : enqueue(ids[i], () => enter(i + 1));
+  return enter(0);
+}
+
 /** Whether a task for this draft is queued or running. */
 function isBusy(draftId) {
   return tails.has(draftId);
@@ -52,4 +78,4 @@ function size() {
   return tails.size;
 }
 
-module.exports = { enqueue, isBusy, size };
+module.exports = { enqueue, enqueueAll, isBusy, size };

@@ -15,6 +15,13 @@ let timerInterval = null;
 let io = null;
 let cleanupCounter = 0;
 
+// draftId -> the timer run ({ state, timerStartedAt, index }) whose expiry
+// task is waiting in, or running on, the draft's queue. A draft whose queue
+// is stuck behind a slow write would otherwise collect one expiry task per
+// tick; this keeps it at one per timer run. Bookkeeping only: the queue still
+// orders everything, and the task still re-checks the timer when it runs.
+const queuedExpiries = new Map();
+
 /**
  * Initialize the timer service with Socket.IO instance
  * @param {Object} socketIo - Socket.IO server instance
@@ -63,6 +70,17 @@ async function checkTimers() {
     const index = state.currentPickIndex;
     const currentPick = getEffectivePickOrder(state.firstPick || "blue")[index];
     if (!currentPick) continue;
+    const queued = queuedExpiries.get(draftId);
+    if (
+      queued &&
+      queued.state === state &&
+      queued.timerStartedAt === state.timerStartedAt &&
+      queued.index === index
+    ) {
+      continue; // this run's expiry is already queued
+    }
+    const run = { state, timerStartedAt: state.timerStartedAt, index };
+    queuedExpiries.set(draftId, run);
     log.debug(
       `Timer expired for draft ${draftId}, auto-locking for team ${currentPick.team}`,
     );
@@ -73,6 +91,9 @@ async function checkTimers() {
         index,
         timerStartedAt: state.timerStartedAt,
         duration: PICK_TIMER_DURATION,
+      }).finally(() => {
+        // Settled: a later tick may queue again (a failed save retries).
+        if (queuedExpiries.get(draftId) === run) queuedExpiries.delete(draftId);
       }),
     );
   }

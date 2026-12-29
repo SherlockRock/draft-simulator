@@ -6,9 +6,23 @@ const User = require("../models/User");
 const { authenticate, optionalAuth } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
 const sequelize = require("../config/database");
-const { Op } = require("sequelize");
-const { removeState } = require("../services/versusStateManager");
-const { enqueue } = require("../services/versusDraftQueue");
+const { getState, removeState } = require("../services/versusStateManager");
+const { enqueue, enqueueAll } = require("../services/versusDraftQueue");
+
+// Whether a game of the series has started: a pick locked (the timer locks
+// empty picks too, so the picks array alone can look untouched), a selection
+// shows, it is complete, or its pick timer is running. Before deleting a game
+// on this, read it inside the game's queue task, so no lock or Ready lands
+// between the check and the delete.
+function hasGameStarted(draft) {
+  if (!draft) return false;
+  if (draft.completed || draft.lockedPickCount > 0) return true;
+  if (draft.picks && draft.picks.some((p) => p && p !== "")) return true;
+  const state = getState(draft.id);
+  return Boolean(
+    state && (state.timerStartedAt !== null || state.currentPickIndex > 0),
+  );
+}
 
 // GET /api/versus-drafts - Get all versus drafts for current user
 router.get("/", authenticate, async (req, res) => {
@@ -153,6 +167,31 @@ router.get("/:id/drafts", optionalAuth, async (req, res) => {
 
 // PUT /api/versus-drafts/:id - Update versus draft
 router.put("/:id", authenticate, async (req, res) => {
+  // A shorter series deletes its last games. Hold those games' queues for the
+  // whole update: tasks already running for them (a lock, a selection) finish
+  // first, and nothing new starts in them until the update is done. Which
+  // games those are is checked again inside, against what is stored then.
+  let held = [];
+  if (req.body?.length !== undefined) {
+    try {
+      const games = await Draft.findAll({
+        where: { versus_draft_id: req.params.id },
+        attributes: ["id", "seriesIndex"],
+      });
+      held = games
+        .filter((game) => game.seriesIndex >= req.body.length)
+        .map((game) => game.id);
+    } catch (error) {
+      console.error("Error updating versus draft:", error);
+      return res.status(500).json({ error: "Failed to update versus draft" });
+    }
+  }
+  await enqueueAll(held, () => updateSeries(req, res, held));
+});
+
+// The series update itself. Runs holding the queues of `held` (the games a
+// shrink may delete). Never throws: it answers every outcome itself.
+async function updateSeries(req, res, held) {
   let transaction;
 
   try {
@@ -188,16 +227,12 @@ router.put("/:id", authenticate, async (req, res) => {
       order: [["seriesIndex", "ASC"]],
       transaction,
     });
-    const firstDraft = drafts[0];
-    const hasStarted =
-      firstDraft &&
-      firstDraft.picks &&
-      firstDraft.picks.some((p) => p && p !== "");
+    const hasStarted = hasGameStarted(drafts[0]);
 
     // Check if Game 2 has started (for type change validation)
-    const game2 = drafts.find((d) => d.seriesIndex === 1);
-    const game2HasStarted =
-      game2 && game2.picks && game2.picks.some((p) => p && p !== "");
+    const game2HasStarted = hasGameStarted(
+      drafts.find((d) => d.seriesIndex === 1),
+    );
 
     // Validate type change - allowed until Game 2 starts
     if (type !== undefined && type !== versusDraft.type && game2HasStarted) {
@@ -206,6 +241,9 @@ router.put("/:id", authenticate, async (req, res) => {
         error: "Cannot change series type after Game 2 has started",
       });
     }
+
+    // Games deleted by a shorter series: their state is freed after commit.
+    let deletedIds = [];
 
     // Handle series length changes (only if series hasn't started)
     if (!hasStarted && length !== undefined && length !== drafts.length) {
@@ -241,11 +279,19 @@ router.put("/:id", authenticate, async (req, res) => {
         // Decreasing length - check and delete drafts
         const draftsToDelete = drafts.filter((d) => d.seriesIndex >= length);
 
-        // Check if any drafts to delete have picks
+        // A game that appeared after the queues were taken (another
+        // request grew the series meanwhile) is not held: start over.
+        if (draftsToDelete.some((draft) => !held.includes(draft.id))) {
+          await transaction.rollback();
+          return res.status(409).json({
+            error: "The series changed while saving; please try again",
+          });
+        }
+
+        // Read inside each game's queue: a lock or Ready queued before this
+        // update has already landed.
         for (const draft of draftsToDelete) {
-          const hasPicks =
-            draft.picks && draft.picks.some((p) => p && p !== "");
-          if (hasPicks) {
+          if (hasGameStarted(draft)) {
             await transaction.rollback();
             return res.status(400).json({
               error: `Cannot reduce series length - Game ${draft.seriesIndex + 1} has already started`,
@@ -253,12 +299,10 @@ router.put("/:id", authenticate, async (req, res) => {
           }
         }
 
-        // Delete the drafts
+        // Delete exactly the games checked above.
+        deletedIds = draftsToDelete.map((draft) => draft.id);
         await Draft.destroy({
-          where: {
-            versus_draft_id: versusDraft.id,
-            seriesIndex: { [Op.gte]: length },
-          },
+          where: { id: deletedIds },
           transaction,
         });
       }
@@ -282,6 +326,10 @@ router.put("/:id", authenticate, async (req, res) => {
     );
 
     await transaction.commit();
+
+    // The deleted games' queues are still held: free their in-memory state
+    // (and so their timers) before any later task can see it.
+    for (const id of deletedIds) removeState(id);
 
     // Reload with drafts included for the response and socket broadcast
     const updatedVersusDraft = await VersusDraft.findByPk(versusDraft.id, {
@@ -313,7 +361,7 @@ router.put("/:id", authenticate, async (req, res) => {
       res.status(500).json({ error: "Failed to update versus draft" });
     }
   }
-});
+}
 
 // DELETE /api/versus-drafts/:id - Delete versus draft
 router.delete("/:id", authenticate, async (req, res) => {
@@ -328,16 +376,31 @@ router.delete("/:id", authenticate, async (req, res) => {
       return res.status(403).json({ error: "Not authorized" });
     }
 
-    const games = await Draft.findAll({
-      where: { versus_draft_id: versusDraft.id },
-      attributes: ["id"],
+    // Games cascade with the series. Delete while holding every game's
+    // queue: tasks already running for them finish first, and tasks queued
+    // after find no row. Their in-memory state (and timers) goes with them.
+    const listGames = async () =>
+      (
+        await Draft.findAll({
+          where: { versus_draft_id: versusDraft.id },
+          attributes: ["id"],
+        })
+      ).map((game) => game.id);
+    const held = await listGames();
+    const outcome = await enqueueAll(held, async () => {
+      // Re-read: another request may have deleted the series meanwhile.
+      const current = await VersusDraft.findByPk(versusDraft.id);
+      if (!current) return null;
+      const games = await listGames();
+      await current.destroy();
+      for (const id of held) removeState(id);
+      // Games added after the queues were taken: free on their own queues.
+      return games.filter((id) => !held.includes(id));
     });
-    await versusDraft.destroy();
-    // Games cascade with the series; free their in-memory draft state too,
-    // on each draft's queue (after any task already running for it).
-    await Promise.all(
-      games.map((game) => enqueue(game.id, () => removeState(game.id))),
-    );
+    if (outcome === null) {
+      return res.status(404).json({ error: "Versus draft not found" });
+    }
+    await Promise.all(outcome.map((id) => enqueue(id, () => removeState(id))));
 
     res.json({ message: "Versus draft deleted successfully" });
   } catch (error) {
