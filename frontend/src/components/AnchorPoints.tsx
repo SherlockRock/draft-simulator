@@ -1,4 +1,5 @@
 import { AnchorType } from "../utils/schemas";
+import { anchorDotAttrs, selectNearestAnchorDot } from "./anchorDotHit";
 
 type AnchorPointProps = {
     onSelectAnchor: (anchorType: AnchorType) => void;
@@ -19,7 +20,12 @@ export const AnchorPoints = (props: AnchorPointProps) => {
         }`;
 
     return (
-        <div class="pointer-events-none absolute inset-0">
+        // z-30: above everything else that covers a card's or note's edges:
+        // CanvasCard's low-zoom mosaic layer (z-10) and zoomed-out name header
+        // (z-20, later in the DOM, so a tie would lose). Below the card's
+        // "In progress" badge (z-40). The layer itself stays click-through;
+        // only the dots catch the mouse.
+        <div class="pointer-events-none absolute inset-0 z-30">
             {/* Top anchor */}
             <div
                 class={anchorClass("top")}
@@ -29,10 +35,9 @@ export const AnchorPoints = (props: AnchorPointProps) => {
                     left: `${props.width() / 2}px`,
                     top: "0px"
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor("top");
-                }}
+                {...anchorDotAttrs("item", "top")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor("top")}
                 onMouseLeave={(e) => {
                     e.currentTarget.style.width = `${anchorSize()}px`;
                     e.currentTarget.style.height = `${anchorSize()}px`;
@@ -48,10 +53,9 @@ export const AnchorPoints = (props: AnchorPointProps) => {
                     left: `${props.width() / 2}px`,
                     top: `${props.height()}px`
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor("bottom");
-                }}
+                {...anchorDotAttrs("item", "bottom")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor("bottom")}
                 onMouseLeave={(e) => {
                     e.currentTarget.style.width = `${anchorSize()}px`;
                     e.currentTarget.style.height = `${anchorSize()}px`;
@@ -67,10 +71,9 @@ export const AnchorPoints = (props: AnchorPointProps) => {
                     left: "0px",
                     top: `${props.height() / 2}px`
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor("left");
-                }}
+                {...anchorDotAttrs("item", "left")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor("left")}
                 onMouseLeave={(e) => {
                     e.currentTarget.style.width = `${anchorSize()}px`;
                     e.currentTarget.style.height = `${anchorSize()}px`;
@@ -86,10 +89,9 @@ export const AnchorPoints = (props: AnchorPointProps) => {
                     left: `${props.width()}px`,
                     top: `${props.height() / 2}px`
                 }}
-                onMouseDown={(e) => {
-                    e.stopPropagation();
-                    props.onSelectAnchor("right");
-                }}
+                {...anchorDotAttrs("item", "right")}
+                onMouseDown={selectNearestAnchorDot}
+                on:anchorselect={() => props.onSelectAnchor("right")}
                 onMouseLeave={(e) => {
                     e.currentTarget.style.width = `${anchorSize()}px`;
                     e.currentTarget.style.height = `${anchorSize()}px`;
