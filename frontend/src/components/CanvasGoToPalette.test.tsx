@@ -169,6 +169,47 @@ describe("CanvasGoToPalette", () => {
         expect(view.queryByRole("group", { name: "Pinned" })).toBeNull();
     });
 
+    const renderWith = (items: NavItem[]) =>
+        render(() => (
+            <CanvasGoToPalette
+                items={() => items}
+                viewport={() => origin}
+                onPreview={vi.fn()}
+                onHover={vi.fn()}
+                onCommit={vi.fn()}
+                onCancel={vi.fn()}
+            />
+        ));
+    const loose = (id: string, teams: string | null = null) =>
+        item(id, { kind: "draft", teams });
+
+    it("offers a search hint with the draft count on a canvas of only ungrouped drafts", () => {
+        const view = renderWith([loose("Draft A"), loose("Draft B"), loose("Draft C")]);
+        expect(view.queryAllByRole("option")).toHaveLength(0);
+        expect(view.queryByText("Nothing on this canvas yet.")).toBeNull();
+        expect(view.getByText("Type to search 3 drafts")).toBeTruthy();
+        cleanup();
+        const single = renderWith([loose("Draft A")]);
+        expect(single.getByText("Type to search 1 draft")).toBeTruthy();
+    });
+
+    it("says the canvas is empty when it has no groups and no drafts", () => {
+        const view = renderWith([]);
+        expect(view.getByText("Nothing on this canvas yet.")).toBeTruthy();
+        expect(view.queryByText(/Type to search/)).toBeNull();
+    });
+
+    it("lists only groups when there are groups and ungrouped drafts, and typing finds the drafts", () => {
+        const view = renderWith([loose("Draft A", "T1 vs G2"), loose("Draft B"), alpha]);
+        const rows = view.getAllByRole("option");
+        expect(rows).toHaveLength(1);
+        expect(rows[0].textContent).toContain("Alpha");
+        fireEvent.input(view.getByRole("combobox"), { target: { value: "g2" } });
+        const found = view.getAllByRole("option");
+        expect(found).toHaveLength(1);
+        expect(found[0].textContent).toContain("Draft A");
+    });
+
     it("cancels on outside pointerdown and keeps typed shortcuts from reaching the canvas", () => {
         const view = setup();
         const onWindowKey = vi.fn();

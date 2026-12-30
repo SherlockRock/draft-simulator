@@ -55,6 +55,10 @@ export const CanvasGoToPalette = (props: CanvasGoToPaletteProps) => {
             ...(structure.length ? [{ title: "Groups", rows: structure }] : [])
         ];
     });
+    // Drafts are reachable only by typing; an empty list must not read as "empty canvas".
+    const draftCount = createMemo(
+        () => props.items().filter((item) => item.kind === "draft").length
+    );
     // Assign global indices once, including duplicate items in extension sections.
     const indexedSections = createMemo(() => {
         let index = 0;
@@ -242,7 +246,11 @@ export const CanvasGoToPalette = (props: CanvasGoToPaletteProps) => {
                         <div class="px-3 py-6 text-center text-sm text-darius-text-secondary">
                             <Show
                                 when={query().trim()}
-                                fallback="Nothing on this canvas yet."
+                                fallback={
+                                    draftCount() > 0
+                                        ? `Type to search ${draftCount()} ${draftCount() === 1 ? "draft" : "drafts"}`
+                                        : "Nothing on this canvas yet."
+                                }
                             >
                                 Nothing called “{query().trim()}” on this canvas.
                             </Show>
