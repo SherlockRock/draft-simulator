@@ -15,6 +15,7 @@ const path = require("path");
 const os = require("os");
 const { Server } = require("socket.io");
 const { socketServerOptions } = require("./socketServerOptions");
+const { installJsonBodyParsing } = require("./middleware/jsonBody");
 const cors = require("cors");
 const draftRoutes = require("./routes/drafts");
 const userRoutes = require("./routes/users");
@@ -102,7 +103,7 @@ async function main() {
   // requests before Express, so buffering here is safe.
   app.use(compression({ threshold: 1024 }));
   app.use(cookieParser());
-  app.use(express.json());
+  installJsonBodyParsing(app);
 
   app.get("/", (req, res) => res.send("OK"));
 
