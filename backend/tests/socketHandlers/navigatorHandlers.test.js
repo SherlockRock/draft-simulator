@@ -1027,3 +1027,121 @@ describe("navigatorJoin correlation and error codes", () => {
     expect(sent(socket, "navigatorError")).toEqual([{ error: "Navigator session not found" }]);
   });
 });
+
+// Small-fixes item 19 (a), PR #45: the final turn completes the draft. There
+// is no next turn, so the engine has nothing to compute. Calling it anyway
+// threw "Cannot compute navigator snapshot: draft is complete", logged that
+// stack trace and broadcast the explicit `snapshot: null` the client reads as
+// "compute failed".
+describe("a completed draft does not reach the engine (item 19a)", () => {
+  // installFakeNavigatorDb stubs computeForDraft; put the real one back behind
+  // a pass-through spy, so on unmodified code the call reaches
+  // buildEngineRequest and throws exactly as in production. Only the
+  // cross-game exclusion read (a DB query) is stubbed.
+  function useRealCompute() {
+    navigatorEngine.computeForDraft.mockRestore();
+    vi.spyOn(NavigatorDraft, "findAll").mockResolvedValue([]);
+    return vi.spyOn(navigatorEngine, "computeForDraft");
+  }
+  function draftUpdates(io) {
+    return io.emit.mock.calls.filter(([e]) => e === "navigatorDraftUpdate").map(([, p]) => p);
+  }
+
+  it("the final pick calls no compute, logs no error and broadcasts no null snapshot", async () => {
+    const { store } = installFakeNavigatorDb({ events: historyThrough(19) });
+    const computeSpy = useRealCompute();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorPick")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      championIds: ["Kalista"],
+      firstSlot: 19,
+    });
+
+    expect(store.draft.status).toBe("completed");
+    expect(computeSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+    const updates = draftUpdates(io);
+    // The final state still reaches the room exactly once, with no snapshot
+    // field at all (an explicit null is the client's "compute failed").
+    expect(updates).toHaveLength(1);
+    expect(updates[0].draft.status).toBe("completed");
+    expect(updates[0].events).toHaveLength(20);
+    expect("snapshot" in updates[0]).toBe(false);
+  });
+
+  it("the turn before the last still computes (19 of 20 filled)", async () => {
+    installFakeNavigatorDb({ events: historyThrough(18) });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    // Slot 18 is blue pick2 (solo; slot 19 is red).
+    await handlers.get("navigatorPick")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      championIds: ["Kalista"],
+      firstSlot: 18,
+    });
+
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+    expect(navigatorEngine.computeForDraft).toHaveBeenCalledTimes(1);
+    expect(navigatorEngine.computeForDraft.mock.calls[0][2]).toHaveLength(19);
+  });
+
+  it("an undo from a 19-event draft recomputes the earlier state", async () => {
+    installFakeNavigatorDb({ events: historyThrough(19) });
+    const { socket, handlers } = buildFakeSocket();
+    installHandlers({ socket });
+
+    await handlers.get("navigatorUndo")({ sessionId: "sess-1", draftId: "draft-1" });
+
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+    expect(navigatorEngine.computeForDraft).toHaveBeenCalledTimes(1);
+    expect(navigatorEngine.computeForDraft.mock.calls[0][2]).toHaveLength(18);
+  });
+
+  it("a forced branch on a completed draft calls no compute and broadcasts no null snapshot", async () => {
+    installFakeNavigatorDb({ events: historyThrough(20), status: "completed" });
+    const computeSpy = useRealCompute();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorBranch")({
+      sessionId: "sess-1",
+      draftId: "draft-1",
+      path: [],
+      targetSlot: 19,
+      championId: "Kalista",
+    });
+
+    expect(computeSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(draftUpdates(io)).toEqual([]);
+  });
+
+  it("navigatorNextGame still creates game two without computing", async () => {
+    const session = { id: "s-ng", user_id: "user-1", status: "active", series_length: 3, side_swap_mode: "auto", our_side: "blue" };
+    const completed = { id: "d-ng1", session_id: "s-ng", status: "completed", game_number: 1 };
+    const newDraft = { id: "d-ng2", session_id: "s-ng", status: "active", game_number: 2, our_side_override: null };
+    vi.spyOn(NavigatorSession, "findByPk").mockResolvedValue(session);
+    vi.spyOn(NavigatorDraft, "findOne").mockResolvedValue(completed);
+    vi.spyOn(NavigatorDraft, "create").mockResolvedValue(newDraft);
+    const computeSpy = vi.spyOn(navigatorEngine, "computeForDraft");
+    const { socket, handlers } = buildFakeSocket();
+    const { io } = installHandlers({ socket });
+
+    await handlers.get("navigatorNextGame")({ sessionId: "s-ng" });
+
+    expect(socket.emit.mock.calls.filter(([e]) => e === "navigatorError")).toEqual([]);
+    expect(computeSpy).not.toHaveBeenCalled();
+    const updates = draftUpdates(io);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].draft).toBe(newDraft);
+    expect(updates[0].events).toEqual([]);
+  });
+});

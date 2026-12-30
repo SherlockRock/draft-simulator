@@ -51,6 +51,9 @@ export interface ComputingInput {
     /** The compute for this very state ended without a result (target note
      *  D10 item 2). Nothing is running, whatever the snapshot says. */
     computeFailed: boolean;
+    /** All turns are filled. The backend computes nothing for a complete draft
+     *  (small-fixes item 19a), so no snapshot will ever catch up. */
+    draftComplete?: boolean;
 }
 
 /** Design § 4: event id lags, OR the snapshot is a partial, OR a live heartbeat
@@ -59,6 +62,7 @@ export interface ComputingInput {
  *  without it, "no matching snapshot" reads as "still computing" forever. */
 export function deriveIsComputing(input: ComputingInput): boolean {
     if (input.eventCount === 0) return false;
+    if (input.draftComplete) return false;
     if (input.computeFailed) return false;
     if (input.snapshot === null) return true;
     if (input.snapshot.after_event_id !== input.latestEventId) return true;

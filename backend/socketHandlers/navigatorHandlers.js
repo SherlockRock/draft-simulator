@@ -422,6 +422,18 @@ async function emitDraftUpdate(io, sessionId, payload) {
 }
 
 async function recomputeAndBroadcast(io, socket, session, draft, events, version, options = {}) {
+  // A full draft has no next turn, so there is nothing to compute: the engine
+  // service would throw "draft is complete", and the catch below would log it
+  // and broadcast the `snapshot: null` the client reads as "compute failed".
+  // The caller has already broadcast the final draft and events, and its
+  // version bump (finishTurn) drops any in-flight result for an earlier state.
+  // Counts pick/ban rows only, as the engine's turn check does.
+  const filledTurns = (events || []).filter(
+    (event) => event && (event.event_type === "pick" || event.event_type === "ban"),
+  ).length;
+  if (filledTurns >= TOTAL_TURNS) {
+    return null;
+  }
   try {
     // Streaming (design § 3). Partials ride navigatorDraftUpdate as a
     // `source: "partial"` snapshot (never persisted); heartbeats are their own
