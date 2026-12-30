@@ -63,6 +63,7 @@ const {
   touchCanvasTimestamp,
 } = require("../services/canvasWriteGuards");
 const presenceEjection = require("../services/presenceEjection");
+const { isUuid } = require("../socketHandlers/socketBoundary");
 const {
   respondCanvasMutationError,
 } = require("../middleware/canvasMutationErrors");
@@ -3150,6 +3151,30 @@ router.delete("/:canvasId/users/:userId", protect, async (req, res) => {
   }
 });
 
+// Once a connection or vertex write has committed, the route must answer
+// success: a 500 there tells the client the write failed, and its retry
+// creates a duplicate. The timestamp touch, the list read that only feeds the
+// broadcast, and the broadcast itself are best-effort: a failure is logged and
+// the call returns undefined. Peers that miss a broadcast are stale until
+// they reload (issue #31).
+async function afterCommit(step, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    console.error(`Canvas connection write committed; ${step} failed:`, error);
+    return undefined;
+  }
+}
+
+// Answers 400 for a malformed connection id before it reaches Postgres, which
+// rejects the uuid cast with a 500.
+function rejectMalformedConnectionId(req, res, next) {
+  if (!isUuid(req.params.connectionId)) {
+    return res.status(400).json({ error: "Invalid connection id" });
+  }
+  next();
+}
+
 router.post("/:canvasId/connections", protect, async (req, res) => {
   try {
     const { canvasId } = req.params;
@@ -3263,26 +3288,30 @@ router.post("/:canvasId/connections", protect, async (req, res) => {
       style: style || "solid",
     });
 
-    await touchCanvasTimestamp(canvasId);
-
-    // Read before responding: a failure after res.json would reach the
-    // catch's res.status(500) on a sent response and throw
-    // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-    const connections = await CanvasConnection.findAll({
-      where: { canvas_id: canvasId },
-      raw: true,
-    });
+    await afterCommit("timestamp touch", () => touchCanvasTimestamp(canvasId));
+    const connections = await afterCommit("connection list read", () =>
+      CanvasConnection.findAll({ where: { canvas_id: canvasId }, raw: true }),
+    );
 
     res.status(201).json({
       success: true,
       connection: connection.toJSON(),
     });
 
-    socketService.emitToRoom(canvasId, "connectionCreated", {
-      connection: connection.toJSON(),
-      allConnections: connections,
-    });
+    // Clients replace their list with allConnections, so no list, no broadcast.
+    if (connections) {
+      await afterCommit("broadcast", () =>
+        socketService.emitToRoom(canvasId, "connectionCreated", {
+          connection: connection.toJSON(),
+          allConnections: connections,
+        }),
+      );
+    }
   } catch (error) {
+    if (res.headersSent) {
+      console.error("Failed after create connection responded:", error);
+      return;
+    }
     if (
       respondCanvasMutationError(res, error, {
         NOT_AUTHORIZED:
@@ -3298,6 +3327,7 @@ router.post("/:canvasId/connections", protect, async (req, res) => {
 router.patch(
   "/:canvasId/connections/:connectionId",
   protect,
+  rejectMalformedConnectionId,
   async (req, res) => {
     try {
       const { canvasId, connectionId } = req.params;
@@ -3441,26 +3471,31 @@ router.patch(
       }
 
       await connection.save();
-      await touchCanvasTimestamp(canvasId);
-
-      // Read before responding: a failure after res.json would reach the
-      // catch's res.status(500) on a sent response and throw
-      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-      const connections = await CanvasConnection.findAll({
-        where: { canvas_id: canvasId },
-        raw: true,
-      });
+      await afterCommit("timestamp touch", () =>
+        touchCanvasTimestamp(canvasId),
+      );
+      const connections = await afterCommit("connection list read", () =>
+        CanvasConnection.findAll({ where: { canvas_id: canvasId }, raw: true }),
+      );
 
       res.status(200).json({
         success: true,
         connection: connection.toJSON(),
       });
 
-      socketService.emitToRoom(canvasId, "connectionUpdated", {
-        connection: connection.toJSON(),
-        allConnections: connections,
-      });
+      if (connections) {
+        await afterCommit("broadcast", () =>
+          socketService.emitToRoom(canvasId, "connectionUpdated", {
+            connection: connection.toJSON(),
+            allConnections: connections,
+          }),
+        );
+      }
     } catch (error) {
+      if (res.headersSent) {
+        console.error("Failed after update connection responded:", error);
+        return;
+      }
       if (
         respondCanvasMutationError(res, error, {
           NOT_AUTHORIZED:
@@ -3477,6 +3512,7 @@ router.patch(
 router.delete(
   "/:canvasId/connections/:connectionId",
   protect,
+  rejectMalformedConnectionId,
   async (req, res) => {
     try {
       const { canvasId, connectionId } = req.params;
@@ -3495,25 +3531,29 @@ router.delete(
       });
 
       if (affectedRows > 0) {
-        await touchCanvasTimestamp(canvasId);
-
-        // Read before responding: a failure after res.json would reach the
-        // catch's res.status(500) on a sent response and throw
-        // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-        const connections = await CanvasConnection.findAll({
-          where: { canvas_id: canvasId },
-          raw: true,
-        });
+        await afterCommit("timestamp touch", () =>
+          touchCanvasTimestamp(canvasId),
+        );
+        const connections = await afterCommit("connection list read", () =>
+          CanvasConnection.findAll({
+            where: { canvas_id: canvasId },
+            raw: true,
+          }),
+        );
 
         res.status(200).json({
           success: true,
           message: "Connection deleted",
         });
 
-        socketService.emitToRoom(canvasId, "connectionDeleted", {
-          connectionId,
-          allConnections: connections,
-        });
+        if (connections) {
+          await afterCommit("broadcast", () =>
+            socketService.emitToRoom(canvasId, "connectionDeleted", {
+              connectionId,
+              allConnections: connections,
+            }),
+          );
+        }
       } else {
         res.status(404).json({
           success: false,
@@ -3521,6 +3561,10 @@ router.delete(
         });
       }
     } catch (error) {
+      if (res.headersSent) {
+        console.error("Failed after delete connection responded:", error);
+        return;
+      }
       if (
         respondCanvasMutationError(res, error, {
           NOT_AUTHORIZED:
@@ -3540,6 +3584,7 @@ router.delete(
 router.post(
   "/:canvasId/connections/:connectionId/vertices",
   protect,
+  rejectMalformedConnectionId,
   async (req, res) => {
     try {
       const { canvasId, connectionId } = req.params;
@@ -3585,15 +3630,12 @@ router.post(
       connection.vertices = vertices;
       connection.changed("vertices", true);
       await connection.save();
-      await touchCanvasTimestamp(canvasId);
-
-      // Read before responding: a failure after res.json would reach the
-      // catch's res.status(500) on a sent response and throw
-      // ERR_HTTP_HEADERS_SENT out of the handler, which exits the process.
-      const connections = await CanvasConnection.findAll({
-        where: { canvas_id: canvasId },
-        raw: true,
-      });
+      await afterCommit("timestamp touch", () =>
+        touchCanvasTimestamp(canvasId),
+      );
+      const connections = await afterCommit("connection list read", () =>
+        CanvasConnection.findAll({ where: { canvas_id: canvasId }, raw: true }),
+      );
 
       res.status(201).json({
         success: true,
@@ -3601,12 +3643,20 @@ router.post(
         connection: connection.toJSON(),
       });
 
-      socketService.emitToRoom(canvasId, "vertexCreated", {
-        connectionId: connection.id,
-        vertex: newVertex,
-        allConnections: connections,
-      });
+      if (connections) {
+        await afterCommit("broadcast", () =>
+          socketService.emitToRoom(canvasId, "vertexCreated", {
+            connectionId: connection.id,
+            vertex: newVertex,
+            allConnections: connections,
+          }),
+        );
+      }
     } catch (error) {
+      if (res.headersSent) {
+        console.error("Failed after create vertex responded:", error);
+        return;
+      }
       if (
         respondCanvasMutationError(res, error, {
           NOT_AUTHORIZED:
@@ -3624,6 +3674,7 @@ router.post(
 router.put(
   "/:canvasId/connections/:connectionId/vertices/:vertexId",
   protect,
+  rejectMalformedConnectionId,
   async (req, res) => {
     try {
       const { canvasId, connectionId, vertexId } = req.params;
@@ -3666,20 +3717,28 @@ router.put(
       connection.vertices = vertices;
       connection.changed("vertices", true);
       await connection.save();
-      await touchCanvasTimestamp(canvasId);
+      await afterCommit("timestamp touch", () =>
+        touchCanvasTimestamp(canvasId),
+      );
 
       res.status(200).json({
         success: true,
         vertex: vertices[vertexIndex],
       });
 
-      socketService.emitToRoom(canvasId, "vertexUpdated", {
-        connectionId: connection.id,
-        vertexId: vertices[vertexIndex].id,
-        x: vertices[vertexIndex].x,
-        y: vertices[vertexIndex].y,
-      });
+      await afterCommit("broadcast", () =>
+        socketService.emitToRoom(canvasId, "vertexUpdated", {
+          connectionId: connection.id,
+          vertexId: vertices[vertexIndex].id,
+          x: vertices[vertexIndex].x,
+          y: vertices[vertexIndex].y,
+        }),
+      );
     } catch (error) {
+      if (res.headersSent) {
+        console.error("Failed after update vertex responded:", error);
+        return;
+      }
       if (
         respondCanvasMutationError(res, error, {
           NOT_AUTHORIZED:
@@ -3697,6 +3756,7 @@ router.put(
 router.delete(
   "/:canvasId/connections/:connectionId/vertices/:vertexId",
   protect,
+  rejectMalformedConnectionId,
   async (req, res) => {
     try {
       const { canvasId, connectionId, vertexId } = req.params;
@@ -3729,7 +3789,9 @@ router.delete(
       connection.vertices = filteredVertices;
       connection.changed("vertices", true);
       await connection.save();
-      await touchCanvasTimestamp(canvasId);
+      await afterCommit("timestamp touch", () =>
+        touchCanvasTimestamp(canvasId),
+      );
 
       res.status(200).json({
         success: true,
@@ -3737,11 +3799,17 @@ router.delete(
         connection: connection.toJSON(),
       });
 
-      socketService.emitToRoom(canvasId, "vertexDeleted", {
-        connectionId: connection.id,
-        vertexId,
-      });
+      await afterCommit("broadcast", () =>
+        socketService.emitToRoom(canvasId, "vertexDeleted", {
+          connectionId: connection.id,
+          vertexId,
+        }),
+      );
     } catch (error) {
+      if (res.headersSent) {
+        console.error("Failed after delete vertex responded:", error);
+        return;
+      }
       if (
         respondCanvasMutationError(res, error, {
           NOT_AUTHORIZED:
