@@ -59,6 +59,8 @@ const VersusFlowPanelContent: Component = () => {
 
     // Determine current view
     const isInDraftView = createMemo(() => !!params.draftId);
+    // draftState().draftId is the server's (lowercase) spelling; compare the
+    // route's id in it, so a mixed-case link still matches its own game.
     const isInSeries = createMemo(() => !!params.id && !params.linkToken);
 
     // Anything but a captain seat (including no participant at all) is
@@ -339,7 +341,7 @@ const VersusFlowPanelContent: Component = () => {
                     isInDraftView() &&
                     draftState()?.draft &&
                     callbacks() &&
-                    !callbacks()?.draftStarted() &&
+                    !callbacks()?.gameSettingsLocked() &&
                     !draftState()?.completed &&
                     canEditGameSettings()
                 }
@@ -366,7 +368,7 @@ const VersusFlowPanelContent: Component = () => {
                     isInDraftView() &&
                     draftState()?.completed &&
                     draftState()?.draft &&
-                    draftState()?.draftId === params.draftId
+                    draftState()?.draftId === params.draftId?.toLowerCase()
                 }
             >
                 <div class="flex justify-center px-3 pt-4">
@@ -391,7 +393,7 @@ const VersusFlowPanelContent: Component = () => {
                 when={
                     isInDraftView() &&
                     draftState()?.draft &&
-                    draftState()?.draftId === params.draftId &&
+                    draftState()?.draftId === params.draftId?.toLowerCase() &&
                     callbacks() &&
                     !isSpectator()
                 }
@@ -454,8 +456,9 @@ const VersusFlowPanelContent: Component = () => {
                     onClose={() => setShowEditDialog(false)}
                     versusDraft={versusDraft()!}
                     onSuccess={() => {
+                        // The key VersusDraftView reads the series under.
                         queryClient.invalidateQueries({
-                            queryKey: ["versus", params.id]
+                            queryKey: ["versusDraft", params.id]
                         });
                     }}
                 />

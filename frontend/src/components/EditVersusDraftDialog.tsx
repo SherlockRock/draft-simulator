@@ -10,6 +10,7 @@ import { DisabledChampionsReadOnly } from "./DisabledChampionsReadOnly";
 import { VersusDraft } from "../utils/schemas";
 import { StyledSelect } from "./StyledSelect";
 import { editVersusDraft } from "../utils/actions";
+import { ApiError } from "../utils/apiClient";
 
 interface EditVersusDraftDialogProps {
     isOpen: () => boolean;
@@ -41,7 +42,12 @@ export const EditVersusDraftDialog = (props: EditVersusDraftDialogProps) => {
             props.onClose();
         },
         onError: (error: Error) => {
-            toast.error("Failed to update versus draft");
+            // The server says why it refused (a length change after Game 1
+            // started, a type change after Game 2 started).
+            toast.error(
+                (error instanceof ApiError && error.serverMessage) ||
+                    "Failed to update versus draft"
+            );
             console.error(error);
         }
     }));
