@@ -93,6 +93,13 @@ const Draft = sequelize.define("Draft", {
     allowNull: false,
     defaultValue: 0,
   },
+  // Versus: picks locked so far (the next pick's index). `picks` also holds
+  // the pending selection, so restart recovery reads progress from here.
+  lockedPickCount: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0,
+  },
   lastPickMutationId: {
     type: DataTypes.UUID,
     allowNull: true,

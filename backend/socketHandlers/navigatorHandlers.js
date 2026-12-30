@@ -1,4 +1,5 @@
 const log = require("../utils/logger");
+const sequelize = require("../config/database");
 const NavigatorSession = require("../models/NavigatorSession");
 const NavigatorDraft = require("../models/NavigatorDraft");
 const NavigatorEvent = require("../models/NavigatorEvent");
@@ -8,6 +9,7 @@ const navigatorEngine = require("../services/navigatorEngine");
 // so test-time spies on navigatorEngine.computeForDraft are honoured.
 const { getOurSideForGame } = require("../utils/navigatorSide");
 const { getTurn, TOTAL_TURNS } = require("../utils/navigatorTurns");
+const { NAVIGATOR_JOIN_ERROR_CODES: JOIN_CODES } = require("@draft-sim/shared-types");
 
 // Per-session engine job version. Bumped on every pick/ban/undo. Results whose
 // job version is behind the session's current version are dropped.
@@ -31,26 +33,57 @@ function getRoomName(sessionId) {
   return `navigator:${sessionId}`;
 }
 
-function emitNavigatorError(socket, error) {
-  socket.emit("navigatorError", { error });
+// `joinMeta` is set only for navigatorJoin: the error then names the join it
+// answers (event, sessionId, joinId) and carries a code saying whether a retry
+// can help. Errors from other handlers keep the plain `{ error }` shape.
+function emitNavigatorError(
+  socket,
+  error,
+  joinMeta = null,
+  code = JOIN_CODES.transient,
+) {
+  socket.emit("navigatorError", joinMeta ? { error, code, ...joinMeta } : { error });
 }
 
-async function findOwnedSession(sessionId, socket) {
+function joinMetaFor(data) {
+  const { sessionId, joinId } = data || {};
+  const meta = { event: "navigatorJoin" };
+  if (typeof sessionId === "string") meta.sessionId = sessionId;
+  if (typeof joinId === "string") meta.joinId = joinId;
+  return meta;
+}
+
+async function findOwnedSession(sessionId, socket, joinMeta = null) {
   const userId = getSocketUserId(socket);
 
   if (!userId) {
-    emitNavigatorError(socket, "Authentication required");
+    emitNavigatorError(
+      socket,
+      "Authentication required",
+      joinMeta,
+      JOIN_CODES.unauthenticated,
+    );
     return null;
   }
 
   const session = await NavigatorSession.findByPk(sessionId);
   if (!session) {
-    emitNavigatorError(socket, "Navigator session not found");
+    emitNavigatorError(
+      socket,
+      "Navigator session not found",
+      joinMeta,
+      JOIN_CODES.notFound,
+    );
     return null;
   }
 
   if (session.user_id !== userId) {
-    emitNavigatorError(socket, "Not authorized");
+    emitNavigatorError(
+      socket,
+      "Not authorized",
+      joinMeta,
+      JOIN_CODES.notAuthorized,
+    );
     return null;
   }
 
@@ -85,7 +118,7 @@ async function findSessionDraft(sessionId, draftId) {
   });
 }
 
-async function listDraftEvents(draftId) {
+async function listDraftEvents(draftId, transaction) {
   return NavigatorEvent.findAll({
     where: { navigator_draft_id: draftId },
     order: [
@@ -93,6 +126,7 @@ async function listDraftEvents(draftId) {
       ["slot", "ASC"],
       ["id", "ASC"],
     ],
+    transaction,
   });
 }
 
@@ -105,12 +139,22 @@ async function listDraftEvents(draftId) {
 //                     when false (default), look up the current draft via findCurrentDraft.
 //   fetchEvents     — when true (default), listDraftEvents for the resolved draft (or [] if no draft).
 //                     when false, events: null.
+//   joinMeta        — navigatorJoin only: correlate the emitted errors with the join (see emitNavigatorError).
 async function loadAuthorizedContext(socket, data, options = {}) {
-  const { requireDraftId = false, fetchEvents = true } = options;
+  const {
+    requireDraftId = false,
+    fetchEvents = true,
+    joinMeta = null,
+  } = options;
   const { sessionId, draftId } = data || {};
 
   if (!sessionId) {
-    emitNavigatorError(socket, "sessionId is required");
+    emitNavigatorError(
+      socket,
+      "sessionId is required",
+      joinMeta,
+      JOIN_CODES.invalidRequest,
+    );
     return null;
   }
   if (requireDraftId && !draftId) {
@@ -118,7 +162,7 @@ async function loadAuthorizedContext(socket, data, options = {}) {
     return null;
   }
 
-  const session = await findOwnedSession(sessionId, socket);
+  const session = await findOwnedSession(sessionId, socket, joinMeta);
   if (!session) return null;
 
   let draft;
@@ -151,10 +195,177 @@ function takenChampionIds(events) {
   return new Set((events || []).map((event) => event.champion_id));
 }
 
-async function findLatestSnapshot(draftId) {
+// A stale rejection carries everything its resync needs, read inside the
+// locked transaction. Nothing is awaited between the commit and the resync
+// emit, so a later turn (which waits on this lock) cannot commit and
+// broadcast first and then be rolled back by this older `resync: true`.
+async function staleRejection(error, draft, events, transaction) {
+  const snapshot = await findLatestSnapshot(draft.id, transaction);
+  return { error, draft, events, snapshot };
+}
+
+// Records one turn (a ban, a solo pick or a pair pick) as a single atomic
+// step. The draft row is locked FOR UPDATE, so every pick/ban for a draft
+// queues behind the one in flight, across tabs and processes. Under the lock
+// the handler re-reads the events and requires the draft to be open and the
+// submitted slot to be the expected next turn (events fill slots 0..n-1, so
+// the next slot is the event count), then writes the 1 or 2 events and the
+// completion status in the same transaction. A stale replay from a second
+// tab, or the loser of two concurrent submissions, therefore writes nothing.
+//
+// Resolves to { draft, events } on success, or { error, draft?, events? } on
+// rejection; when draft and events are present the rejection was stale and
+// the caller sends them back so the client can resync.
+async function appendTurnEvents({ sessionId, draftId, eventType, firstSlot, championIds }) {
+  return sequelize.transaction(async (transaction) => {
+    const draft = await NavigatorDraft.findOne({
+      where: { id: draftId, session_id: sessionId },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    if (!draft) {
+      return { error: "Navigator draft not found" };
+    }
+
+    const priorEvents = await listDraftEvents(draftId, transaction);
+    if (draft.status === "completed" || priorEvents.length >= TOTAL_TURNS) {
+      return staleRejection("This draft is already complete", draft, priorEvents, transaction);
+    }
+    const expectedSlot = priorEvents.length;
+    if (firstSlot !== expectedSlot) {
+      return staleRejection(
+        `Slot ${firstSlot} is not the next turn (next is slot ${expectedSlot}); refreshed to the current draft`,
+        draft,
+        priorEvents,
+        transaction,
+      );
+    }
+
+    // Reject a champion already reflected in the engine's wire root state
+    // (any persisted pick or ban, either side) before it can produce a
+    // duplicate-champion state the engine rejects as invalid input.
+    const taken = takenChampionIds(priorEvents);
+    for (const id of championIds) {
+      if (taken.has(id)) {
+        return { error: `Champion ${id} is already picked or banned` };
+      }
+    }
+
+    for (let i = 0; i < championIds.length; i++) {
+      const slot = firstSlot + i;
+      await NavigatorEvent.create(
+        {
+          navigator_draft_id: draftId,
+          event_type: eventType,
+          slot,
+          side: getTurn(slot).side,
+          champion_id: championIds[i],
+          user_injected: false,
+        },
+        { transaction },
+      );
+    }
+
+    const events = await listDraftEvents(draftId, transaction);
+    if (events.length >= TOTAL_TURNS && draft.status !== "completed") {
+      draft.status = "completed";
+      await draft.save({ transaction });
+    }
+    return { draft, events };
+  });
+}
+
+// Removes the last turn's event (the highest slot) as one atomic step, under
+// the same draft row lock as appendTurnEvents, so an undo can never delete a
+// row between a pick's locked read and its insert. Slots, not timestamps,
+// decide which row is last: both rows of a pair pick can share a createdAt.
+// One undo removes one row, so undoing a pair takes two undos, as before.
+//
+// A completed draft is not reopened: the UI shows no undo once a draft is
+// complete (the between-games panel replaces the columns), and reopening
+// would race navigatorNextGame. A stale undo (completed, or nothing left) is
+// rejected with the current draft and events so the client can resync.
+//
+// Resolves to the same { draft, events } / { error, draft?, events? } shape
+// as appendTurnEvents.
+async function removeLastTurnEvent({ sessionId, draftId }) {
+  return sequelize.transaction(async (transaction) => {
+    const draft = await NavigatorDraft.findOne({
+      where: { id: draftId, session_id: sessionId },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    if (!draft) {
+      return { error: "Navigator draft not found" };
+    }
+
+    if (draft.status === "completed") {
+      const events = await listDraftEvents(draftId, transaction);
+      return staleRejection(
+        "This draft is already complete; undo is not available",
+        draft,
+        events,
+        transaction,
+      );
+    }
+
+    const lastEvent = await NavigatorEvent.findOne({
+      where: { navigator_draft_id: draftId },
+      order: [
+        ["slot", "DESC"],
+        ["createdAt", "DESC"],
+        ["id", "DESC"],
+      ],
+      transaction,
+    });
+    if (!lastEvent) {
+      return staleRejection("No navigator events to undo", draft, [], transaction);
+    }
+
+    await lastEvent.destroy({ transaction });
+    const events = await listDraftEvents(draftId, transaction);
+    return { draft, events };
+  });
+}
+
+// Runs after the transaction has settled: a rejected turn gets a
+// navigatorError, plus the current draft and events when it was stale, so
+// the client drops its optimistic view; an accepted one is broadcast and
+// recomputed exactly as before. The resync carries `resync: true`, which
+// tells the client to take the events as-is even when the list is shorter
+// than its own (it missed an undo); it applies only to the client's own
+// current draft.
+async function finishTurn(io, socket, session, sessionId, outcome) {
+  if (outcome.error) {
+    emitNavigatorError(socket, outcome.error);
+    if (outcome.draft && outcome.events) {
+      // Read inside the lock (staleRejection); no await before this emit.
+      const snapshot = toClientSnapshot(outcome.snapshot ?? null);
+      socket.emit("navigatorDraftUpdate", {
+        draft: outcome.draft,
+        events: outcome.events,
+        resync: true,
+        // An explicit null snapshot means "compute failed" to the client, so
+        // the field is left out when there is none.
+        ...(snapshot ? { snapshot } : {}),
+      });
+    }
+    return;
+  }
+
+  const { draft, events } = outcome;
+  await emitDraftUpdate(io, sessionId, { draft, events });
+
+  const version = bumpVersion(sessionId);
+
+  await recomputeAndBroadcast(io, socket, session, draft, events, version);
+}
+
+async function findLatestSnapshot(draftId, transaction) {
   return NavigatorSnapshot.findOne({
     where: { navigator_draft_id: draftId },
     order: [["createdAt", "DESC"]],
+    ...(transaction ? { transaction } : {}),
   });
 }
 
@@ -283,8 +494,9 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
     wrapSocketHandler(socket, eventName, handler, "navigator");
 
   wrap("navigatorJoin", async (data = {}) => {
+    const joinMeta = joinMetaFor(data);
     try {
-      const ctx = await loadAuthorizedContext(socket, data);
+      const ctx = await loadAuthorizedContext(socket, data, { joinMeta });
       if (!ctx) return;
       const { session, draft, events } = ctx;
       const { sessionId } = data;
@@ -297,6 +509,8 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
       socket.join(getRoomName(sessionId));
       socket.emit("navigatorJoinResponse", {
         success: true,
+        sessionId: joinMeta.sessionId,
+        joinId: joinMeta.joinId,
         session,
         draft,
         events,
@@ -305,7 +519,12 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
       });
     } catch (error) {
       console.error("Error in navigatorJoin:", error);
-      emitNavigatorError(socket, "Failed to join navigator session");
+      emitNavigatorError(
+        socket,
+        "Failed to join navigator session",
+        joinMeta,
+        JOIN_CODES.transient,
+      );
     }
   });
 
@@ -329,9 +548,10 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
 
       const ctx = await loadAuthorizedContext(socket, data, {
         requireDraftId: true,
+        fetchEvents: false,
       });
       if (!ctx) return;
-      const { session, draft, events: priorEvents } = ctx;
+      const { session } = ctx;
       const { sessionId, draftId } = data;
 
       // Validate each slot is a pick turn.
@@ -348,47 +568,20 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         }
       }
 
-      // Reject a champion already reflected in the engine's wire root state
-      // (any persisted pick or ban, either side) before it can produce a
-      // duplicate-champion state the engine rejects as invalid input.
       if (championIds.length === 2 && championIds[0] === championIds[1]) {
         emitNavigatorError(socket, "A pair pick needs two different champions");
         return;
       }
-      const taken = takenChampionIds(priorEvents);
-      for (const id of championIds) {
-        if (taken.has(id)) {
-          emitNavigatorError(socket, `Champion ${id} is already picked or banned`);
-          return;
-        }
-      }
 
-      // Persist 1 or 2 NavigatorEvent rows for this turn.
-      for (let i = 0; i < championIds.length; i++) {
-        const slot = firstSlot + i;
-        const turn = getTurn(slot);
-        await NavigatorEvent.create({
-          navigator_draft_id: draftId,
-          event_type: "pick",
-          slot,
-          side: turn.side,
-          champion_id: championIds[i],
-          user_injected: false,
-        });
-      }
-
-      const events = await listDraftEvents(draft.id);
-
-      if (events.length >= TOTAL_TURNS && draft.status !== "completed") {
-        draft.status = "completed";
-        await draft.save();
-      }
-
-      await emitDraftUpdate(io, sessionId, { draft, events });
-
-      const version = bumpVersion(sessionId);
-
-      await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      // Turn check and 1 or 2 NavigatorEvent rows, atomically.
+      const outcome = await appendTurnEvents({
+        sessionId,
+        draftId,
+        eventType: "pick",
+        firstSlot,
+        championIds,
+      });
+      await finishTurn(io, socket, session, sessionId, outcome);
     } catch (error) {
       console.error("Error in navigatorPick:", error);
       emitNavigatorError(socket, "Failed to record pick");
@@ -413,9 +606,10 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
 
       const ctx = await loadAuthorizedContext(socket, data, {
         requireDraftId: true,
+        fetchEvents: false,
       });
       if (!ctx) return;
-      const { session, draft, events: priorEvents } = ctx;
+      const { session } = ctx;
       const { sessionId, draftId } = data;
 
       const turn = getTurn(slot);
@@ -428,32 +622,14 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         return;
       }
 
-      if (takenChampionIds(priorEvents).has(championId)) {
-        emitNavigatorError(socket, `Champion ${championId} is already picked or banned`);
-        return;
-      }
-
-      await NavigatorEvent.create({
-        navigator_draft_id: draftId,
-        event_type: "ban",
-        slot,
-        side: turn.side,
-        champion_id: championId,
-        user_injected: false,
+      const outcome = await appendTurnEvents({
+        sessionId,
+        draftId,
+        eventType: "ban",
+        firstSlot: slot,
+        championIds: [championId],
       });
-
-      const events = await listDraftEvents(draft.id);
-
-      if (events.length >= TOTAL_TURNS && draft.status !== "completed") {
-        draft.status = "completed";
-        await draft.save();
-      }
-
-      await emitDraftUpdate(io, sessionId, { draft, events });
-
-      const version = bumpVersion(sessionId);
-
-      await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      await finishTurn(io, socket, session, sessionId, outcome);
     } catch (error) {
       console.error("Error in navigatorBan:", error);
       emitNavigatorError(socket, "Failed to record ban");
@@ -513,32 +689,11 @@ function setupNavigatorHandlers(io, socket, wrapSocketHandler) {
         fetchEvents: false,
       });
       if (!ctx) return;
-      const { session, draft } = ctx;
+      const { session } = ctx;
       const { sessionId, draftId } = data;
 
-      const lastEvent = await NavigatorEvent.findOne({
-        where: { navigator_draft_id: draftId },
-        order: [
-          ["createdAt", "DESC"],
-          ["id", "DESC"],
-        ],
-      });
-
-      if (!lastEvent) {
-        emitNavigatorError(socket, "No navigator events to undo");
-        return;
-      }
-
-      await lastEvent.destroy();
-
-      const events = await listDraftEvents(draft.id);
-      await emitDraftUpdate(io, sessionId, {
-        draft,
-        events,
-      });
-
-      const version = bumpVersion(sessionId);
-      await recomputeAndBroadcast(io, socket, session, draft, events, version);
+      const outcome = await removeLastTurnEvent({ sessionId, draftId });
+      await finishTurn(io, socket, session, sessionId, outcome);
     } catch (error) {
       console.error("Error in navigatorUndo:", error);
       emitNavigatorError(socket, "Failed to undo navigator event");

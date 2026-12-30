@@ -275,6 +275,8 @@ function mount(
         currentMeta: () => stateOf().snapshot?.meta ?? null,
         engineHeartbeat: () => null,
         joinSession: vi.fn(),
+        joinError: () => null,
+        retryJoin: vi.fn(),
         leaveSession: vi.fn(),
         emitPickStep,
         emitBan,

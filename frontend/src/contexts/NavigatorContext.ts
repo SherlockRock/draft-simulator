@@ -153,6 +153,11 @@ export interface NavigatorWorkflowContextValue {
      *  or none received yet). Cleared by the final snapshot and by any event change. */
     engineHeartbeat: Accessor<LiveHeartbeat | null>;
     joinSession: (sessionId: string) => void;
+    /** Why the route's session could not be joined on this connection, or
+     *  null. `retryable` marks a transient failure that retryJoin may fix. */
+    joinError: Accessor<{ reason: string; retryable: boolean } | null>;
+    /** Join the route's session again after a transient join failure. */
+    retryJoin: () => void;
     leaveSession: () => void;
     emitPickStep: (draftId: string, championIds: string[], firstSlot: number) => void;
     emitBan: (draftId: string, championId: string, slot: number) => void;

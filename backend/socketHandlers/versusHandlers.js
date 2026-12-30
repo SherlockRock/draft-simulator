@@ -6,7 +6,9 @@ const {
   initializeState,
   getState,
   removeState,
+  PICK_COUNT,
 } = require("../services/versusStateManager");
+const { enqueue } = require("../services/versusDraftQueue");
 const {
   getEffectivePickOrder,
   getPicksArrayIndex,
@@ -20,6 +22,7 @@ const {
 const { getEffectiveSide } = require("@draft-sim/shared-types");
 const crypto = require("crypto");
 const { contentEditStamp } = require("../services/draftEdits");
+const { canonicalDraftId } = require("../utils/draftId");
 
 // "Changed since your last visit" on canvases showing this game: a signed-in
 // player's edit is stamped with their id. Anonymous players and the timer do
@@ -33,8 +36,17 @@ function uuidv4() {
   return crypto.randomUUID();
 }
 
+// Sent for a draft id that is not a UUID in canonical form (see utils/draftId).
+const INVALID_DRAFT_ID = "Invalid draft id";
+
 // The chat input's maxLength.
 const MAX_CHAT_LENGTH = 500;
+
+// No pick is left to time: pausing or resuming would install a timer at the
+// terminal index that nothing ever clears.
+function isDraftOver(draft, state) {
+  return draft.completed || state.currentPickIndex >= PICK_COUNT;
+}
 
 function isCaptainRole(role) {
   return role === "team1_captain" || role === "team2_captain";
@@ -314,6 +326,15 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       const visitorId = socket.user?.id || socket.id;
 
+      // A socket that already holds a role gives it up first, as
+      // versusReleaseRole does (a spectator auto-joined by versusJoin picks a
+      // captain seat without releasing). Same synchronous step as the
+      // availability check and the add, so no other select runs in between.
+      const previous = versusSessionManager.removeParticipant(
+        versusDraftId,
+        socket.id,
+      );
+
       // Add participant to memory session
       const participant = versusSessionManager.addParticipant(
         versusDraftId,
@@ -323,6 +344,14 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       );
 
       log.debug(`Visitor ${visitorId} selected role: ${role}`);
+
+      // Spend the old seat's reclaim token so it cannot take that seat back.
+      if (previous?.participantId) {
+        await VersusParticipant.update(
+          { reclaimToken: null },
+          { where: { id: previous.participantId } },
+        );
+      }
 
       // For captain roles, clear old reclaim tokens before saving new one
       // This invalidates any previous claim to this role
@@ -595,10 +624,16 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
     }
   });
 
+  // The draft whose room this socket joined last (canonical id), so leaving
+  // needs no id from the client.
+  let joinedDraftId = null;
+
   // Join versus draft room (for draft view)
   wrap("joinVersusDraft", async (data) => {
     try {
-      const { versusDraftId, draftId, role, participantId } = data;
+      const { versusDraftId, role } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
 
       // Leave any previous draft rooms before joining the new one
       // (prevents receiving stale events from old draft rooms when navigating between games)
@@ -608,9 +643,11 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
         }
       }
 
-      // Join rooms
+      // Join rooms. Before the queued task below: a free queued ahead of it
+      // re-checks the room and keeps the state of a draft someone just joined.
       socket.join(`versus:${versusDraftId}`);
       socket.join(`draft:${draftId}`);
+      joinedDraftId = draftId;
 
       log.debug(
         `${socket.id} joined versus:${versusDraftId} and draft:${draftId} as ${role}`,
@@ -619,10 +656,17 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
       // Update participant's last seen
       versusSessionManager.updateLastSeen(versusDraftId, socket.id);
 
-      // Initialize or get draft state
-      const draft = await Draft.findByPk(draftId);
-      if (draft) {
-        const state = initializeState(draftId, draft.picks, draft.firstPick);
+      // Rebuild (after a restart or a free) or read the state, on the draft's
+      // queue: the sync then reflects every change queued before it.
+      await enqueue(draftId, async () => {
+        // Left the draft (another game, the series overview) while this task
+        // waited: its sync would overwrite whatever the client shows now.
+        if (!socket.rooms.has(`draft:${draftId}`)) return;
+        const draft = await Draft.findByPk(draftId);
+        if (!draft) return;
+        // And again after the lookup: the socket may have moved on during it.
+        if (!socket.rooms.has(`draft:${draftId}`)) return;
+        const state = initializeState(draftId, draft);
 
         // Send current state to joining client
         socket.emit("draftStateSync", {
@@ -642,91 +686,157 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           firstPick: draft.firstPick,
           blueSideTeam: draft.blueSideTeam,
         });
-      }
+      });
     } catch (error) {
       console.error("Error joining versus draft:", error);
       socket.emit("error", { message: "Failed to join versus draft" });
     }
   });
 
+  // Leave the draft view (back to the series overview, or another page).
+  // Leaves only the draft room: the series overview still listens on
+  // versus:<id>. An empty draft room lets the idle sweep free the draft.
+  wrap("leaveVersusDraft", async () => {
+    if (joinedDraftId === null) return;
+    socket.leave(`draft:${joinedDraftId}`);
+    log.debug(`${socket.id} left draft:${joinedDraftId}`);
+    joinedDraftId = null;
+  });
+
   // Set game settings (first pick, side assignment)
   wrap("versusSetGameSettings", async (data) => {
     try {
-      const { versusDraftId, draftId, firstPick, blueSideTeam } = data;
+      const { versusDraftId, firstPick, blueSideTeam } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
 
-      // Get participant info
-      const participant = versusSessionManager.getParticipantBySocket(
-        versusDraftId,
-        socket.id,
-      );
+      // On the draft's queue: Ready, selections and locks queued before this
+      // run first, and those queued after see the stored settings.
+      await enqueue(draftId, async () => {
+        const participant = versusSessionManager.getParticipantBySocket(
+          versusDraftId,
+          socket.id,
+        );
+        const isCaptain = isCaptainRole(participant?.role);
 
-      const isCaptain =
-        participant?.role === "team1_captain" ||
-        participant?.role === "team2_captain";
-
-      // Load versus draft for owner check
-      const versusDraft = await VersusDraft.findByPk(versusDraftId);
-      if (!versusDraft) {
-        return socket.emit("error", { message: "Versus draft not found" });
-      }
-
-      const isOwner = socket.user?.id === versusDraft.owner_id;
-
-      if (!isCaptain && !isOwner) {
-        return socket.emit("error", {
-          message: "Only captains and owner can change game settings",
-        });
-      }
-
-      const draft = await Draft.findByPk(draftId);
-      // A captain or owner of one series must not edit another series' games.
-      if (!draft || draft.versus_draft_id !== versusDraftId) {
-        return socket.emit("error", { message: "Draft not found" });
-      }
-
-      // Don't allow changes after draft has started
-      const state = getState(draftId);
-      if (
-        state &&
-        state.timerStartedAt !== null &&
-        state.currentPickIndex > 0
-      ) {
-        return socket.emit("error", {
-          message: "Cannot change settings after draft has started",
-        });
-      }
-
-      // Update fields
-      if (firstPick !== undefined && ["blue", "red"].includes(firstPick)) {
-        draft.firstPick = firstPick;
-        if (state) {
-          state.firstPick = firstPick;
+        // Load versus draft for owner check
+        const versusDraft = await VersusDraft.findByPk(versusDraftId);
+        if (!versusDraft) {
+          return socket.emit("error", { message: "Versus draft not found" });
         }
-      }
-      if (blueSideTeam !== undefined && [1, 2].includes(blueSideTeam)) {
-        draft.blueSideTeam = blueSideTeam;
-      }
 
-      Object.assign(draft, versusEditStamp(socket));
-      await draft.save();
+        const isOwner = socket.user?.id === versusDraft.owner_id;
 
-      // Broadcast to draft room
-      io.to(`draft:${draftId}`).emit("gameSettingsUpdate", {
-        draftId,
-        firstPick: draft.firstPick,
-        blueSideTeam: draft.blueSideTeam,
-      });
+        if (!isCaptain && !isOwner) {
+          return socket.emit("error", {
+            message: "Only captains and owner can change game settings",
+          });
+        }
 
-      // Also broadcast to versus room so series overview updates
-      const updatedVersusDraft = await VersusDraft.findByPk(versusDraftId, {
-        include: [{ model: Draft, as: "Drafts" }],
-        order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
-      });
-      if (updatedVersusDraft) {
-        io.to(`versus:${versusDraftId}`).emit("versusSeriesUpdate", {
-          versusDraft: updatedVersusDraft.toJSON(),
+        const draft = await Draft.findByPk(draftId);
+        // A captain or owner of one series must not edit another series' games.
+        if (!draft || draft.versus_draft_id !== versusDraftId) {
+          return socket.emit("error", { message: "Draft not found" });
+        }
+
+        // Don't allow changes once the draft has started and is unfinished:
+        // the order decides which slot each pick sits in. A draft rebuilt
+        // after a restart has no timer yet but keeps its locked picks.
+        const state = getState(draftId);
+        if (
+          !draft.completed &&
+          ((state?.currentPickIndex ?? 0) > 0 ||
+            (state?.timerStartedAt ?? null) !== null ||
+            draft.lockedPickCount > 0)
+        ) {
+          // The client applied the change optimistically: give it the
+          // stored settings back, for the draft view and the series overview.
+          socket.emit("gameSettingsUpdate", {
+            draftId,
+            firstPick: draft.firstPick,
+            blueSideTeam: draft.blueSideTeam,
+          });
+          const storedSeries = await VersusDraft.findByPk(versusDraftId, {
+            include: [{ model: Draft, as: "Drafts" }],
+            order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
+          });
+          if (storedSeries) {
+            socket.emit("versusSeriesUpdate", {
+              versusDraft: storedSeries.toJSON(),
+            });
+          }
+          return socket.emit("error", {
+            message: "Cannot change settings after draft has started",
+          });
+        }
+
+        const before = {
+          firstPick: draft.firstPick || "blue",
+          blueSideTeam: draft.blueSideTeam,
+        };
+        if (firstPick !== undefined && ["blue", "red"].includes(firstPick)) {
+          draft.firstPick = firstPick;
+        }
+        if (blueSideTeam !== undefined && [1, 2].includes(blueSideTeam)) {
+          draft.blueSideTeam = blueSideTeam;
+        }
+
+        // A selection made before the start (or kept across a restart) sits
+        // in the slot the old order gave pick 0. Nothing is locked here, so
+        // it is the pending one. Under a new first pick that slot is the
+        // other side's later pick, and after a side swap the captain who
+        // chose it plays the other side: either way it would block the side
+        // now on the clock. Clear it with the change. Resending the stored
+        // settings (sides alternating again on entry) changes nothing.
+        const changed =
+          (draft.firstPick || "blue") !== before.firstPick ||
+          draft.blueSideTeam !== before.blueSideTeam;
+        let clearedSelection = false;
+        if (changed && !draft.completed && Array.isArray(draft.picks)) {
+          const slot = getPicksArrayIndex(0, before.firstPick);
+          if (draft.picks[slot]) {
+            const picks = [...draft.picks];
+            picks[slot] = "";
+            draft.picks = picks;
+            clearedSelection = true;
+          }
+        }
+
+        Object.assign(draft, versusEditStamp(socket));
+        // Live state and clients see the change only once it is stored.
+        await draft.save();
+        if (state) state.firstPick = draft.firstPick;
+
+        if (clearedSelection) {
+          io.to(`draft:${draftId}`).emit("draftUpdate", {
+            draftId,
+            picks: draft.picks,
+            currentPickIndex: state?.currentPickIndex ?? 0,
+            timerStartedAt: state?.timerStartedAt ?? null,
+            isPaused: state?.isPaused ?? false,
+            completed: draft.completed,
+            completedAt: draft.completedAt,
+          });
+        }
+
+        // Broadcast to draft room
+        io.to(`draft:${draftId}`).emit("gameSettingsUpdate", {
+          draftId,
+          firstPick: draft.firstPick,
+          blueSideTeam: draft.blueSideTeam,
         });
-      }
+
+        // Also broadcast to versus room so series overview updates
+        const updatedVersusDraft = await VersusDraft.findByPk(versusDraftId, {
+          include: [{ model: Draft, as: "Drafts" }],
+          order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
+        });
+        if (updatedVersusDraft) {
+          io.to(`versus:${versusDraftId}`).emit("versusSeriesUpdate", {
+            versusDraft: updatedVersusDraft.toJSON(),
+          });
+        }
+      });
     } catch (error) {
       console.error("Error setting game settings:", error);
       socket.emit("error", { message: "Failed to update game settings" });
@@ -736,17 +846,19 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Captain ready
   wrap("captainReady", async (data) => {
     try {
-      const { draftId } = data;
-      const state = getState(draftId);
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
-
-      {
-        const { team, error } = await loadCaptain(draftId);
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
+        const { draft, team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
-        // Already running: a repeat ready must not restart the draft.
+        // Already running: a repeat ready must not restart the draft. Nor
+        // may readying a completed one.
         if (state.timerStartedAt !== null) return;
+        if (state.currentPickIndex >= PICK_COUNT) return;
         state.readyStatus[team] = true;
         // Broadcast ready update
         io.to(`draft:${draftId}`).emit("readyUpdate", {
@@ -755,19 +867,21 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           redReady: state.readyStatus.red,
         });
 
-        // If both ready, start draft
+        // If both ready, start draft with the stored order. currentPickIndex
+        // stays where the locked picks left it: 0 for a new draft, the next
+        // pick for one rebuilt after a restart or a freed pause.
         if (state.readyStatus.blue && state.readyStatus.red) {
+          state.firstPick = draft.firstPick || "blue";
           state.timerStartedAt = Date.now();
-          state.currentPickIndex = 0;
 
           io.to(`draft:${draftId}`).emit("draftStarted", {
             draftId,
             timerStartedAt: state.timerStartedAt,
             currentPickIndex: state.currentPickIndex,
-            firstPick: state.firstPick || "blue",
+            firstPick: state.firstPick,
           });
         }
-      }
+      });
     } catch (error) {
       console.error("Error handling captain ready:", error);
       socket.emit("error", { message: "Failed to process ready status" });
@@ -777,17 +891,15 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Captain unready
   wrap("captainUnready", async (data) => {
     try {
-      const { draftId } = data;
-      const state = getState(draftId);
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
-
-      {
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
         const { team, error } = await loadCaptain(draftId);
         if (error) return socket.emit("error", { message: error });
-        // Checked after the lookup: the other captain may have started the
-        // draft while it ran.
         if (state.timerStartedAt !== null) {
           return socket.emit("error", {
             message: "Cannot unready after draft has started",
@@ -799,7 +911,7 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
           blueReady: state.readyStatus.blue,
           redReady: state.readyStatus.red,
         });
-      }
+      });
     } catch (error) {
       console.error("Error handling captain unready:", error);
       socket.emit("error", { message: "Failed to process unready status" });
@@ -809,29 +921,31 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Lock in pick (manual)
   wrap("lockInPick", async (data) => {
     try {
-      const { draftId, pickIndex } = data;
-      // Pin the pick this click was for before any await: a second click, or
-      // the timer, can advance meanwhile, and the next pick may be ours too.
+      const { pickIndex } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      // The pick this click was for: a second click, or the timer, may lock
+      // it first, and the next pick may be ours too. Older clients send none:
+      // take the current pick on arrival.
       const expectedIndex = Number.isInteger(pickIndex)
         ? pickIndex
         : getState(draftId)?.currentPickIndex;
-      const { team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
-      const state = getState(draftId);
-      if (!state || state.timerStartedAt === null) {
-        return socket.emit("error", { message: "The draft has not started" });
-      }
-      if (state.isPaused || state.isCountingDown) {
-        return socket.emit("error", { message: "Draft is paused" });
-      }
-      const current = getEffectivePickOrder(state.firstPick || "blue")[
-        state.currentPickIndex
-      ];
-      if (!current || current.team !== team) {
-        return socket.emit("error", { message: "Not your turn" });
-      }
-      if (state.currentPickIndex !== expectedIndex) return; // already locked
-      await processPickLock(io, draftId, team, expectedIndex);
+      await enqueue(draftId, async () => {
+        const { team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
+        const state = getState(draftId);
+        if (!state || state.timerStartedAt === null) {
+          return socket.emit("error", { message: "The draft has not started" });
+        }
+        if (state.isPaused || state.isCountingDown) {
+          return socket.emit("error", { message: "Draft is paused" });
+        }
+        if (onTheClock(state) !== team) {
+          return socket.emit("error", { message: "Not your turn" });
+        }
+        if (state.currentPickIndex !== expectedIndex) return; // already locked
+        await lockCurrentPick(io, draftId, state);
+      });
     } catch (error) {
       console.error("Error locking in pick:", error);
       socket.emit("error", { message: "Failed to lock in pick" });
@@ -841,110 +955,102 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Versus pick (saves pending pick without advancing)
   wrap("versusPick", async (data, callback) => {
     try {
-      const { draftId, champion } = data;
-
-      const state = getState(draftId);
-      if (!state) {
-        return callback?.({ success: false, message: "Draft state not found" });
+      const { champion } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) {
+        return callback?.({ success: false, message: INVALID_DRAFT_ID });
       }
 
-      // Pin the pick this selection is for before any await.
-      const pickIndex = state.currentPickIndex;
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return callback?.({ success: false, message: error });
-      if (state.currentPickIndex !== pickIndex) {
-        return callback?.({ success: false, message: "Pick already locked" });
-      }
+      // The pick this selection is for: the one the client saw, as
+      // lockInPick does. A selection made just before a lock reached the
+      // client must not land in the next pick, which may be the same side's
+      // (double picks). Older clients send none: take the current pick on
+      // arrival.
+      const pickIndex = Number.isInteger(data.pickIndex)
+        ? data.pickIndex
+        : getState(draftId)?.currentPickIndex;
 
-      // Validate draft is not complete
-      const effectiveOrder = getEffectivePickOrder(state.firstPick || "blue");
-      if (state.currentPickIndex >= effectiveOrder.length) {
-        return callback?.({ success: false, message: "Draft is complete" });
-      }
+      // Validate and write in one task: side, turn and slot come from the
+      // state and settings as they are when it runs, after every earlier
+      // lock, settings change and Ready of this draft.
+      const result = await enqueue(draftId, async () => {
+        const state = getState(draftId);
+        if (!state) return { success: false, message: "Draft state not found" };
+        if (state.currentPickIndex !== pickIndex) {
+          return { success: false, message: "Pick already locked" };
+        }
+        const { draft, team, error } = await loadCaptain(draftId);
+        if (error) return { success: false, message: error };
 
-      // Validate not paused
-      if (state.isPaused) {
-        return callback?.({ success: false, message: "Draft is paused" });
-      }
+        const firstPick = state.firstPick || "blue";
+        const effectiveOrder = getEffectivePickOrder(firstPick);
+        if (state.currentPickIndex >= effectiveOrder.length) {
+          return { success: false, message: "Draft is complete" };
+        }
+        if (state.isPaused) {
+          return { success: false, message: "Draft is paused" };
+        }
+        if (effectiveOrder[state.currentPickIndex].team !== team) {
+          return { success: false, message: "Not your turn" };
+        }
 
-      // Validate it's this team's turn
-      const currentPick = effectiveOrder[state.currentPickIndex];
-      if (currentPick.team !== team) {
-        return callback?.({ success: false, message: "Not your turn" });
-      }
+        // Check if champion is already picked (excluding current pending slot)
+        const picksIndex = getPicksArrayIndex(state.currentPickIndex, firstPick);
+        if (draft.picks.some((p, idx) => idx !== picksIndex && p === champion)) {
+          return { success: false, message: "Champion already picked/banned" };
+        }
 
-      // Check if champion is already picked (excluding current pending slot)
-      const picksIndex = getPicksArrayIndex(
-        state.currentPickIndex,
-        state.firstPick || "blue",
-      );
-      const picksWithoutCurrent = draft.picks.filter(
-        (_, idx) => idx !== picksIndex,
-      );
-      if (picksWithoutCurrent.includes(champion)) {
-        return callback?.({
-          success: false,
-          message: "Champion already picked/banned",
-        });
-      }
+        // Check series restrictions (Fearless/Ironman modes) and disabled champions
+        if (draft.versus_draft_id) {
+          const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
+            include: [{ model: Draft, as: "Drafts" }],
+          });
 
-      // Check series restrictions (Fearless/Ironman modes) and disabled champions
-      if (draft.versus_draft_id) {
-        const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
-          include: [{ model: Draft, as: "Drafts" }],
-        });
+          if (versusDraft) {
+            const disabledChampions = versusDraft.disabledChampions || [];
+            if (disabledChampions.includes(champion)) {
+              return {
+                success: false,
+                message: "Champion is disabled for this series",
+              };
+            }
 
-        if (versusDraft) {
-          // Check disabled champions
-          const disabledChampions = versusDraft.disabledChampions || [];
-          if (disabledChampions.includes(champion)) {
-            return callback?.({
-              success: false,
-              message: "Champion is disabled for this series",
-            });
-          }
+            const restrictedChampions = getRestrictedChampions(
+              versusDraft.type,
+              versusDraft.Drafts,
+              draft.seriesIndex,
+            );
 
-          const restrictedChampions = getRestrictedChampions(
-            versusDraft.type,
-            versusDraft.Drafts,
-            draft.seriesIndex,
-          );
-
-          if (restrictedChampions.includes(champion)) {
-            return callback?.({
-              success: false,
-              message: "Champion restricted from previous games in this series",
-            });
+            if (restrictedChampions.includes(champion)) {
+              return {
+                success: false,
+                message: "Champion restricted from previous games in this series",
+              };
+            }
           }
         }
-      }
 
-      // The series lookup yielded: if the pick was locked (or the draft
-      // paused) meanwhile, this selection is for a slot that is now closed.
-      if (state.currentPickIndex !== pickIndex || state.isPaused) {
-        return callback?.({ success: false, message: "Pick already locked" });
-      }
+        // Save the pending pick (do NOT advance currentPickIndex)
+        const updatedPicks = [...draft.picks];
+        updatedPicks[picksIndex] = champion;
+        draft.picks = updatedPicks;
+        Object.assign(draft, versusEditStamp(socket));
+        await draft.save();
 
-      // Save the pending pick (do NOT advance currentPickIndex)
-      const updatedPicks = [...draft.picks];
-      updatedPicks[picksIndex] = champion;
-
-      draft.picks = updatedPicks;
-      Object.assign(draft, versusEditStamp(socket));
-      await draft.save();
-
-      // Broadcast update (currentPickIndex stays the same)
-      io.to(`draft:${draftId}`).emit("draftUpdate", {
-        draftId,
-        picks: updatedPicks,
-        currentPickIndex: state.currentPickIndex,
-        timerStartedAt: state.timerStartedAt,
-        isPaused: state.isPaused,
-        completed: draft.completed,
-        completedAt: draft.completedAt,
+        // Broadcast update (currentPickIndex stays the same)
+        io.to(`draft:${draftId}`).emit("draftUpdate", {
+          draftId,
+          picks: updatedPicks,
+          currentPickIndex: state.currentPickIndex,
+          timerStartedAt: state.timerStartedAt,
+          isPaused: state.isPaused,
+          completed: draft.completed,
+          completedAt: draft.completedAt,
+        });
+        return { success: true };
       });
 
-      callback?.({ success: true });
+      callback?.(result);
     } catch (error) {
       console.error("Error processing versus pick:", error);
       callback?.({ success: false, message: "Failed to process pick" });
@@ -954,76 +1060,37 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Request pause
   wrap("requestPause", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const { draft, team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
 
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
+        const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id);
+        const state = getState(draftId);
 
-      const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id);
-      const state = getState(draftId);
-
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
-
-      // Scrim mode: immediate pause/resume
-      if (!versusDraft.competitive) {
-        const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
-
-        if (!state.isPaused) {
-          // Pausing: calculate and store remaining time
-          if (state.timerStartedAt) {
-            const elapsed = Date.now() - state.timerStartedAt;
-            state.pausedTimeRemaining = Math.max(
-              0,
-              PICK_TIMER_DURATION - elapsed,
-            );
-          }
-          state.isPaused = true;
-        } else {
-          // Resuming: restore timer with remaining time
-          if (state.pausedTimeRemaining !== null) {
-            // Set timerStartedAt such that elapsed time = (30000 - pausedTimeRemaining)
-            state.timerStartedAt =
-              Date.now() - (PICK_TIMER_DURATION - state.pausedTimeRemaining);
-          } else {
-            // Fallback: start fresh
-            state.timerStartedAt = Date.now();
-          }
-          state.isPaused = false;
-          state.pausedTimeRemaining = null;
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
+        if (isDraftOver(draft, state)) {
+          return socket.emit("error", { message: "The draft is complete" });
         }
 
-        io.to(`draft:${draftId}`).emit("draftUpdate", {
-          draftId,
-          picks: draft.picks,
-          currentPickIndex: state.currentPickIndex,
-          timerStartedAt: state.timerStartedAt,
-          isPaused: state.isPaused,
-          completed: draft.completed,
-          completedAt: draft.completedAt,
-        });
-      } else {
-        // Competitive mode: request approval for both pause and resume
-
-        if (!state.isPaused) {
-          // Requesting pause
+        if (!versusDraft.competitive) {
+          // Scrim mode: immediate pause/resume. Any lock queued earlier has
+          // run, so a pause is timed against the pick that owns the timer.
+          if (!state.isPaused) pauseTimer(state);
+          else resumeTimer(state);
+          broadcastTimerState(io, draftId, draft, state);
+        } else if (!state.isPaused) {
+          // Competitive mode: request approval for both pause and resume
           state.pauseRequestedBy = team;
-
-          io.to(`draft:${draftId}`).emit("pauseRequested", {
-            draftId,
-            team,
-          });
+          io.to(`draft:${draftId}`).emit("pauseRequested", { draftId, team });
         } else {
-          // Requesting resume - also requires approval
           state.resumeRequestedBy = team;
-
-          io.to(`draft:${draftId}`).emit("resumeRequested", {
-            draftId,
-            team,
-          });
+          io.to(`draft:${draftId}`).emit("resumeRequested", { draftId, team });
         }
-      }
+      });
     } catch (error) {
       console.error("Error requesting pause:", error);
       socket.emit("error", { message: "Failed to request pause" });
@@ -1033,46 +1100,34 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Approve pause
   wrap("approvePause", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const { draft, team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
 
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
+        if (isDraftOver(draft, state)) {
+          return socket.emit("error", { message: "The draft is complete" });
+        }
 
-      const state = getState(draftId);
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
+        // Only a pending request from the other side can be approved: with
+        // none pending, null !== team let either captain pause on their own.
+        if (!state.pauseRequestedBy || state.isPaused) {
+          return socket.emit("error", { message: "No pause request is pending" });
+        }
+        if (state.pauseRequestedBy === team) {
+          return socket.emit("error", {
+            message: "Cannot approve your own pause request",
+          });
+        }
 
-      // Only a pending request from the other side can be approved: with
-      // none pending, null !== team let either captain pause on their own.
-      if (!state.pauseRequestedBy || state.isPaused) {
-        return socket.emit("error", { message: "No pause request is pending" });
-      }
-      if (state.pauseRequestedBy === team) {
-        return socket.emit("error", {
-          message: "Cannot approve your own pause request",
-        });
-      }
-
-      const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
-
-      // Calculate and store remaining time
-      if (state.timerStartedAt) {
-        const elapsed = Date.now() - state.timerStartedAt;
-        state.pausedTimeRemaining = Math.max(0, PICK_TIMER_DURATION - elapsed);
-      }
-
-      state.isPaused = true;
-      state.pauseRequestedBy = null;
-
-      io.to(`draft:${draftId}`).emit("draftUpdate", {
-        draftId,
-        picks: draft.picks,
-        currentPickIndex: state.currentPickIndex,
-        timerStartedAt: state.timerStartedAt,
-        isPaused: state.isPaused,
-        completed: draft.completed,
-        completedAt: draft.completedAt,
+        pauseTimer(state);
+        state.pauseRequestedBy = null;
+        broadcastTimerState(io, draftId, draft, state);
       });
     } catch (error) {
       console.error("Error approving pause:", error);
@@ -1083,69 +1138,42 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Approve resume
   wrap("approveResume", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const { draft, team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
 
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
-
-      const state = getState(draftId);
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
-
-      // Only a pending request from the other side, while paused. Without
-      // this check a captain could rerun the countdown at will and, with no
-      // paused time stored, restart their own pick timer each time.
-      if (!state.resumeRequestedBy || !state.isPaused || state.isCountingDown) {
-        return socket.emit("error", { message: "No resume request is pending" });
-      }
-      if (state.resumeRequestedBy === team) {
-        return socket.emit("error", {
-          message: "Cannot approve your own resume request",
-        });
-      }
-      const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
-
-      // Clear resume request
-      state.resumeRequestedBy = null;
-      state.isCountingDown = true;
-      state.countdownStartedAt = Date.now();
-
-      // Start 3-second countdown
-      io.to(`draft:${draftId}`).emit("resumeCountdownStarted", {
-        draftId,
-        countdownStartedAt: state.countdownStartedAt,
-      });
-
-      // Resume after 3 seconds
-      setTimeout(() => {
-        const currentState = getState(draftId);
-        if (!currentState || !currentState.isCountingDown) return;
-
-        // Restore timer with remaining time
-        if (currentState.pausedTimeRemaining !== null) {
-          currentState.timerStartedAt =
-            Date.now() -
-            (PICK_TIMER_DURATION - currentState.pausedTimeRemaining);
-        } else {
-          currentState.timerStartedAt = Date.now();
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
+        if (isDraftOver(draft, state)) {
+          return socket.emit("error", { message: "The draft is complete" });
         }
 
-        currentState.isPaused = false;
-        currentState.pausedTimeRemaining = null;
-        currentState.isCountingDown = false;
-        currentState.countdownStartedAt = null;
+        // Only a pending request from the other side, while paused. Without
+        // this check a captain could rerun the countdown at will and, with
+        // no paused time stored, restart their own pick timer each time.
+        if (!state.resumeRequestedBy || !state.isPaused || state.isCountingDown) {
+          return socket.emit("error", { message: "No resume request is pending" });
+        }
+        if (state.resumeRequestedBy === team) {
+          return socket.emit("error", {
+            message: "Cannot approve your own resume request",
+          });
+        }
 
-        io.to(`draft:${draftId}`).emit("draftUpdate", {
+        state.resumeRequestedBy = null;
+        state.isCountingDown = true;
+        state.countdownStartedAt = Date.now();
+
+        io.to(`draft:${draftId}`).emit("resumeCountdownStarted", {
           draftId,
-          picks: draft.picks,
-          currentPickIndex: currentState.currentPickIndex,
-          timerStartedAt: currentState.timerStartedAt,
-          isPaused: currentState.isPaused,
-          completed: draft.completed,
-          completedAt: draft.completedAt,
+          countdownStartedAt: state.countdownStartedAt,
         });
-      }, 3000);
+        scheduleResume(io, draftId, state);
+      });
     } catch (error) {
       console.error("Error approving resume:", error);
       socket.emit("error", { message: "Failed to approve resume" });
@@ -1155,31 +1183,28 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Reject resume
   wrap("rejectResume", async (data) => {
     try {
-      const { draftId } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const { team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
 
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
 
-      const state = getState(draftId);
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
+        if (!state.resumeRequestedBy) {
+          return socket.emit("error", { message: "No resume request is pending" });
+        }
+        if (state.resumeRequestedBy === team) {
+          return socket.emit("error", {
+            message: "Cannot reject your own resume request",
+          });
+        }
 
-      if (!state.resumeRequestedBy) {
-        return socket.emit("error", { message: "No resume request is pending" });
-      }
-      if (state.resumeRequestedBy === team) {
-        return socket.emit("error", {
-          message: "Cannot reject your own resume request",
-        });
-      }
-
-      // Clear resume request
-      state.resumeRequestedBy = null;
-
-      // Notify that resume was rejected
-      io.to(`draft:${draftId}`).emit("resumeRejected", {
-        draftId,
+        state.resumeRequestedBy = null;
+        io.to(`draft:${draftId}`).emit("resumeRejected", { draftId });
       });
     } catch (error) {
       console.error("Error rejecting resume:", error);
@@ -1190,119 +1215,102 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Request pick change
   wrap("requestPickChange", async (data) => {
     try {
-      const { draftId, pickIndex, newChampion } = data;
+      const { pickIndex, newChampion } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const { draft, team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
 
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
+        // Ordered: the newer-game lock reads games by position.
+        const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
+          include: [{ model: Draft, as: "Drafts" }],
+          order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
+        });
 
-      // Ordered: the newer-game lock reads games by position.
-      const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
-        include: [{ model: Draft, as: "Drafts" }],
-        order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
-      });
+        // If draft is completed, enforce the pick change time window
+        if (draft.completed && draft.completedAt) {
+          const draftEditLock = getDraftEditLockState(draft, versusDraft);
+          if (draftEditLock.isLocked) {
+            return socket.emit("error", {
+              message: draftEditLock.blockedByNewerDraft
+                ? "Pick changes are locked because a newer game has started"
+                : "Pick change window has expired",
+            });
+          }
+        }
 
-      // If draft is completed, enforce the pick change time window
-      if (draft.completed && draft.completedAt) {
-        const draftEditLock = getDraftEditLockState(draft, versusDraft);
-        if (draftEditLock.isLocked) {
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
+
+        // Validate pickIndex belongs to the requesting team
+        const blueIndices = [0, 1, 2, 3, 4, 10, 11, 12, 13, 14];
+        const redIndices = [5, 6, 7, 8, 9, 15, 16, 17, 18, 19];
+        const teamIndices = team === "blue" ? blueIndices : redIndices;
+        if (!teamIndices.includes(pickIndex)) {
           return socket.emit("error", {
-            message: draftEditLock.blockedByNewerDraft
-              ? "Pick changes are locked because a newer game has started"
-              : "Pick change window has expired",
+            message: "Cannot change the other team's picks",
           });
         }
-      }
 
-      const state = getState(draftId);
+        const oldChampion = draft.picks[pickIndex];
 
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
+        // Check if newChampion is already in the draft (excluding the slot being changed)
+        if (draft.picks.some((p, idx) => idx !== pickIndex && p === newChampion)) {
+          return socket.emit("error", {
+            message: "Champion is already picked or banned in this draft",
+          });
+        }
 
-      // Validate pickIndex belongs to the requesting team
-      const blueIndices = [0, 1, 2, 3, 4, 10, 11, 12, 13, 14];
-      const redIndices = [5, 6, 7, 8, 9, 15, 16, 17, 18, 19];
-      const teamIndices = team === "blue" ? blueIndices : redIndices;
-      if (!teamIndices.includes(pickIndex)) {
-        return socket.emit("error", {
-          message: "Cannot change the other team's picks",
-        });
-      }
+        // Check disabled champions
+        const disabledChampions = versusDraft.disabledChampions || [];
+        if (disabledChampions.includes(newChampion)) {
+          return socket.emit("error", {
+            message: "Champion is disabled for this series",
+          });
+        }
 
-      const oldChampion = draft.picks[pickIndex];
-
-      // Check if newChampion is already in the draft (excluding the slot being changed)
-      const picksWithoutSlot = draft.picks.filter(
-        (_, idx) => idx !== pickIndex,
-      );
-      if (picksWithoutSlot.includes(newChampion)) {
-        return socket.emit("error", {
-          message: "Champion is already picked or banned in this draft",
-        });
-      }
-
-      // Check disabled champions
-      const disabledChampions = versusDraft.disabledChampions || [];
-      if (disabledChampions.includes(newChampion)) {
-        return socket.emit("error", {
-          message: "Champion is disabled for this series",
-        });
-      }
-
-      // Check series-restricted champions (fearless/ironman)
-      if (versusDraft) {
+        // Check series-restricted champions (fearless/ironman)
         const restrictedChampions = getRestrictedChampions(
           versusDraft.type,
           versusDraft.Drafts,
           draft.seriesIndex,
         );
-
         if (restrictedChampions.includes(newChampion)) {
           return socket.emit("error", {
             message: "Champion restricted from previous games in this series",
           });
         }
-      }
 
-      // Scrim mode: immediate change
-      if (!versusDraft.competitive) {
-        const updatedPicks = [...draft.picks];
-        updatedPicks[pickIndex] = newChampion;
-        draft.picks = updatedPicks;
-        Object.assign(draft, versusEditStamp(socket));
-        await draft.save();
+        if (!versusDraft.competitive) {
+          // Scrim mode: immediate change, on the row read in this task.
+          writePickChange(draft, { pickIndex, newChampion });
+          await saveAndBroadcastPicks(socket, draftId, draft);
+        } else {
+          // Competitive mode: request approval
+          const requestId = uuidv4();
 
-        io.to(`draft:${draftId}`).emit("draftUpdate", {
-          draftId,
-          picks: updatedPicks,
-          currentPickIndex: state.currentPickIndex,
-          timerStartedAt: state.timerStartedAt,
-          isPaused: state.isPaused,
-          completed: draft.completed,
-          completedAt: draft.completedAt,
-        });
-      } else {
-        // Competitive mode: request approval
-        const requestId = uuidv4();
+          state.pickChangeRequests.push({
+            requestId,
+            team,
+            pickIndex,
+            oldChampion,
+            newChampion,
+            status: "pending",
+          });
 
-        state.pickChangeRequests.push({
-          requestId,
-          team,
-          pickIndex,
-          oldChampion,
-          newChampion,
-          status: "pending",
-        });
-
-        io.to(`draft:${draftId}`).emit("pickChangeRequested", {
-          requestId,
-          draftId,
-          team,
-          pickIndex,
-          oldChampion,
-          newChampion,
-        });
-      }
+          io.to(`draft:${draftId}`).emit("pickChangeRequested", {
+            requestId,
+            draftId,
+            team,
+            pickIndex,
+            oldChampion,
+            newChampion,
+          });
+        }
+      });
     } catch (error) {
       console.error("Error requesting pick change:", error);
       socket.emit("error", { message: "Failed to request pick change" });
@@ -1312,98 +1320,120 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Respond to pick change request
   wrap("respondPickChange", async (data) => {
     try {
-      const { draftId, requestId, approved } = data;
+      const { requestId, approved } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) return socket.emit("error", { message: INVALID_DRAFT_ID });
+      await enqueue(draftId, async () => {
+        const { draft, team, error } = await loadCaptain(draftId);
+        if (error) return socket.emit("error", { message: error });
 
-      const { draft, team, error } = await loadCaptain(draftId);
-      if (error) return socket.emit("error", { message: error });
+        // Drafts are needed for the newer-game lock in getDraftEditLockState.
+        // Ordered: the newer-game lock reads games by position.
+        const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
+          include: [{ model: Draft, as: "Drafts" }],
+          order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
+        });
 
-      // Drafts are needed for the newer-game lock in getDraftEditLockState.
-      // Ordered: the newer-game lock reads games by position.
-      const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id, {
-        include: [{ model: Draft, as: "Drafts" }],
-        order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
-      });
+        const state = getState(draftId);
+        if (!state) {
+          return socket.emit("error", { message: "Draft state not found" });
+        }
 
-      const state = getState(draftId);
-      if (!state) {
-        return socket.emit("error", { message: "Draft state not found" });
-      }
-
-      // Sweep expired pending requests if draft is completed and window has passed
-      if (draft.completed && draft.completedAt) {
-        const draftEditLock = getDraftEditLockState(draft, versusDraft);
-        if (draftEditLock.isLocked) {
-          const pendingRequests = state.pickChangeRequests.filter(
-            (r) => r.status === "pending",
-          );
-          for (const req of pendingRequests) {
-            req.status = "rejected";
-            io.to(`draft:${draftId}`).emit("pickChangeRejected", {
-              requestId: req.requestId,
+        // Sweep expired pending requests if draft is completed and window has passed
+        if (draft.completed && draft.completedAt) {
+          const draftEditLock = getDraftEditLockState(draft, versusDraft);
+          if (draftEditLock.isLocked) {
+            const pendingRequests = state.pickChangeRequests.filter(
+              (r) => r.status === "pending",
+            );
+            for (const req of pendingRequests) {
+              req.status = "rejected";
+              io.to(`draft:${draftId}`).emit("pickChangeRejected", {
+                draftId,
+                requestId: req.requestId,
+              });
+            }
+            return socket.emit("error", {
+              message: draftEditLock.blockedByNewerDraft
+                ? "Pick changes are locked because a newer game has started"
+                : "Pick change window has expired",
             });
           }
+        }
+
+        const request = state.pickChangeRequests.find(
+          (r) => r.requestId === requestId && r.status === "pending",
+        );
+        if (!request) {
+          return socket.emit("error", { message: "Request not found" });
+        }
+        if (request.team === team) {
           return socket.emit("error", {
-            message: draftEditLock.blockedByNewerDraft
-              ? "Pick changes are locked because a newer game has started"
-              : "Pick change window has expired",
+            message: "Cannot approve your own request",
           });
         }
-      }
 
-      const request = state.pickChangeRequests.find(
-        (r) => r.requestId === requestId && r.status === "pending",
-      );
-
-      if (!request) {
-        return socket.emit("error", { message: "Request not found" });
-      }
-
-      if (request.team === team) {
-        return socket.emit("error", {
-          message: "Cannot approve your own request",
-        });
-      }
-
-      if (approved) {
-        // Claim it before the save yields, so a concurrent reject (or a
-        // second approve) finds nothing pending.
-        request.status = "approved";
-        const updatedPicks = [...draft.picks];
-        updatedPicks[request.pickIndex] = request.newChampion;
-        draft.picks = updatedPicks;
-        Object.assign(draft, versusEditStamp(socket));
-        try {
-          await draft.save();
-        } catch (saveError) {
-          request.status = "pending";
-          throw saveError;
+        if (!approved) {
+          request.status = "rejected";
+          io.to(`draft:${draftId}`).emit("pickChangeRejected", { draftId, requestId });
+          return;
         }
 
-        io.to(`draft:${draftId}`).emit("draftUpdate", {
-          draftId,
-          picks: updatedPicks,
-          currentPickIndex: state.currentPickIndex,
-          timerStartedAt: state.timerStartedAt,
-          isPaused: state.isPaused,
-          completed: draft.completed,
-          completedAt: draft.completedAt,
+        // The draft may have moved on since the request: the slot must still
+        // hold the champion the request replaces. A failed save throws and
+        // leaves the request pending.
+        const stale = writePickChange(draft, {
+          pickIndex: request.pickIndex,
+          newChampion: request.newChampion,
+          oldChampion: request.oldChampion,
         });
-
-        io.to(`draft:${draftId}`).emit("pickChangeApproved", {
-          requestId,
-        });
-      } else {
-        request.status = "rejected";
-
-        io.to(`draft:${draftId}`).emit("pickChangeRejected", {
-          requestId,
-        });
-      }
+        if (stale) {
+          request.status = "rejected";
+          io.to(`draft:${draftId}`).emit("pickChangeRejected", { draftId, requestId });
+          return socket.emit("error", { message: stale });
+        }
+        await saveAndBroadcastPicks(socket, draftId, draft);
+        request.status = "approved";
+        io.to(`draft:${draftId}`).emit("pickChangeApproved", { draftId, requestId });
+      });
     } catch (error) {
       console.error("Error responding to pick change:", error);
       socket.emit("error", { message: "Failed to respond to pick change" });
     }
   });
+
+  // Change one slot of `draft` (a row read in the current task). Only picks
+  // (and the edit stamp, on save) change, so lockedPickCount stays as the
+  // locks left it. With `oldChampion` (an approval), the slot must still hold
+  // it. Returns an error message, without changing anything, if the change
+  // no longer applies.
+  function writePickChange(draft, { pickIndex, newChampion, oldChampion }) {
+    if (oldChampion !== undefined && draft.picks[pickIndex] !== oldChampion) {
+      return "The pick has changed since the request";
+    }
+    if (draft.picks.some((p, idx) => idx !== pickIndex && p === newChampion)) {
+      return "Champion is already picked or banned in this draft";
+    }
+    const updatedPicks = [...draft.picks];
+    updatedPicks[pickIndex] = newChampion;
+    draft.picks = updatedPicks;
+    return null;
+  }
+
+  async function saveAndBroadcastPicks(socket, draftId, draft) {
+    Object.assign(draft, versusEditStamp(socket));
+    await draft.save();
+    const live = getState(draftId);
+    io.to(`draft:${draftId}`).emit("draftUpdate", {
+      draftId,
+      picks: draft.picks,
+      currentPickIndex: live?.currentPickIndex ?? draft.lockedPickCount,
+      timerStartedAt: live?.timerStartedAt ?? null,
+      isPaused: live?.isPaused ?? false,
+      completed: draft.completed,
+      completedAt: draft.completedAt,
+    });
+  }
 
   // Send versus message (chat)
   wrap("sendVersusMessage", async (data) => {
@@ -1433,7 +1463,12 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   // Report winner for a draft
   wrap("versusReportWinner", async (data, callback) => {
     try {
-      const { versusDraftId, draftId, winner } = data;
+      const { versusDraftId, winner } = data;
+      const draftId = canonicalDraftId(data?.draftId);
+      if (!draftId) {
+        if (typeof callback === "function") callback({ error: INVALID_DRAFT_ID });
+        return socket.emit("versusError", { error: INVALID_DRAFT_ID });
+      }
 
       if (!["blue", "red"].includes(winner)) {
         if (typeof callback === "function") callback({ error: "Invalid winner value" });
@@ -1442,80 +1477,83 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
 
       const ack = typeof callback === "function" ? callback : () => {};
 
-      const draft = await Draft.findByPk(draftId);
-      // Only games of this series: a foreign draft's index of -1 used to read
-      // as "the latest game" and pass the lock check.
-      if (!draft || draft.versus_draft_id !== versusDraftId) {
-        ack({ error: "Draft not found" });
-        return socket.emit("versusError", { error: "Draft not found" });
-      }
+      // On the draft's queue, like every other write to a versus draft row.
+      await enqueue(draftId, async () => {
+        const draft = await Draft.findByPk(draftId);
+        // Only games of this series: a foreign draft's index of -1 used to read
+        // as "the latest game" and pass the lock check.
+        if (!draft || draft.versus_draft_id !== versusDraftId) {
+          ack({ error: "Draft not found" });
+          return socket.emit("versusError", { error: "Draft not found" });
+        }
 
-      if (!draft.completed) {
-        ack({ error: "Draft is not completed" });
-        return socket.emit("versusError", { error: "Draft is not completed" });
-      }
+        if (!draft.completed) {
+          ack({ error: "Draft is not completed" });
+          return socket.emit("versusError", { error: "Draft is not completed" });
+        }
 
-      const versusDraft = await VersusDraft.findByPk(versusDraftId, {
-        include: [{ model: Draft, as: "Drafts" }],
-        order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
-      });
-
-      if (!versusDraft) {
-        ack({ error: "Versus draft not found" });
-        return socket.emit("versusError", { error: "Versus draft not found" });
-      }
-
-      const winnerReportingLock = getWinnerReportingLockState(draft, versusDraft);
-      if (winnerReportingLock.isLocked) {
-        const error = winnerReportingLock.blockedByNewerDraft
-          ? "Winner reporting is locked because a newer game has started"
-          : "Winner reporting window has expired";
-        ack({ error });
-        return socket.emit("versusError", { error });
-      }
-
-      // Get participant info for this socket
-      const participant = versusSessionManager.getParticipantBySocket(
-        versusDraftId,
-        socket.id,
-      );
-
-      const isCaptain =
-        participant?.role === "team1_captain" ||
-        participant?.role === "team2_captain";
-      const isOwner = socket.user?.id === versusDraft.owner_id;
-
-      // Determine if this is the "current" game (latest completed, no newer completed drafts)
-      const drafts = versusDraft.Drafts || [];
-      const draftIndex = drafts.findIndex((d) => d.id === draftId);
-      const hasNewerCompletedDraft = drafts
-        .slice(draftIndex + 1)
-        .some((d) => d.completed);
-
-      // Permission check: current game = captains, past games = owner only
-      const canReport = hasNewerCompletedDraft ? isOwner : isCaptain || isOwner;
-
-      if (!canReport) {
-        ack({ error: "You don't have permission to report the winner" });
-        return socket.emit("versusError", {
-          error: "You don't have permission to report the winner",
+        const versusDraft = await VersusDraft.findByPk(versusDraftId, {
+          include: [{ model: Draft, as: "Drafts" }],
+          order: [[{ model: Draft, as: "Drafts" }, "seriesIndex", "ASC"]],
         });
-      }
 
-      // Update the draft winner
-      await draft.update({ winner, ...versusEditStamp(socket) });
+        if (!versusDraft) {
+          ack({ error: "Versus draft not found" });
+          return socket.emit("versusError", { error: "Versus draft not found" });
+        }
 
-      // Update parent VersusDraft so it appears in recent activity
-      versusDraft.changed("updatedAt", true);
-      await versusDraft.save();
+        const winnerReportingLock = getWinnerReportingLockState(draft, versusDraft);
+        if (winnerReportingLock.isLocked) {
+          const error = winnerReportingLock.blockedByNewerDraft
+            ? "Winner reporting is locked because a newer game has started"
+            : "Winner reporting window has expired";
+          ack({ error });
+          return socket.emit("versusError", { error });
+        }
 
-      // Broadcast to all participants
-      io.to(`versus:${versusDraftId}`).emit("versusWinnerUpdate", {
-        draftId,
-        winner,
+        // Get participant info for this socket
+        const participant = versusSessionManager.getParticipantBySocket(
+          versusDraftId,
+          socket.id,
+        );
+
+        const isCaptain =
+          participant?.role === "team1_captain" ||
+          participant?.role === "team2_captain";
+        const isOwner = socket.user?.id === versusDraft.owner_id;
+
+        // Determine if this is the "current" game (latest completed, no newer completed drafts)
+        const drafts = versusDraft.Drafts || [];
+        const draftIndex = drafts.findIndex((d) => d.id === draftId);
+        const hasNewerCompletedDraft = drafts
+          .slice(draftIndex + 1)
+          .some((d) => d.completed);
+
+        // Permission check: current game = captains, past games = owner only
+        const canReport = hasNewerCompletedDraft ? isOwner : isCaptain || isOwner;
+
+        if (!canReport) {
+          ack({ error: "You don't have permission to report the winner" });
+          return socket.emit("versusError", {
+            error: "You don't have permission to report the winner",
+          });
+        }
+
+        // Update the draft winner
+        await draft.update({ winner, ...versusEditStamp(socket) });
+
+        // Update parent VersusDraft so it appears in recent activity
+        versusDraft.changed("updatedAt", true);
+        await versusDraft.save();
+
+        // Broadcast to all participants
+        io.to(`versus:${versusDraftId}`).emit("versusWinnerUpdate", {
+          draftId,
+          winner,
+        });
+
+        ack({ success: true });
       });
-
-      ack({ success: true });
     } catch (error) {
       console.error("Error reporting winner:", error);
       const ack = typeof callback === "function" ? callback : () => {};
@@ -1525,26 +1563,138 @@ function setupVersusHandlers(io, socket, versusSessionManager, wrapSocketHandler
   });
 }
 
-// Lock the current pick and advance (timer expiry and manual lock-in).
-// `team` must be the side on the clock and `expectedIndex` the pick the
-// caller saw: a double-click, or a last-second lock racing the timer, both
-// pass their checks before either advances, and only the first may.
-async function processPickLock(io, draftId, team, expectedIndex) {
-  const state = getState(draftId);
-  if (!state) {
-    log.debug(`processPickLock: No state found for draft ${draftId}`);
-    return;
-  }
-  const onTheClock = () =>
-    getEffectivePickOrder(state.firstPick || "blue")[state.currentPickIndex]
-      ?.team;
-  const stillLockable = () =>
-    state.currentPickIndex === expectedIndex &&
-    onTheClock() === team &&
-    !state.isPaused &&
-    state.timerStartedAt !== null;
-  if (!stillLockable()) return;
+const PICK_TIMER_DURATION = 30000; // 30 seconds in ms
+const RESUME_COUNTDOWN_MS = 3000;
 
+// The side on the clock at the current pick (undefined once complete).
+function onTheClock(state) {
+  return getEffectivePickOrder(state.firstPick || "blue")[state.currentPickIndex]
+    ?.team;
+}
+
+function pauseTimer(state) {
+  if (state.timerStartedAt) {
+    const elapsed = Date.now() - state.timerStartedAt;
+    state.pausedTimeRemaining = Math.max(0, PICK_TIMER_DURATION - elapsed);
+  }
+  state.isPaused = true;
+}
+
+function resumeTimer(state) {
+  // Set timerStartedAt so that elapsed = 30 s - the time left at the pause.
+  state.timerStartedAt =
+    state.pausedTimeRemaining !== null
+      ? Date.now() - (PICK_TIMER_DURATION - state.pausedTimeRemaining)
+      : Date.now();
+  state.isPaused = false;
+  state.pausedTimeRemaining = null;
+}
+
+function broadcastTimerState(io, draftId, draft, state) {
+  io.to(`draft:${draftId}`).emit("draftUpdate", {
+    draftId,
+    picks: draft.picks,
+    currentPickIndex: state.currentPickIndex,
+    timerStartedAt: state.timerStartedAt,
+    isPaused: state.isPaused,
+    completed: draft.completed,
+    completedAt: draft.completedAt,
+  });
+}
+
+// The resume countdown. The timeout changes nothing itself: it queues a task
+// that applies only if this countdown still stands, i.e. the same state
+// object (not freed and rebuilt) is still counting down from this approval.
+function scheduleResume(io, draftId, state) {
+  const startedAt = state.countdownStartedAt;
+  setTimeout(() => {
+    enqueue(draftId, () => finishResume(io, draftId, state, startedAt)).catch(
+      (error) => {
+        console.error(`Resume countdown failed for draft ${draftId}`, error);
+      },
+    );
+  }, RESUME_COUNTDOWN_MS);
+}
+
+async function finishResume(io, draftId, state, startedAt) {
+  const stillCounting = () =>
+    getState(draftId) === state &&
+    state.isCountingDown &&
+    state.countdownStartedAt === startedAt;
+  if (!stillCounting()) return;
+  try {
+    const draft = await Draft.findByPk(draftId);
+    if (!draft || isDraftOver(draft, state)) {
+      cancelCountdown(io, draftId, state);
+      return;
+    }
+    resumeTimer(state);
+    state.isCountingDown = false;
+    state.countdownStartedAt = null;
+    broadcastTimerState(io, draftId, draft, state);
+  } catch (error) {
+    // Leave the draft paused but no longer counting down, so the captains
+    // can ask to resume again.
+    if (stillCounting()) cancelCountdown(io, draftId, state);
+    throw error;
+  }
+}
+
+function cancelCountdown(io, draftId, state) {
+  state.isCountingDown = false;
+  state.countdownStartedAt = null;
+  io.to(`draft:${draftId}`).emit("resumeRejected", { draftId });
+}
+
+// Whether `team` may lock pick `index` now: it is the current pick, that side
+// is on the clock, and the timer is running.
+function isLockable(state, team, index) {
+  return (
+    state.currentPickIndex === index &&
+    onTheClock(state) === team &&
+    !state.isPaused &&
+    !state.isCountingDown &&
+    state.timerStartedAt !== null
+  );
+}
+
+// Lock pick `expectedIndex` for `team`, as a task on the draft's queue. A
+// double-click, or a last-second lock racing the timer, both reach here, and
+// only the first may advance.
+function processPickLock(io, rawDraftId, team, expectedIndex) {
+  const draftId = canonicalDraftId(rawDraftId);
+  if (!draftId) return Promise.resolve();
+  return enqueue(draftId, async () => {
+    const state = getState(draftId);
+    if (!state) {
+      log.debug(`processPickLock: No state found for draft ${draftId}`);
+      return;
+    }
+    if (!isLockable(state, team, expectedIndex)) return;
+    await lockCurrentPick(io, draftId, state);
+  });
+}
+
+// The pick timer expired (seen by the timer service's poll). Applies only if
+// the state the poll saw is still current: the same object, the same pick,
+// the same timer run, and still expired.
+function expirePick(io, draftId, { state, team, index, timerStartedAt, duration }) {
+  return enqueue(draftId, async () => {
+    if (
+      getState(draftId) !== state ||
+      state.timerStartedAt !== timerStartedAt ||
+      !isLockable(state, team, index) ||
+      Date.now() - timerStartedAt < duration
+    ) {
+      return;
+    }
+    await lockCurrentPick(io, draftId, state);
+  });
+}
+
+// Lock the current pick and advance. Call only from a task on the draft's
+// queue, after checking the pick is lockable.
+async function lockCurrentPick(io, draftId, state) {
   const draft = await Draft.findByPk(draftId);
   if (!draft) {
     // Deleted (series removed): drop the state so the timer stops asking.
@@ -1560,26 +1710,39 @@ async function processPickLock(io, draftId, team, expectedIndex) {
     return;
   }
 
-  // The lookup above yielded: someone may have advanced or paused meanwhile.
-  if (!stillLockable()) return;
-
-  // Advance to next pick
-  state.currentPickIndex++;
-  state.timerStartedAt = Date.now();
-
-  if (state.currentPickIndex >= 20) {
+  // Record the lock first, and advance live state only once it is stored: a
+  // failed save leaves memory at the pick the database has, so a retry (or
+  // the timer's next tick) locks the same pick. Restart recovery rebuilds the
+  // current pick from lockedPickCount, never from the picks array.
+  const nextIndex = state.currentPickIndex + 1;
+  const completing = nextIndex >= PICK_COUNT;
+  draft.lockedPickCount = nextIndex;
+  if (completing) {
     draft.completed = true;
     draft.completedAt = new Date();
-    state.timerStartedAt = null;
-    await draft.save();
+  }
+  await draft.save();
 
+  state.currentPickIndex = nextIndex;
+  state.timerStartedAt = completing ? null : Date.now();
+
+  if (draft.completed) {
     // Also broadcast to versus room so series overview updates
     if (draft.versus_draft_id) {
-      // Update parent VersusDraft so it appears in recent activity
-      const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id);
-      if (versusDraft) {
-        versusDraft.changed("updatedAt", true);
-        await versusDraft.save();
+      // Update parent VersusDraft so it appears in recent activity. The
+      // draft is already stored as complete: a failure here must not stop
+      // the broadcasts below.
+      try {
+        const versusDraft = await VersusDraft.findByPk(draft.versus_draft_id);
+        if (versusDraft) {
+          versusDraft.changed("updatedAt", true);
+          await versusDraft.save();
+        }
+      } catch (error) {
+        console.error(
+          `processPickLock: failed to touch series ${draft.versus_draft_id}`,
+          error,
+        );
       }
 
       io.to(`versus:${draft.versus_draft_id}`).emit("versusDraftStatusUpdate", {
@@ -1603,4 +1766,4 @@ async function processPickLock(io, draftId, team, expectedIndex) {
   });
 }
 
-module.exports = { setupVersusHandlers, processPickLock };
+module.exports = { setupVersusHandlers, processPickLock, expirePick };
