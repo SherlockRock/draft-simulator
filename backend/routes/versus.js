@@ -6,8 +6,37 @@ const User = require("../models/User");
 const { authenticate, optionalAuth } = require("../middleware/auth");
 const socketService = require("../middleware/socketService");
 const sequelize = require("../config/database");
-const { Op } = require("sequelize");
-const { removeState } = require("../services/versusStateManager");
+const { getState, removeState } = require("../services/versusStateManager");
+const { enqueueAll, enqueueSeries } = require("../services/versusDraftQueue");
+const { canonicalSeriesId } = require("../utils/draftId");
+
+// Every route below that takes a series id reads it through this first, with
+// the rules draft ids follow (utils/draftId): Postgres reads other spellings
+// of a uuid (no hyphens, braces) as the same series, but the series key in
+// the queue compares strings. Anything but a hyphenated UUID is answered as
+// not found, before any queue or database call; the rest of the handler uses
+// the canonical id it puts on `req.seriesId`.
+function seriesIdParam(req, res, next) {
+  const id = canonicalSeriesId(req.params.id);
+  if (!id) return res.status(404).json({ error: "Versus draft not found" });
+  req.seriesId = id;
+  next();
+}
+
+// Whether a game of the series has started: a pick locked (the timer locks
+// empty picks too, so the picks array alone can look untouched), a selection
+// shows, it is complete, or its pick timer is running. Before deleting a game
+// on this, read it inside the game's queue task, so no lock or Ready lands
+// between the check and the delete.
+function hasGameStarted(draft) {
+  if (!draft) return false;
+  if (draft.completed || draft.lockedPickCount > 0) return true;
+  if (draft.picks && draft.picks.some((p) => p && p !== "")) return true;
+  const state = getState(draft.id);
+  return Boolean(
+    state && (state.timerStartedAt !== null || state.currentPickIndex > 0),
+  );
+}
 
 // GET /api/versus-drafts - Get all versus drafts for current user
 router.get("/", authenticate, async (req, res) => {
@@ -43,6 +72,7 @@ router.get("/", authenticate, async (req, res) => {
 
 // POST /api/versus-drafts - Create new versus draft
 router.post("/", optionalAuth, async (req, res) => {
+  let transaction;
   try {
     const {
       name,
@@ -60,27 +90,32 @@ router.post("/", optionalAuth, async (req, res) => {
 
     const ownerId = req.user?.id || null;
 
-    // Create versus draft
-    const versusDraft = await VersusDraft.create({
-      name,
-      blueTeamName: blueTeamName || "Team 1",
-      redTeamName: redTeamName || "Team 2",
-      description,
-      length: length || 3,
-      competitive: competitive || false,
-      icon: icon || "",
-      type: type || "standard",
-      disabledChampions: Array.isArray(disabledChampions)
-        ? disabledChampions
-        : [],
-      owner_id: ownerId,
-    });
+    // The series and all its games are written in one transaction: until it
+    // commits, nothing of the series can be read, so no request (an edit, a
+    // delete, a join) acts on a series whose games are still being created.
+    transaction = await sequelize.transaction();
+    const versusDraft = await VersusDraft.create(
+      {
+        name,
+        blueTeamName: blueTeamName || "Team 1",
+        redTeamName: redTeamName || "Team 2",
+        description,
+        length: length || 3,
+        competitive: competitive || false,
+        icon: icon || "",
+        type: type || "standard",
+        disabledChampions: Array.isArray(disabledChampions)
+          ? disabledChampions
+          : [],
+        owner_id: ownerId,
+      },
+      { transaction },
+    );
 
     // Create series drafts
-    const draftPromises = [];
     for (let i = 0; i < versusDraft.length; i++) {
-      draftPromises.push(
-        Draft.create({
+      await Draft.create(
+        {
           name: `${name} - Game ${i + 1}`,
           type: "versus",
           versus_draft_id: versusDraft.id,
@@ -91,23 +126,34 @@ router.post("/", optionalAuth, async (req, res) => {
             blueSideTeam: blueSideTeam ?? 1,
             firstPick: firstPick ?? "blue",
           }),
-        }),
+        },
+        { transaction },
       );
     }
 
-    await Promise.all(draftPromises);
+    await transaction.commit();
 
     res.status(201).json(versusDraft);
   } catch (error) {
+    if (transaction && !transaction.finished) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error(
+          "Error rolling back versus draft creation:",
+          rollbackError,
+        );
+      }
+    }
     console.error("Error creating versus draft:", error);
     res.status(500).json({ error: "Failed to create versus draft" });
   }
 });
 
 // GET /api/versus-drafts/:id - Get versus draft with all games
-router.get("/:id", optionalAuth, async (req, res) => {
+router.get("/:id", optionalAuth, seriesIdParam, async (req, res) => {
   try {
-    const versusDraft = await VersusDraft.findByPk(req.params.id, {
+    const versusDraft = await VersusDraft.findByPk(req.seriesId, {
       include: [
         {
           model: Draft,
@@ -136,10 +182,10 @@ router.get("/:id", optionalAuth, async (req, res) => {
 });
 
 // GET /api/versus-drafts/:id/drafts - Get all drafts for a versus series
-router.get("/:id/drafts", optionalAuth, async (req, res) => {
+router.get("/:id/drafts", optionalAuth, seriesIdParam, async (req, res) => {
   try {
     const drafts = await Draft.findAll({
-      where: { versus_draft_id: req.params.id },
+      where: { versus_draft_id: req.seriesId },
       order: [["seriesIndex", "ASC"]],
     });
 
@@ -151,12 +197,37 @@ router.get("/:id/drafts", optionalAuth, async (req, res) => {
 });
 
 // PUT /api/versus-drafts/:id - Update versus draft
-router.put("/:id", authenticate, async (req, res) => {
+router.put("/:id", authenticate, seriesIdParam, (req, res) =>
+  // On the series' key: growth, shrink and delete of one series run one at a
+  // time, so the games listed below are the series' games until the update
+  // commits. Inside, hold every game's queue: tasks already running for them
+  // (a lock, a Ready) finish first, so the started checks read settled rows,
+  // and nothing new starts in them until the update is done.
+  enqueueSeries(req.seriesId, async () => {
+    let held;
+    try {
+      held = (
+        await Draft.findAll({
+          where: { versus_draft_id: req.seriesId },
+          attributes: ["id"],
+        })
+      ).map((game) => game.id);
+    } catch (error) {
+      console.error("Error updating versus draft:", error);
+      return res.status(500).json({ error: "Failed to update versus draft" });
+    }
+    await enqueueAll(held, () => updateSeries(req, res, held));
+  }),
+);
+
+// The series update itself. Runs on the series' key, holding the queues of
+// `held` (the series' games). Never throws: it answers every outcome itself.
+async function updateSeries(req, res, held) {
   let transaction;
 
   try {
     transaction = await sequelize.transaction();
-    const versusDraft = await VersusDraft.findByPk(req.params.id, {
+    const versusDraft = await VersusDraft.findByPk(req.seriesId, {
       transaction,
     });
 
@@ -187,16 +258,12 @@ router.put("/:id", authenticate, async (req, res) => {
       order: [["seriesIndex", "ASC"]],
       transaction,
     });
-    const firstDraft = drafts[0];
-    const hasStarted =
-      firstDraft &&
-      firstDraft.picks &&
-      firstDraft.picks.some((p) => p && p !== "");
+    const hasStarted = hasGameStarted(drafts[0]);
 
     // Check if Game 2 has started (for type change validation)
-    const game2 = drafts.find((d) => d.seriesIndex === 1);
-    const game2HasStarted =
-      game2 && game2.picks && game2.picks.some((p) => p && p !== "");
+    const game2HasStarted = hasGameStarted(
+      drafts.find((d) => d.seriesIndex === 1),
+    );
 
     // Validate type change - allowed until Game 2 starts
     if (type !== undefined && type !== versusDraft.type && game2HasStarted) {
@@ -206,45 +273,63 @@ router.put("/:id", authenticate, async (req, res) => {
       });
     }
 
-    // Handle series length changes (only if series hasn't started)
-    if (!hasStarted && length !== undefined && length !== drafts.length) {
-      const delta = length - drafts.length;
+    // Against the stored length, not the games that are left: deleting one
+    // game of a series (DELETE /api/drafts/:id) leaves the length as it was,
+    // and the dialog resends that length with every edit.
+    const lengthChanges = length !== undefined && length !== versusDraft.length;
 
-      if (delta > 0) {
-        // Increasing length - create new drafts
-        const newDraftPromises = [];
-        const seriesName = name || versusDraft.name;
-        const draftType = type || versusDraft.type || "standard";
+    // A length change is refused once Game 1 has started (the dialog sends
+    // the stored length with every edit, so an unchanged length passes).
+    if (lengthChanges && hasStarted) {
+      await transaction.rollback();
+      return res.status(400).json({
+        error: "Cannot change series length after Game 1 has started",
+      });
+    }
 
-        for (let i = 0; i < delta; i++) {
-          const newSeriesIndex = drafts.length + i;
-          newDraftPromises.push(
-            Draft.create(
-              {
-                name: `${seriesName} - Game ${newSeriesIndex + 1}`,
-                type: "versus",
-                versus_draft_id: versusDraft.id,
-                seriesIndex: newSeriesIndex,
-                owner_id: versusDraft.owner_id,
-                description: "",
-                picks: Array(20).fill(""),
-                completed: false,
-                winner: null,
-              },
-              { transaction },
-            ),
-          );
+    // Games deleted by a shorter series: their state is freed after commit.
+    let deletedIds = [];
+
+    // Handle series length changes (only if series hasn't started). The
+    // series' games become the ones numbered below the new length: create
+    // the numbers no game has, delete the games at or past it.
+    if (lengthChanges) {
+      const seriesName = name || versusDraft.name;
+      const taken = new Set(drafts.map((d) => d.seriesIndex));
+      for (let index = 0; index < length; index++) {
+        if (taken.has(index)) continue;
+        await Draft.create(
+          {
+            name: `${seriesName} - Game ${index + 1}`,
+            type: "versus",
+            versus_draft_id: versusDraft.id,
+            seriesIndex: index,
+            owner_id: versusDraft.owner_id,
+            description: "",
+            picks: Array(20).fill(""),
+            completed: false,
+            winner: null,
+          },
+          { transaction },
+        );
+      }
+
+      const draftsToDelete = drafts.filter((d) => d.seriesIndex >= length);
+      if (draftsToDelete.length > 0) {
+        // Every game is held: membership changes run on the series key.
+        // A game that is not would have come from a path outside it: start
+        // over rather than delete it unheld.
+        if (draftsToDelete.some((draft) => !held.includes(draft.id))) {
+          await transaction.rollback();
+          return res.status(409).json({
+            error: "The series changed while saving; please try again",
+          });
         }
-        await Promise.all(newDraftPromises);
-      } else {
-        // Decreasing length - check and delete drafts
-        const draftsToDelete = drafts.filter((d) => d.seriesIndex >= length);
 
-        // Check if any drafts to delete have picks
+        // Read inside each game's queue: a lock or Ready queued before this
+        // update has already landed. (`hasStarted` above was read there too.)
         for (const draft of draftsToDelete) {
-          const hasPicks =
-            draft.picks && draft.picks.some((p) => p && p !== "");
-          if (hasPicks) {
+          if (hasGameStarted(draft)) {
             await transaction.rollback();
             return res.status(400).json({
               error: `Cannot reduce series length - Game ${draft.seriesIndex + 1} has already started`,
@@ -252,12 +337,10 @@ router.put("/:id", authenticate, async (req, res) => {
           }
         }
 
-        // Delete the drafts
+        // Delete exactly the games checked above.
+        deletedIds = draftsToDelete.map((draft) => draft.id);
         await Draft.destroy({
-          where: {
-            versus_draft_id: versusDraft.id,
-            seriesIndex: { [Op.gte]: length },
-          },
+          where: { id: deletedIds },
           transaction,
         });
       }
@@ -281,6 +364,10 @@ router.put("/:id", authenticate, async (req, res) => {
     );
 
     await transaction.commit();
+
+    // The deleted games' queues are still held: free their in-memory state
+    // (and so their timers) before any later task can see it.
+    for (const id of deletedIds) removeState(id);
 
     // Reload with drafts included for the response and socket broadcast
     const updatedVersusDraft = await VersusDraft.findByPk(versusDraft.id, {
@@ -312,28 +399,37 @@ router.put("/:id", authenticate, async (req, res) => {
       res.status(500).json({ error: "Failed to update versus draft" });
     }
   }
-});
+}
 
 // DELETE /api/versus-drafts/:id - Delete versus draft
-router.delete("/:id", authenticate, async (req, res) => {
+router.delete("/:id", authenticate, seriesIdParam, async (req, res) => {
   try {
-    const versusDraft = await VersusDraft.findByPk(req.params.id);
-
-    if (!versusDraft) {
+    // On the series' key, so no game is added or removed meanwhile. Games
+    // cascade with the series: destroy it holding every game's queue, so
+    // tasks already running for them finish first and tasks queued after
+    // find no row. Their in-memory state (and timers) goes with them.
+    const outcome = await enqueueSeries(req.seriesId, async () => {
+      const versusDraft = await VersusDraft.findByPk(req.seriesId);
+      if (!versusDraft) return 404;
+      if (versusDraft.owner_id !== req.user.id) return 403;
+      const games = (
+        await Draft.findAll({
+          where: { versus_draft_id: versusDraft.id },
+          attributes: ["id"],
+        })
+      ).map((game) => game.id);
+      await enqueueAll(games, async () => {
+        await versusDraft.destroy();
+        for (const id of games) removeState(id);
+      });
+      return 200;
+    });
+    if (outcome === 404) {
       return res.status(404).json({ error: "Versus draft not found" });
     }
-
-    if (versusDraft.owner_id !== req.user.id) {
+    if (outcome === 403) {
       return res.status(403).json({ error: "Not authorized" });
     }
-
-    const games = await Draft.findAll({
-      where: { versus_draft_id: versusDraft.id },
-      attributes: ["id"],
-    });
-    await versusDraft.destroy();
-    // Games cascade with the series; free their in-memory draft state too.
-    for (const game of games) removeState(game.id);
 
     res.json({ message: "Versus draft deleted successfully" });
   } catch (error) {

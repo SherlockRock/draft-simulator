@@ -38,6 +38,11 @@ import { fetchVersusDraft, fetchDraft } from "../utils/actions";
 import { Socket } from "socket.io-client";
 import { validateSocketEvent } from "../utils/socketValidation";
 import { getEffectivePickOrder, getPicksArrayIndex } from "../utils/versusPickOrder";
+import {
+    gameSettingsLocked,
+    shouldAutoAlternateSides,
+    createSelectionTracker
+} from "../utils/versusDraftClient";
 import { VersusTimer } from "../components/VersusTimer";
 import { ReadyButton } from "../components/ReadyButton";
 import { PauseRequestModal } from "../components/PauseRequestModal";
@@ -56,6 +61,11 @@ import { useUser } from "../userProvider";
 
 const VersusDraftView: Component = () => {
     const params = useParams<{ id: string; draftId: string }>();
+    // The route's draft id in the server's spelling. Draft ids are UUIDs and
+    // the server lowercases them (utils/draftId), so every event carries the
+    // lowercase id: a mixed-case link must compare, cache and send in that
+    // spelling too, or the view drops its own game's events.
+    const currentDraftId = () => params.draftId?.toLowerCase() ?? "";
     const navigate = useNavigate();
     const { socket: socketAccessor, connectionStatus: connectionStatusAccessor } =
         useVersusSocket();
@@ -74,7 +84,7 @@ const VersusDraftView: Component = () => {
     // versusState must be declared before createMemos that reference it
     // (createMemo runs eagerly on creation - TDZ if declared after)
     const [versusState, setVersusState] = createSignal<VersusState>({
-        draftId: params.draftId,
+        draftId: currentDraftId(),
         currentPickIndex: 0,
         timerStartedAt: null,
         isPaused: false,
@@ -96,12 +106,24 @@ const VersusDraftView: Component = () => {
         enabled: !!params.id
     }));
     const draftQuery = useQuery(() => ({
-        queryKey: ["draft", params.draftId],
-        queryFn: () => fetchDraft(params.draftId),
-        enabled: !!params.draftId
+        queryKey: ["draft", currentDraftId()],
+        queryFn: () => fetchDraft(currentDraftId()),
+        enabled: !!currentDraftId()
     }));
     // Gate panel registration on first socket sync to prevent stale/pre-sync data flash
     const [hasSynced, setHasSynced] = createSignal(false);
+
+    // Outstanding optimistic selections and the server's picks, per draft:
+    // a refused selection rolls back to what the server has.
+    let selectionTracker = createSelectionTracker();
+    let selectionTrackerDraftId = currentDraftId();
+    const selections = () => {
+        if (selectionTrackerDraftId !== currentDraftId()) {
+            selectionTracker = createSelectionTracker();
+            selectionTrackerDraftId = currentDraftId();
+        }
+        return selectionTracker;
+    };
 
     // Sync context's versusDraft (updated via sockets) to query cache
     createEffect(() => {
@@ -114,7 +136,7 @@ const VersusDraftView: Component = () => {
     // Reset versusState when navigating between games in the series
     // (socket draftStateSync will update with real values shortly after)
     createEffect(() => {
-        const draftId = params.draftId;
+        const draftId = currentDraftId();
         setHasSynced(false);
         setVersusState({
             draftId,
@@ -135,15 +157,26 @@ const VersusDraftView: Component = () => {
 
     // Auto-alternate blueSideTeam from previous game on entry (game 2+)
     createEffect(() => {
-        const draftId = params.draftId;
+        const draftId = currentDraftId();
         if (lastAlternatedDraft() === draftId) return;
 
         const d = draftQuery.data;
         const vd = versusDraftQuery.data;
         const state = versusState();
 
-        // Don't alternate for completed or already-started games
-        if (d?.completed || state.completed || state.timerStartedAt !== null) return;
+        // Don't alternate for completed or already-started games. Wait for
+        // the first sync: a rejoined game with locked picks has no timer
+        // either, and its recovered sides must stay.
+        if (
+            d?.completed ||
+            !shouldAutoAlternateSides({
+                synced: hasSynced(),
+                completed: state.completed,
+                timerStartedAt: state.timerStartedAt,
+                currentPickIndex: state.currentPickIndex
+            })
+        )
+            return;
 
         const currentIndex = d?.seriesIndex ?? 0;
         if (currentIndex === 0 || !vd?.Drafts) return;
@@ -172,8 +205,9 @@ const VersusDraftView: Component = () => {
         settings: { firstPick?: "blue" | "red"; blueSideTeam?: 1 | 2 }
     ) => {
         setVersusState((prev) => ({ ...prev, ...settings }));
-        queryClient.setQueryData(["draft", params.draftId], (prev: draft | undefined) =>
-            prev ? { ...prev, ...settings } : prev
+        queryClient.setQueryData(
+            ["draft", currentDraftId()],
+            (prev: draft | undefined) => (prev ? { ...prev, ...settings } : prev)
         );
         setGameSettings(id, settings);
     };
@@ -245,6 +279,10 @@ const VersusDraftView: Component = () => {
             return;
         }
 
+        // A new socket: acks for selections sent on the old one may never
+        // arrive. Drop them; this socket's draftStateSync seeds the picks.
+        selections().invalidate();
+
         // Keep each handler so cleanup removes only this view's listeners:
         // VersusWorkflow listens on the same socket for some of these events
         // (versusWinnerUpdate), and off(event) without a handler drops theirs too.
@@ -253,6 +291,22 @@ const VersusDraftView: Component = () => {
             socket.on(event, handler);
             registered.push([event, handler]);
         };
+
+        // One socket serves every game of the series, so an event for the
+        // game this view just left (a delayed join sync, an update in flight)
+        // can still arrive. Draft events touch the cache and live state only
+        // for the current game.
+        const forThisDraft = (rawData: unknown) =>
+            typeof rawData === "object" &&
+            rawData !== null &&
+            (rawData as { draftId?: unknown }).draftId === currentDraftId();
+        const listenForDraft = (event: string, handler: (rawData: unknown) => void) =>
+            listen(event, (rawData: unknown) => {
+                if (forThisDraft(rawData)) handler(rawData);
+            });
+
+        // Acks for selections in flight are lost with the connection.
+        listen("disconnect", () => selections().invalidate());
 
         listen("heartbeat", (rawData: unknown) => {
             const data = validateSocketEvent("heartbeat", rawData, HeartbeatSchema);
@@ -271,15 +325,16 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for state sync
-        listen("draftStateSync", (rawData: unknown) => {
+        listenForDraft("draftStateSync", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "draftStateSync",
                 rawData,
                 DraftStateSyncSchema
             );
             if (!data) return;
+            selections().serverPicks(data.picks);
             queryClient.setQueryData(
-                ["draft", params.draftId],
+                ["draft", currentDraftId()],
                 (prev: draft | undefined) =>
                     prev
                         ? {
@@ -326,7 +381,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for ready updates
-        listen("readyUpdate", (rawData: unknown) => {
+        listenForDraft("readyUpdate", (rawData: unknown) => {
             const data = validateSocketEvent("readyUpdate", rawData, ReadyUpdateSchema);
             if (!data) return;
             setVersusState((prev) => ({
@@ -336,7 +391,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for draft started
-        listen("draftStarted", (rawData: unknown) => {
+        listenForDraft("draftStarted", (rawData: unknown) => {
             const data = validateSocketEvent("draftStarted", rawData, DraftStartedSchema);
             if (!data) return;
             setVersusState((prev) => ({
@@ -349,11 +404,12 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for draft updates
-        listen("draftUpdate", (rawData: unknown) => {
+        listenForDraft("draftUpdate", (rawData: unknown) => {
             const data = validateSocketEvent("draftUpdate", rawData, DraftUpdateSchema);
             if (!data) return;
+            selections().serverPicks(data.picks);
             queryClient.setQueryData(
-                ["draft", params.draftId],
+                ["draft", currentDraftId()],
                 (prev: draft | undefined) =>
                     prev
                         ? {
@@ -395,7 +451,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for pause requests
-        listen("pauseRequested", (rawData: unknown) => {
+        listenForDraft("pauseRequested", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "pauseRequested",
                 rawData,
@@ -411,7 +467,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for resume requests
-        listen("resumeRequested", (rawData: unknown) => {
+        listenForDraft("resumeRequested", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "resumeRequested",
                 rawData,
@@ -427,7 +483,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for resume countdown (no payload)
-        listen("resumeCountdownStarted", () => {
+        listenForDraft("resumeCountdownStarted", () => {
             setShowPauseRequest(false);
             setIsCountingDown(true);
             setCountdownValue(3);
@@ -449,13 +505,13 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for resume rejection (no payload)
-        listen("resumeRejected", () => {
+        listenForDraft("resumeRejected", () => {
             toast.error("Resume request was rejected");
             setShowPauseRequest(false);
         });
 
         // Listen for pick change requests
-        listen("pickChangeRequested", (rawData: unknown) => {
+        listenForDraft("pickChangeRequested", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "pickChangeRequested",
                 rawData,
@@ -476,7 +532,7 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for pick change rejections (no payload)
-        listen("pickChangeRejected", () => {
+        listenForDraft("pickChangeRejected", () => {
             toast.error("Pick change request was rejected");
             setPendingPickChangeRequest(null);
         });
@@ -500,21 +556,21 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for game settings updates (firstPick, blueSideTeam)
-        listen("gameSettingsUpdate", (rawData: unknown) => {
+        listenForDraft("gameSettingsUpdate", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "gameSettingsUpdate",
                 rawData,
                 GameSettingsUpdateSchema
             );
             if (!data) return;
-            if (data.draftId === params.draftId) {
+            if (data.draftId === currentDraftId()) {
                 setVersusState((prev) => ({
                     ...prev,
                     firstPick: data.firstPick,
                     blueSideTeam: data.blueSideTeam
                 }));
                 queryClient.setQueryData(
-                    ["draft", params.draftId],
+                    ["draft", currentDraftId()],
                     (prev: draft | undefined) =>
                         prev
                             ? {
@@ -528,16 +584,16 @@ const VersusDraftView: Component = () => {
         });
 
         // Listen for winner updates
-        listen("versusWinnerUpdate", (rawData: unknown) => {
+        listenForDraft("versusWinnerUpdate", (rawData: unknown) => {
             const data = validateSocketEvent(
                 "versusWinnerUpdate",
                 rawData,
                 WinnerUpdateSchema
             );
             if (!data) return;
-            if (data.draftId === params.draftId) {
+            if (data.draftId === currentDraftId()) {
                 queryClient.setQueryData(
-                    ["draft", params.draftId],
+                    ["draft", currentDraftId()],
                     (prev: draft | undefined) =>
                         prev ? { ...prev, winner: data.winner } : prev
                 );
@@ -554,6 +610,9 @@ const VersusDraftView: Component = () => {
             if (draftSocketWithListeners === socket) {
                 draftSocketWithListeners = undefined;
             }
+            // Disconnected or replaced (this also covers a status change
+            // seen before the socket's own disconnect event).
+            selections().invalidate();
             for (const [event, handler] of registered) {
                 socket.off(event, handler);
             }
@@ -574,7 +633,7 @@ const VersusDraftView: Component = () => {
 
         socket.emit("joinVersusDraft", {
             versusDraftId: params.id,
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             role,
             participantId: pId
         });
@@ -597,7 +656,7 @@ const VersusDraftView: Component = () => {
 
         if (draftData && state) {
             const activeState: ActiveDraftState = {
-                draftId: params.draftId,
+                draftId: currentDraftId(),
                 currentPickIndex: state.currentPickIndex,
                 timerStartedAt: state.timerStartedAt,
                 isPaused: state.isPaused,
@@ -634,7 +693,7 @@ const VersusDraftView: Component = () => {
         const socket = socketAccessor();
         if (!socket) return;
         socket.emit("captainReady", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             role: myRole()
         });
     };
@@ -643,7 +702,7 @@ const VersusDraftView: Component = () => {
         const socket = socketAccessor();
         if (!socket) return;
         socket.emit("captainUnready", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             role: myRole()
         });
     };
@@ -652,7 +711,7 @@ const VersusDraftView: Component = () => {
         const socket = socketAccessor();
         if (!socket) return;
         socket.emit("lockInPick", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             role: myRole(),
             pickIndex: versusState().currentPickIndex
         });
@@ -664,21 +723,27 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
 
         const state = versusState();
-        const picksIndex = getPicksArrayIndex(
+        // The game this selection is for, and its tracker. The answer can
+        // arrive after the view moved to another game (or came back with a
+        // new tracker): it then belongs to neither the current cache nor the
+        // current tracker, and is dropped.
+        const draftId = currentDraftId();
+        const cached = queryClient.getQueryData<draft>(["draft", draftId]);
+        const tracker = selections();
+        const stillCurrent = () =>
+            currentDraftId() === draftId &&
+            selectionTrackerDraftId === draftId &&
+            selectionTracker === tracker;
+        const { selection, picks } = tracker.start(
+            cached?.picks ?? [],
             state.currentPickIndex,
-            state.firstPick || "blue"
+            state.firstPick || "blue",
+            championIndex
         );
 
         // Optimistic: update cache immediately so highlight appears instantly
-        queryClient.setQueryData(["draft", params.draftId], (prev: draft | undefined) =>
-            prev
-                ? {
-                      ...prev,
-                      picks: prev.picks.map((p: string, i: number) =>
-                          i === picksIndex ? championIndex : p
-                      )
-                  }
-                : prev
+        queryClient.setQueryData(["draft", draftId], (prev: draft | undefined) =>
+            prev ? { ...prev, picks } : prev
         );
 
         // Clicking a champion saves it as pending pick (visible to all)
@@ -686,21 +751,30 @@ const VersusDraftView: Component = () => {
         socket.emit(
             "versusPick",
             {
-                draftId: params.draftId,
+                draftId,
                 champion: championIndex,
-                role: myRole()
+                role: myRole(),
+                // The pick this selection is for: if it locks first, the
+                // server refuses the selection instead of moving it on.
+                pickIndex: selection.pickIndex
             },
             (response: { success: boolean; message?: string }) => {
-                if (!response.success) {
-                    // Rollback: clear the optimistic pick
+                if (!stillCurrent()) return;
+                if (response.success) {
+                    tracker.accept(selection);
+                } else {
+                    // Roll back to an outstanding selection or the server's
+                    // value, unless an authoritative update replaced it
                     queryClient.setQueryData(
-                        ["draft", params.draftId],
+                        ["draft", draftId],
                         (prev: draft | undefined) =>
                             prev
                                 ? {
                                       ...prev,
-                                      picks: prev.picks.map((p: string, i: number) =>
-                                          i === picksIndex ? "" : p
+                                      picks: tracker.reject(
+                                          prev.picks,
+                                          selection,
+                                          versusState().currentPickIndex
                                       )
                                   }
                                 : prev
@@ -718,7 +792,7 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
 
         socket.emit("requestPause", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             role: myRole()
         });
 
@@ -741,12 +815,12 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
         if (pauseRequestType() === "pause") {
             socket.emit("approvePause", {
-                draftId: params.draftId,
+                draftId: currentDraftId(),
                 role: myRole()
             });
         } else {
             socket.emit("approveResume", {
-                draftId: params.draftId,
+                draftId: currentDraftId(),
                 role: myRole()
             });
         }
@@ -758,7 +832,7 @@ const VersusDraftView: Component = () => {
         if (!socket) return;
         if (pauseRequestType() === "resume") {
             socket.emit("rejectResume", {
-                draftId: params.draftId,
+                draftId: currentDraftId(),
                 role: myRole()
             });
         }
@@ -769,7 +843,7 @@ const VersusDraftView: Component = () => {
         const socket = socketAccessor();
         if (!socket) return;
         socket.emit("requestPickChange", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             pickIndex,
             newChampion,
             role: myRole()
@@ -786,7 +860,7 @@ const VersusDraftView: Component = () => {
         const socket = socketAccessor();
         if (!socket) return;
         socket.emit("respondPickChange", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             requestId,
             approved: true,
             role: myRole()
@@ -799,7 +873,7 @@ const VersusDraftView: Component = () => {
         const socket = socketAccessor();
         if (!socket) return;
         socket.emit("respondPickChange", {
-            draftId: params.draftId,
+            draftId: currentDraftId(),
             requestId,
             approved: false,
             role: myRole()
@@ -998,6 +1072,13 @@ const VersusDraftView: Component = () => {
             isMyTurn,
             hasPendingPick,
             draftStarted,
+            gameSettingsLocked: () =>
+                gameSettingsLocked({
+                    synced: hasSynced(),
+                    completed: versusState().completed,
+                    timerStartedAt: versusState().timerStartedAt,
+                    currentPickIndex: versusState().currentPickIndex
+                }),
             handleRequestPickChange,
             handleApprovePickChange,
             handleRejectPickChange,

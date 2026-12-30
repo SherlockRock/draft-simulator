@@ -33,6 +33,8 @@ export type DraftCallbacks = {
     isMyTurn: () => boolean;
     hasPendingPick: () => boolean;
     draftStarted: () => boolean;
+    // Side and first pick can no longer change (a pick has locked)
+    gameSettingsLocked: () => boolean;
     // Pick change functionality
     handleRequestPickChange: (pickIndex: number, newChampion: string) => void;
     handleApprovePickChange: (requestId: string) => void;

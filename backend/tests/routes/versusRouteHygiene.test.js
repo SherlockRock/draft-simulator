@@ -8,6 +8,7 @@ const auth = require("../../middleware/auth");
 const sequelize = require("../../config/database");
 const setupAssociations = require("../../models/associations");
 const VersusDraft = require("../../models/VersusDraft");
+const Draft = require("../../models/Draft");
 const socketService = require("../../middleware/socketService");
 
 /**
@@ -51,7 +52,7 @@ function fakeTransaction() {
 
 function fakeVersusDraft(overrides = {}) {
   return {
-    id: "vd-1",
+    id: VD,
     owner_id: "u-1",
     name: "Series",
     type: "standard",
@@ -89,12 +90,14 @@ afterEach(() => {
 });
 
 const PUT_TIMEOUT_MS = 2000;
+// Series ids are UUIDs: the routes refuse any other id (utils/draftId).
+const VD = "0d000000-0000-4000-8000-000000000001";
 
 describe("GET /api/versus-drafts/:id (public)", () => {
   it("does not select the owner's email for an unauthenticated request", async () => {
     const query = vi.spyOn(sequelize, "query").mockResolvedValue(null);
 
-    const res = await request(buildApp()).get("/api/versus-drafts/vd-1");
+    const res = await request(buildApp()).get(`/api/versus-drafts/${VD}`);
 
     expect(res.status).toBe(404);
     expect(query).toHaveBeenCalledTimes(1);
@@ -112,10 +115,10 @@ describe("GET /api/versus-drafts/:id (public)", () => {
       const owner = Object.fromEntries(
         ownerInclude.attributes.map((a) => [a, fullOwner[a]]),
       );
-      return { id: "vd-1", Drafts: [], owner };
+      return { id: VD, Drafts: [], owner };
     });
 
-    const res = await request(buildApp()).get("/api/versus-drafts/vd-1");
+    const res = await request(buildApp()).get(`/api/versus-drafts/${VD}`);
 
     expect(res.status).toBe(200);
     expect(res.body.owner).toEqual({ id: "u-1", name: "Owner" });
@@ -124,6 +127,11 @@ describe("GET /api/versus-drafts/:id (public)", () => {
 });
 
 describe("PUT /api/versus-drafts/:id transaction handling", () => {
+  // Every PUT first lists the series' games (to hold their queues).
+  beforeEach(() => {
+    vi.spyOn(Draft, "findAll").mockResolvedValue([]);
+  });
+
   it("does not roll back after commit when the post-commit reload throws", async () => {
     const tx = fakeTransaction();
     vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
@@ -132,7 +140,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     findByPk.mockRejectedValueOnce(new Error("reload failed"));
 
     const res = await request(buildApp())
-      .put("/api/versus-drafts/vd-1")
+      .put(`/api/versus-drafts/${VD}`)
       .send({ name: "Renamed" })
       .timeout(PUT_TIMEOUT_MS);
 
@@ -147,13 +155,13 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
     const findByPk = vi.spyOn(VersusDraft, "findByPk");
     findByPk.mockResolvedValueOnce(fakeVersusDraft());
-    findByPk.mockResolvedValueOnce({ id: "vd-1", toJSON: () => ({}) });
+    findByPk.mockResolvedValueOnce({ id: VD, toJSON: () => ({}) });
     vi.spyOn(socketService, "emitToRoom").mockImplementation(() => {
       throw new Error("emit failed");
     });
 
     const res = await request(buildApp())
-      .put("/api/versus-drafts/vd-1")
+      .put(`/api/versus-drafts/${VD}`)
       .send({ name: "Renamed" })
       .timeout(PUT_TIMEOUT_MS);
 
@@ -168,7 +176,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     );
 
     const res = await request(buildApp())
-      .put("/api/versus-drafts/vd-1")
+      .put(`/api/versus-drafts/${VD}`)
       .send({ name: "Renamed" })
       .timeout(PUT_TIMEOUT_MS);
 
@@ -188,7 +196,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     );
 
     const res = await request(buildApp())
-      .put("/api/versus-drafts/vd-1")
+      .put(`/api/versus-drafts/${VD}`)
       .send({ name: "Renamed" })
       .timeout(PUT_TIMEOUT_MS);
 
@@ -211,7 +219,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     );
 
     const res = await request(buildApp())
-      .put("/api/versus-drafts/vd-1")
+      .put(`/api/versus-drafts/${VD}`)
       .send({ name: "Renamed" })
       .timeout(PUT_TIMEOUT_MS);
 
@@ -241,7 +249,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     };
 
     const res = await request(buildApp(throwAfterFirstSend))
-      .put("/api/versus-drafts/vd-1")
+      .put(`/api/versus-drafts/${VD}`)
       .send({})
       .timeout(PUT_TIMEOUT_MS);
 
@@ -251,7 +259,7 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     expect(unhandled).toEqual([]);
   });
 
-  const started = { seriesIndex: 1, picks: ["Ahri"] };
+  const started = { id: "g2", seriesIndex: 1, picks: ["Ahri"] };
   it.each([
     ["404 when missing", null, {}, 404],
     ["403 for a non-owner", fakeVersusDraft({ owner_id: "u-2" }), {}, 403],
@@ -266,7 +274,10 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
     [
       "400 for shrinking past a started game",
       fakeVersusDraft({
-        getDrafts: vi.fn(async () => [{ seriesIndex: 0, picks: [] }, started]),
+        getDrafts: vi.fn(async () => [
+          { id: "g1", seriesIndex: 0, picks: [] },
+          started,
+        ]),
       }),
       { length: 1 },
       400,
@@ -277,9 +288,14 @@ describe("PUT /api/versus-drafts/:id transaction handling", () => {
       const tx = fakeTransaction();
       vi.spyOn(sequelize, "transaction").mockResolvedValue(tx);
       vi.spyOn(VersusDraft, "findByPk").mockResolvedValueOnce(draft);
+      // Every PUT first lists the series' games (to hold their queues).
+      vi.spyOn(Draft, "findAll").mockResolvedValue([
+        { id: "g1", seriesIndex: 0 },
+        { id: "g2", seriesIndex: 1 },
+      ]);
 
       const res = await request(buildApp())
-        .put("/api/versus-drafts/vd-1")
+        .put(`/api/versus-drafts/${VD}`)
         .send(body)
         .timeout(PUT_TIMEOUT_MS);
 
