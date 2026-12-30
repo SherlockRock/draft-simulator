@@ -190,6 +190,25 @@ describe("NavigatorWorkflow — failed compute (target note D10 item 2)", () => 
     });
 });
 
+describe("NavigatorWorkflow — completed draft (small-fixes item 19a)", () => {
+    // The backend no longer computes once all 20 turns are filled, so the final
+    // update carries no snapshot. The client must not keep "computing" forever.
+    test("the final update of a completed draft ends computing without a failure", () => {
+        const { ctx, socket } = mount();
+        const names = TURN_SEQUENCE.map((_, i) => `C${i}`);
+        socket.emit("navigatorJoinResponse", joined(events(names.slice(0, 19))));
+        expect(ctx.isComputing()).toBe(true);
+
+        socket.emit("navigatorDraftUpdate", {
+            draft: { ...draft, status: "completed" },
+            events: events(names)
+        });
+
+        expect(ctx.isComputing()).toBe(false);
+        expect(ctx.computeFailed()).toBe(false);
+    });
+});
+
 describe("NavigatorWorkflow — authoritative rejection resync (PR #41 review round 1)", () => {
     const draft2: NavigatorDraftData = { ...draft, id: "draft-2", game_number: 2 };
     const ids = (evs: NavigatorEventData[]) => evs.map((e) => e.id);

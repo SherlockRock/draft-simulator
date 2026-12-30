@@ -155,6 +155,21 @@ describe("deriveIsComputing (design § 4)", () => {
     });
 });
 
+describe("deriveIsComputing on a completed draft (small-fixes item 19a)", () => {
+    test("a completed draft is never computing, even with a stale snapshot", () => {
+        expect(
+            deriveIsComputing({
+                eventCount: 20,
+                latestEventId: "e19",
+                snapshot: { after_event_id: "e18", meta: null },
+                hasLiveHeartbeat: false,
+                computeFailed: false,
+                draftComplete: true
+            })
+        ).toBe(false);
+    });
+});
+
 describe("isFailedComputeUpdate (D10 item 2)", () => {
     const snapshot = { after_event_id: "e1" };
     test("an explicit `snapshot: null` on the same draft is a compute that ended without a result", () => {

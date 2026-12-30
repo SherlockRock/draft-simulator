@@ -353,7 +353,8 @@ const NavigatorWorkflowInner: Component<{ children?: JSX.Element }> = (props) =>
             latestEventId: currentLatestEventId(),
             snapshot: ctx.snapshot,
             hasLiveHeartbeat: engineHeartbeat() !== null,
-            computeFailed: computeFailed()
+            computeFailed: computeFailed(),
+            draftComplete: ctx.draft?.status === "completed"
         });
     });
 
