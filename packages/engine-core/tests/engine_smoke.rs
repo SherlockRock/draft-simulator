@@ -431,17 +431,24 @@ fn compute_errs_invalid_input_on_reverse_fill_pair_force() {
 }
 
 #[test]
-fn compute_reports_nodes_evaluated_and_pruning_rate() {
-    // Role-diverse pool (2 champs per role, 10 total) so that early search
-    // levels don't trip the feasibility prune. Note: feasibility still fires
-    // at deeper levels where the per-side pool tightens — see the comment on
-    // the no-ab pruning_rate assertion below.
+fn compute_reports_feasibility_pruning_rate_and_alpha_beta_prunes_nothing() {
+    // `pruning_rate` counts feasibility rejects only: the incumbent's
+    // alpha-beta never cuts on finite scores (self-optimization keeps beta at
+    // +inf; tests/search.rs `alpha_beta_is_inert_on_finite_scores`). So the two
+    // arms below must match exactly. A change that makes a cutoff fire must
+    // replace these equalities with a soundness check, not relax them to `>=`.
+    // Decision record: vault note `draft-simulator-alpha-beta-decision`.
+    //
+    // Role-diverse pool (2 champs per role, 10 total). Feasibility still
+    // fires, which is what makes the rate non-zero: from the second ply, a
+    // pick pair of two same-role champions is a genuine reject, and deeper
+    // the per-side pool tightens.
     let mut state = DraftState::default();
     fast_forward_to_slot(&mut state, 6);
 
     // A/B = TOP, C/D = JG, E/F = MID, G/H = ADC, I/J = SUP.
-    // Both blue and red get all 10. With 10 per side, remaining picks stay
-    // satisfiable through the full 4-pick Pick1 sequence explored at depth=4.
+    // Both blue and red get all 10. Depth 4 from slot 6 is four decision
+    // plies (B pick, R pair, B pair, R pick) covering six pick slots.
     let champs = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
     let meta = MetaData {
         win_rates: HashMap::from([
@@ -481,8 +488,8 @@ fn compute_reports_nodes_evaluated_and_pruning_rate() {
         .collect();
 
     // max_depth 4 is the bound being compared; the budget is set far above it so a slow
-    // (debug, loaded) machine cannot cut the no-ab search early and report fewer nodes than
-    // the ab search, which failed the >= below once in the 2026-12-24 baseline.
+    // (debug, loaded) machine cannot cut either arm early (it did once, in the
+    // 2026-12-24 baseline); the depth asserts below check that neither was cut.
     let mut req_ab = default_request(state.clone());
     req_ab.our_pool = pool_with(&champs);
     req_ab.opp_pool = pool_with(&champs);
@@ -509,16 +516,63 @@ fn compute_reports_nodes_evaluated_and_pruning_rate() {
     let resp_ab = engine.compute(req_ab, &cancel).unwrap();
     let resp_no_ab = engine.compute(req_no_ab, &cancel).unwrap();
 
+    // Both arms completed the same depth, so the counts compare like for like.
+    for resp in [&resp_ab, &resp_no_ab] {
+        assert_eq!(resp.depth_reached, 4);
+        assert!(!resp.budget_hit && !resp.cancelled);
+    }
     assert!(resp_ab.nodes_evaluated > 0);
-    assert!(resp_no_ab.nodes_evaluated > 0);
-    // Alpha-beta produces meaningful pruning (feasibility + cutoffs combined).
+    // Feasibility rejects at the deeper, role-tight levels.
     assert!(resp_ab.pruning_rate > 0.05);
-    // No-ab disables alpha-beta cuts; feasibility prune still fires at deeper
-    // search levels where the role-coverage envelope tightens, so we can't
-    // assert pruning_rate == 0. Verify instead that no-ab explores at least as
-    // many nodes as ab (feasibility prune affects both runs identically; only
-    // alpha-beta cuts differ).
-    assert!(resp_no_ab.nodes_evaluated >= resp_ab.nodes_evaluated);
+    // Alpha-beta adds nothing: same nodes, same rate, same tree.
+    assert_eq!(resp_no_ab.nodes_evaluated, resp_ab.nodes_evaluated);
+    assert_eq!(resp_no_ab.pruning_rate, resp_ab.pruning_rate);
+    assert_eq!(format!("{:?}", resp_no_ab.tree), format!("{:?}", resp_ab.tree));
+}
+
+#[test]
+fn compute_reports_zero_pruning_rate_when_feasibility_never_fires() {
+    // Four champions per role, a three-ply search from the first ban: no ban
+    // can leave either side unable to complete its roles, so there is nothing
+    // to reject. (A pick-pair ply would not do: with single-role champions, a
+    // same-role pair is a genuine feasibility reject.) With alpha-beta
+    // switched ON, the rate is exactly 0, which shows it counts feasibility
+    // rejects and nothing else.
+    let state = DraftState::default();
+
+    let roles = [Role::Top, Role::Jungle, Role::Middle, Role::Adc, Role::Support];
+    let champs: Vec<String> = (0..20).map(|i| format!("C{i}")).collect();
+    let champ_refs: Vec<&str> = champs.iter().map(String::as_str).collect();
+    let champion_meta: HashMap<String, ChampionMeta> = champs
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                id.clone(),
+                ChampionMeta { id: id.clone(), positions: vec![roles[i % 5]], ..Default::default() },
+            )
+        })
+        .collect();
+    let meta = MetaData {
+        win_rates: champs.iter().enumerate().map(|(i, id)| (id.clone(), 0.3 + 0.02 * i as f64)).collect(),
+        ..Default::default()
+    };
+
+    let mut req = default_request(state);
+    req.our_pool = pool_with(&champ_refs);
+    req.opp_pool = pool_with(&champ_refs);
+    req.latency_budget_ms = 60_000;
+    req.search_params.max_depth = 3;
+    req.search_params.disable_alpha_beta = false;
+    req.meta_overrides = Some(meta);
+    req.champion_meta = champion_meta;
+
+    let engine = Engine::new(MetaData::default(), HashMap::new());
+    let resp = engine.compute(req, &CancelHandle::new()).unwrap();
+
+    assert_eq!(resp.depth_reached, 3);
+    assert!(resp.nodes_evaluated > 1);
+    assert_eq!(resp.pruning_rate, 0.0);
 }
 
 #[test]
