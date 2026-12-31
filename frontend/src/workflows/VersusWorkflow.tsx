@@ -139,14 +139,15 @@ const VersusWorkflowInner: Component<{ children?: JSX.Element }> = (props) => {
         );
         if (!response) return;
         if (!response.success) {
+            const message = response.error || "Failed to join versus session";
             setVersusContext({
                 versusDraft: null,
                 participants: [],
                 myParticipant: null,
                 connected: false,
-                error: "Failed to join versus session"
+                error: message
             });
-            toast.error("Failed to join versus session");
+            toast.error(message);
             return;
         }
 

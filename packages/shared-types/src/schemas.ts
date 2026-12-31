@@ -1054,8 +1054,10 @@ export const VersusStateSchema = z.object({
   blueSideTeam: z.union([z.literal(1), z.literal(2)]).optional(),
 });
 
-export const VersusJoinResponseSchema = z.object({
-  success: z.boolean(),
+// A failed join carries only the server's reason (versusHandlers.js), so the
+// failure branch must not require the session fields.
+const VersusJoinSuccessSchema = z.object({
+  success: z.literal(true),
   versusDraft: VersusDraftSchema,
   participants: z.array(VersusParticipantSchema),
   myParticipant: VersusParticipantSchema.nullable(),
@@ -1068,6 +1070,11 @@ export const VersusJoinResponseSchema = z.object({
     .enum(["team1_captain", "team2_captain", "spectator"])
     .nullable(),
 });
+
+export const VersusJoinResponseSchema = z.discriminatedUnion("success", [
+  VersusJoinSuccessSchema,
+  z.object({ success: z.literal(false), error: z.string() }),
+]);
 
 export const VersusRoleSelectResponseSchema = z.object({
   success: z.boolean(),
